@@ -144,3 +144,147 @@ class Hub:
             timeout,
             metadata,
             _registered_method=True)
+
+
+class CatalogStub:
+    """Read-only view of the live schema catalogue: the contract every connected instance declared for
+    the types it handles, with the JSON Schema of each payload and response. Served beside Hub on the
+    same port, for tooling; the dashboard reads the same snapshot over HTTP. Never contains payloads
+    or headers.
+
+    Callers authenticate like a hub client: when the hub enforces authentication, a call without a
+    valid credential fails with UNAUTHENTICATED. The schemas it returns are canonical: object keys
+    sorted, no insignificant whitespace. A hub whose catalogue is switched off answers List with an
+    empty list and Get with NOT_FOUND.
+    """
+
+    def __init__(self, channel):
+        """Constructor.
+
+        Args:
+            channel: A grpc.Channel.
+        """
+        self.List = channel.unary_unary(
+                '/snodra.hub.v1.Catalog/List',
+                request_serializer=snodra_dot___hubpb_dot_hub__pb2.ListCatalogRequest.SerializeToString,
+                response_deserializer=snodra_dot___hubpb_dot_hub__pb2.ListCatalogResponse.FromString,
+                _registered_method=True)
+        self.Get = channel.unary_unary(
+                '/snodra.hub.v1.Catalog/Get',
+                request_serializer=snodra_dot___hubpb_dot_hub__pb2.GetCatalogRequest.SerializeToString,
+                response_deserializer=snodra_dot___hubpb_dot_hub__pb2.CatalogEntry.FromString,
+                _registered_method=True)
+
+
+class CatalogServicer:
+    """Read-only view of the live schema catalogue: the contract every connected instance declared for
+    the types it handles, with the JSON Schema of each payload and response. Served beside Hub on the
+    same port, for tooling; the dashboard reads the same snapshot over HTTP. Never contains payloads
+    or headers.
+
+    Callers authenticate like a hub client: when the hub enforces authentication, a call without a
+    valid credential fails with UNAUTHENTICATED. The schemas it returns are canonical: object keys
+    sorted, no insignificant whitespace. A hub whose catalogue is switched off answers List with an
+    empty list and Get with NOT_FOUND.
+    """
+
+    def List(self, request, context):
+        """Every live contract, commands and queries.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def Get(self, request, context):
+        """One live contract, matched by type and versions; NOT_FOUND when no instance serves it.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+
+def add_CatalogServicer_to_server(servicer, server):
+    rpc_method_handlers = {
+            'List': grpc.unary_unary_rpc_method_handler(
+                    servicer.List,
+                    request_deserializer=snodra_dot___hubpb_dot_hub__pb2.ListCatalogRequest.FromString,
+                    response_serializer=snodra_dot___hubpb_dot_hub__pb2.ListCatalogResponse.SerializeToString,
+            ),
+            'Get': grpc.unary_unary_rpc_method_handler(
+                    servicer.Get,
+                    request_deserializer=snodra_dot___hubpb_dot_hub__pb2.GetCatalogRequest.FromString,
+                    response_serializer=snodra_dot___hubpb_dot_hub__pb2.CatalogEntry.SerializeToString,
+            ),
+    }
+    generic_handler = grpc.method_handlers_generic_handler(
+            'snodra.hub.v1.Catalog', rpc_method_handlers)
+    server.add_generic_rpc_handlers((generic_handler,))
+    server.add_registered_method_handlers('snodra.hub.v1.Catalog', rpc_method_handlers)
+
+
+ # This class is part of an EXPERIMENTAL API.
+class Catalog:
+    """Read-only view of the live schema catalogue: the contract every connected instance declared for
+    the types it handles, with the JSON Schema of each payload and response. Served beside Hub on the
+    same port, for tooling; the dashboard reads the same snapshot over HTTP. Never contains payloads
+    or headers.
+
+    Callers authenticate like a hub client: when the hub enforces authentication, a call without a
+    valid credential fails with UNAUTHENTICATED. The schemas it returns are canonical: object keys
+    sorted, no insignificant whitespace. A hub whose catalogue is switched off answers List with an
+    empty list and Get with NOT_FOUND.
+    """
+
+    @staticmethod
+    def List(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/snodra.hub.v1.Catalog/List',
+            snodra_dot___hubpb_dot_hub__pb2.ListCatalogRequest.SerializeToString,
+            snodra_dot___hubpb_dot_hub__pb2.ListCatalogResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def Get(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/snodra.hub.v1.Catalog/Get',
+            snodra_dot___hubpb_dot_hub__pb2.GetCatalogRequest.SerializeToString,
+            snodra_dot___hubpb_dot_hub__pb2.CatalogEntry.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)

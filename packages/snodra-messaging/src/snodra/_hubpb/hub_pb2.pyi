@@ -7,6 +7,12 @@ from typing import ClassVar as _ClassVar, Optional as _Optional, Union as _Union
 
 DESCRIPTOR: _descriptor.FileDescriptor
 
+class ContractKind(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    CONTRACT_KIND_UNSPECIFIED: _ClassVar[ContractKind]
+    CONTRACT_KIND_COMMAND: _ClassVar[ContractKind]
+    CONTRACT_KIND_QUERY: _ClassVar[ContractKind]
+
 class ProcessorState(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
     PROCESSOR_STATE_UNSPECIFIED: _ClassVar[ProcessorState]
@@ -54,6 +60,9 @@ class ErrorCode(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     PERMISSION_DENIED: _ClassVar[ErrorCode]
     RESOURCE_EXHAUSTED: _ClassVar[ErrorCode]
     CANCELLED: _ClassVar[ErrorCode]
+CONTRACT_KIND_UNSPECIFIED: ContractKind
+CONTRACT_KIND_COMMAND: ContractKind
+CONTRACT_KIND_QUERY: ContractKind
 PROCESSOR_STATE_UNSPECIFIED: ProcessorState
 PROCESSOR_STARTING: ProcessorState
 PROCESSOR_RUNNING: ProcessorState
@@ -141,7 +150,7 @@ class ServerMessage(_message.Message):
     def __init__(self, request: _Optional[_Union[Request, _Mapping]] = ..., reply: _Optional[_Union[Reply, _Mapping]] = ..., error: _Optional[_Union[Error, _Mapping]] = ..., heartbeat: _Optional[_Union[Heartbeat, _Mapping]] = ..., register_ack: _Optional[_Union[RegisterAck, _Mapping]] = ..., part: _Optional[_Union[ReplyPart, _Mapping]] = ..., end: _Optional[_Union[ReplyEnd, _Mapping]] = ..., flow: _Optional[_Union[Flow, _Mapping]] = ..., cancel: _Optional[_Union[Cancel, _Mapping]] = ..., control: _Optional[_Union[ControlRequest, _Mapping]] = ...) -> None: ...
 
 class Register(_message.Message):
-    __slots__ = ("service_name", "instance_id", "command_types", "query_types", "credentials", "initial_permits", "load_factor", "tags", "client_version", "shared_query_types", "subscription_query_types")
+    __slots__ = ("service_name", "instance_id", "command_types", "query_types", "credentials", "initial_permits", "load_factor", "tags", "client_version", "shared_query_types", "subscription_query_types", "contracts", "event_contracts")
     class TagsEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -160,6 +169,8 @@ class Register(_message.Message):
     CLIENT_VERSION_FIELD_NUMBER: _ClassVar[int]
     SHARED_QUERY_TYPES_FIELD_NUMBER: _ClassVar[int]
     SUBSCRIPTION_QUERY_TYPES_FIELD_NUMBER: _ClassVar[int]
+    CONTRACTS_FIELD_NUMBER: _ClassVar[int]
+    EVENT_CONTRACTS_FIELD_NUMBER: _ClassVar[int]
     service_name: str
     instance_id: str
     command_types: _containers.RepeatedScalarFieldContainer[str]
@@ -171,7 +182,43 @@ class Register(_message.Message):
     client_version: str
     shared_query_types: _containers.RepeatedScalarFieldContainer[str]
     subscription_query_types: _containers.RepeatedScalarFieldContainer[str]
-    def __init__(self, service_name: _Optional[str] = ..., instance_id: _Optional[str] = ..., command_types: _Optional[_Iterable[str]] = ..., query_types: _Optional[_Iterable[str]] = ..., credentials: _Optional[_Union[Credentials, _Mapping]] = ..., initial_permits: _Optional[int] = ..., load_factor: _Optional[int] = ..., tags: _Optional[_Mapping[str, str]] = ..., client_version: _Optional[str] = ..., shared_query_types: _Optional[_Iterable[str]] = ..., subscription_query_types: _Optional[_Iterable[str]] = ...) -> None: ...
+    contracts: _containers.RepeatedCompositeFieldContainer[MessageContract]
+    event_contracts: _containers.RepeatedCompositeFieldContainer[EventContract]
+    def __init__(self, service_name: _Optional[str] = ..., instance_id: _Optional[str] = ..., command_types: _Optional[_Iterable[str]] = ..., query_types: _Optional[_Iterable[str]] = ..., credentials: _Optional[_Union[Credentials, _Mapping]] = ..., initial_permits: _Optional[int] = ..., load_factor: _Optional[int] = ..., tags: _Optional[_Mapping[str, str]] = ..., client_version: _Optional[str] = ..., shared_query_types: _Optional[_Iterable[str]] = ..., subscription_query_types: _Optional[_Iterable[str]] = ..., contracts: _Optional[_Iterable[_Union[MessageContract, _Mapping]]] = ..., event_contracts: _Optional[_Iterable[_Union[EventContract, _Mapping]]] = ...) -> None: ...
+
+class MessageContract(_message.Message):
+    __slots__ = ("type", "kind", "shared", "subscription", "payload_version", "response_version", "payload_schema", "response_schema", "schema_override")
+    TYPE_FIELD_NUMBER: _ClassVar[int]
+    KIND_FIELD_NUMBER: _ClassVar[int]
+    SHARED_FIELD_NUMBER: _ClassVar[int]
+    SUBSCRIPTION_FIELD_NUMBER: _ClassVar[int]
+    PAYLOAD_VERSION_FIELD_NUMBER: _ClassVar[int]
+    RESPONSE_VERSION_FIELD_NUMBER: _ClassVar[int]
+    PAYLOAD_SCHEMA_FIELD_NUMBER: _ClassVar[int]
+    RESPONSE_SCHEMA_FIELD_NUMBER: _ClassVar[int]
+    SCHEMA_OVERRIDE_FIELD_NUMBER: _ClassVar[int]
+    type: str
+    kind: ContractKind
+    shared: bool
+    subscription: bool
+    payload_version: int
+    response_version: int
+    payload_schema: bytes
+    response_schema: bytes
+    schema_override: bool
+    def __init__(self, type: _Optional[str] = ..., kind: _Optional[_Union[ContractKind, str]] = ..., shared: _Optional[bool] = ..., subscription: _Optional[bool] = ..., payload_version: _Optional[int] = ..., response_version: _Optional[int] = ..., payload_schema: _Optional[bytes] = ..., response_schema: _Optional[bytes] = ..., schema_override: _Optional[bool] = ...) -> None: ...
+
+class EventContract(_message.Message):
+    __slots__ = ("type", "payload_version", "payload_schema", "schema_override")
+    TYPE_FIELD_NUMBER: _ClassVar[int]
+    PAYLOAD_VERSION_FIELD_NUMBER: _ClassVar[int]
+    PAYLOAD_SCHEMA_FIELD_NUMBER: _ClassVar[int]
+    SCHEMA_OVERRIDE_FIELD_NUMBER: _ClassVar[int]
+    type: str
+    payload_version: int
+    payload_schema: bytes
+    schema_override: bool
+    def __init__(self, type: _Optional[str] = ..., payload_version: _Optional[int] = ..., payload_schema: _Optional[bytes] = ..., schema_override: _Optional[bool] = ...) -> None: ...
 
 class Permits(_message.Message):
     __slots__ = ("count", "grant")
@@ -710,3 +757,43 @@ class TopologyTotals(_message.Message):
     in_flight: int
     queued: int
     def __init__(self, services: _Optional[int] = ..., instances: _Optional[int] = ..., command_types: _Optional[int] = ..., query_types: _Optional[int] = ..., in_flight: _Optional[int] = ..., queued: _Optional[int] = ...) -> None: ...
+
+class CatalogEntry(_message.Message):
+    __slots__ = ("type", "kind", "payload_version", "response_version", "payload_schema", "response_schema", "services", "instances")
+    TYPE_FIELD_NUMBER: _ClassVar[int]
+    KIND_FIELD_NUMBER: _ClassVar[int]
+    PAYLOAD_VERSION_FIELD_NUMBER: _ClassVar[int]
+    RESPONSE_VERSION_FIELD_NUMBER: _ClassVar[int]
+    PAYLOAD_SCHEMA_FIELD_NUMBER: _ClassVar[int]
+    RESPONSE_SCHEMA_FIELD_NUMBER: _ClassVar[int]
+    SERVICES_FIELD_NUMBER: _ClassVar[int]
+    INSTANCES_FIELD_NUMBER: _ClassVar[int]
+    type: str
+    kind: ContractKind
+    payload_version: int
+    response_version: int
+    payload_schema: bytes
+    response_schema: bytes
+    services: _containers.RepeatedScalarFieldContainer[str]
+    instances: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, type: _Optional[str] = ..., kind: _Optional[_Union[ContractKind, str]] = ..., payload_version: _Optional[int] = ..., response_version: _Optional[int] = ..., payload_schema: _Optional[bytes] = ..., response_schema: _Optional[bytes] = ..., services: _Optional[_Iterable[str]] = ..., instances: _Optional[_Iterable[str]] = ...) -> None: ...
+
+class ListCatalogRequest(_message.Message):
+    __slots__ = ()
+    def __init__(self) -> None: ...
+
+class ListCatalogResponse(_message.Message):
+    __slots__ = ("entries",)
+    ENTRIES_FIELD_NUMBER: _ClassVar[int]
+    entries: _containers.RepeatedCompositeFieldContainer[CatalogEntry]
+    def __init__(self, entries: _Optional[_Iterable[_Union[CatalogEntry, _Mapping]]] = ...) -> None: ...
+
+class GetCatalogRequest(_message.Message):
+    __slots__ = ("type", "payload_version", "response_version")
+    TYPE_FIELD_NUMBER: _ClassVar[int]
+    PAYLOAD_VERSION_FIELD_NUMBER: _ClassVar[int]
+    RESPONSE_VERSION_FIELD_NUMBER: _ClassVar[int]
+    type: str
+    payload_version: int
+    response_version: int
+    def __init__(self, type: _Optional[str] = ..., payload_version: _Optional[int] = ..., response_version: _Optional[int] = ...) -> None: ...
