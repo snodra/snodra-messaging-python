@@ -48,9 +48,9 @@ MAX_LIST: int = 100
 @dataclass(frozen=True, slots=True)
 class RetryOutcome:
     """What :meth:`DeadLetters.retry` did: ``Retried``, ``Duplicate``, ``Failed``, ``Blocked``, ``Skipped``,
-    ``NotRetriable`` or ``NotFound``, with the failure's message or the blocking letter's id in ``detail``. ``Skipped``
-    is internal: the letter names another version of its type than its processor consumes, so it was deleted without
-    running a handler (the control plane answers it ``Duplicate``, the hub's outcome names being fixed)."""
+    ``NotRetriable`` or ``NotFound``, with the failure's message or the blocking letter's id in ``detail``. ``Skipped``:
+    the letter names another version of its type than its processor consumes, so it was deleted without running a
+    handler."""
 
     result: str
     detail: str = ""

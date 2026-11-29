@@ -821,7 +821,7 @@ async def test_retry_all_counts_the_other_versions_as_skipped(hub: FakeHub) -> N
     assert await store.dead_letters.list("default", 10) == []
 
 
-async def test_the_control_plane_answers_a_skipped_retry_as_a_duplicate(hub: FakeHub) -> None:
+async def test_the_control_plane_answers_a_skipped_retry_as_skipped(hub: FakeHub) -> None:
     store = MemoryStore()
     events = MemoryEventStore()
     app = new_app(hub, store=store, event_store=events, outbox_enabled=False)
@@ -842,6 +842,6 @@ async def test_the_control_plane_answers_a_skipped_retry_as_a_duplicate(hub: Fak
     )
     await s.send(hub_pb2.ServerMessage(control=request))
     outcome = (await s.recv_control_reply()).retry
-    assert outcome.result == "Duplicate", "the hub's outcome names are fixed"
+    assert outcome.result == "Skipped", "the hub names the outcome"
     assert outcome.detail.startswith("skipped:")
     assert await store.dead_letters.get(letter.id) is None
