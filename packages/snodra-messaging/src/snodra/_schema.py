@@ -38,15 +38,22 @@ def schema_of(tp: Any, title: str) -> str:
     Raises :class:`InvalidContract` naming the type and the field when ``tp`` is recursive or uses anything outside the
     supported subset.
     """
-    return _text(_document(title, _Generator(title).top(tp, [])))
+    generator = _Generator(title)
+    try:
+        return _text(_document(title, generator.top(tp, [])))
+    except RecursionError:
+        generator.too_deep([])
 
 
 def subscription_schema_of(initial: Any, update: Any, title: str) -> str:
     """The canonical response document of a subscription query: an object whose ``$defs`` hold the nested schemas
     ``initial`` and ``update``, never null."""
     generator = _Generator(title)
-    defs = {"initial": generator.top(initial, ["initial"]), "update": generator.top(update, ["update"])}
-    return _text(_document(title, {"type": "object", "$defs": defs}))
+    try:
+        defs = {"initial": generator.top(initial, ["initial"]), "update": generator.top(update, ["update"])}
+        return _text(_document(title, {"type": "object", "$defs": defs}))
+    except RecursionError:
+        generator.too_deep([])
 
 
 def _document(title: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -67,6 +74,19 @@ class _Generator:
     def __init__(self, title: str) -> None:
         self._title = title
         self._stack: list[type] = []
+        self._level = 0
+        self._size = 0
+
+    def too_deep(self, path: list[str]) -> NoReturn:
+        self._refuse(path, "is nested too deeply or expands without end: the document would be over the hub's limits")
+
+    def _spend(self, path: list[str], size: int) -> None:
+        """A lower bound of the bytes written so far: the generator stops there instead of building a huge document."""
+        self._size += size
+        if self._size > MAX_SCHEMA_BYTES:
+            self._refuse(
+                path, f"expands past the limit of {MAX_SCHEMA_BYTES} bytes (64 KiB) while the schema is generated"
+            )
 
     def _refuse(self, path: list[str], reason: str) -> NoReturn:
         subject = f"field '{'.'.join(path)}'" if path else "the message type"
@@ -100,10 +120,22 @@ class _Generator:
 
     def field(self, hint: Any, path: list[str]) -> dict[str, Any]:
         inner, nullable = self.split(hint, path)
-        schema = self._inner(inner, path)
+        self._level += 1
+        try:
+            if self._level > MAX_SCHEMA_DEPTH:
+                self.too_deep(path)
+            schema = self._inner(inner, path)
+        finally:
+            self._level -= 1
         return {"anyOf": [schema, _NULL]} if nullable else schema
 
     def _inner(self, hint: Any, path: list[str]) -> dict[str, Any]:
+        schema = self._shape(hint, path)
+        if "properties" not in schema and "items" not in schema and "additionalProperties" not in schema:
+            self._spend(path, len(json.dumps(schema)))
+        return schema
+
+    def _shape(self, hint: Any, path: list[str]) -> dict[str, Any]:
         if hint is typing.Any or hint is object:
             return {}
         if hint is None or hint is _NONE_TYPE:
@@ -180,12 +212,18 @@ class _Generator:
 
     def _enum(self, hint: type[enum.Enum], path: list[str]) -> dict[str, Any]:
         values: list[str] = []
-        for member in hint:
+        for name, member in hint.__members__.items():
             if type(member.value) is not str:
                 self._refuse(
                     path,
-                    f"has the enum {_describe(hint)}, whose member {member.name} has the value {member.value!r}: "
+                    f"has the enum {_describe(hint)}, whose member {name} has the value {member.value!r}: "
                     "an enum is described only when every value is a string",
+                )
+            if member.value in values:
+                self._refuse(
+                    path,
+                    f"has the enum {_describe(hint)}, whose member {name} repeats the value {member.value!r}: "
+                    "the values of an enum are described only when they are unique",
                 )
             values.append(member.value)
         return {"type": "string", "enum": values}
@@ -216,6 +254,7 @@ class _Generator:
             for f in dataclasses.fields(cls):
                 key = wire_name(f)
                 inner = [*path, f.name]
+                self._spend(inner, len(key) + 4)
                 properties[key] = self.field(hints[f.name], inner)
                 nullable = self.split(hints[f.name], inner)[1]
                 has_default = f.default is not dataclasses.MISSING or f.default_factory is not dataclasses.MISSING

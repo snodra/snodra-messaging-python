@@ -2,7 +2,10 @@ import dataclasses
 import datetime as dt
 import enum
 import json
+import sys
+import types
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Optional
 
@@ -407,12 +410,25 @@ def test_what_the_codec_refuses_the_generator_refuses_too() -> None:
     assert "time type datetime.timedelta" in _refused(dt.timedelta)
     assert "string keys" in _refused(dict[int, str])
     assert "string keys" in _refused(dict[Colour, str])
+    assert "string keys" in _refused(dict[Shade, str])
     assert "member ONE" in _refused(Number)
     assert "union" in _refused(int | str)
     assert "union" in _refused(int | str | None)
     assert "outside the supported field types" in _refused(Strange)
     assert "tuple[X, ...]" in _refused(tuple[int, str])
     assert "collection type" in _refused(range)
+
+
+def test_the_values_of_an_enum_are_unique() -> None:
+    class Twin(enum.Enum):
+        FIRST = "same"
+        SECOND = "same"
+        THIRD = "other"
+
+    message = _refused(Twin)
+    assert "member SECOND" in message
+    assert "repeats the value 'same'" in message
+    assert "unique" in message
 
 
 def test_a_duck_typed_model_is_refused_unless_overridden() -> None:
@@ -466,6 +482,58 @@ def test_a_field_that_cannot_be_resolved_is_refused_naming_the_type() -> None:
 
     with pytest.raises(snodra.InvalidContract, match="cannot be resolved"):
         schema_of(Broken, "fixtures.Broken")
+
+
+def test_four_hundred_nested_lists_are_refused_as_nested_too_deeply() -> None:
+    tp: Any = int
+    for _ in range(400):
+        tp = list[tp]
+
+    @dataclasses.dataclass
+    class Nested:
+        value: Any
+
+    Nested.__annotations__["value"] = tp
+    generators: list[Callable[[], str]] = [
+        lambda: schema_of(Nested, "fixtures.Nested"),
+        lambda: schema_of(tp, "fixtures.Nested"),
+        lambda: subscription_schema_of(tp, Moved, "fixtures.Nested"),
+    ]
+    for generate in generators:
+        with pytest.raises(snodra.InvalidContract, match=r"fixtures\.Nested.*nested too deeply or expands without end"):
+            generate()
+
+
+def test_a_recursion_error_while_generating_is_refused_naming_the_type(monkeypatch: pytest.MonkeyPatch) -> None:
+    tp: Any = int
+    for _ in range(95):
+        tp = list[tp]
+    import snodra._schema as module
+
+    def explode(self: Any, hint: Any, path: list[str]) -> Any:
+        raise RecursionError
+
+    monkeypatch.setattr(module._Generator, "_shape", explode)
+    with pytest.raises(snodra.InvalidContract, match=r"fixtures\.Deep.*nested too deeply or expands without end"):
+        schema_of(tp, "fixtures.Deep")
+
+
+def test_generation_stops_at_the_size_limit_before_building_the_document(monkeypatch: pytest.MonkeyPatch) -> None:
+    import snodra._schema as module
+
+    built: list[int] = []
+    original = module._Generator.field
+
+    def counting(self: Any, hint: Any, path: list[str]) -> Any:
+        built.append(1)
+        return original(self, hint, path)
+
+    monkeypatch.setattr(module._Generator, "field", counting)
+    fields = [(f"field_{i:05d}_{'x' * 40}", int) for i in range(5000)]
+    huge = dataclasses.make_dataclass("Huge", fields)
+    with pytest.raises(snodra.InvalidContract, match=r"fixtures\.Huge.*expands past the limit of 65536 bytes"):
+        schema_of(huge, "fixtures.Huge")
+    assert len(built) < 2000
 
 
 def test_a_type_that_expands_without_end_is_recursive_not_endless() -> None:
@@ -528,8 +596,151 @@ def snodra_plain() -> type:
     return Plain
 
 
-def test_a_subscription_response_uses_the_override_of_the_request_response_title() -> None:
+def test_a_subscription_without_overrides_is_generated() -> None:
     assert not response_document(Watch, Row, update=Moved).override
+
+
+@dataclasses.dataclass
+class Folder:
+    name: str
+    children: list["Folder"]
+
+
+def request_with(name: str, **kwargs: Any) -> type:
+    @snodra.message_type(name, **kwargs)
+    @dataclasses.dataclass
+    class Request:
+        pass
+
+    return Request
+
+
+RECURSIVE = {"type": "object", "title": "whole", "$defs": {"initial": {"$ref": "#"}, "update": {}}}
+
+
+def test_a_subscription_with_a_recursive_initial_takes_the_response_schema_of_the_request() -> None:
+    with pytest.raises(
+        snodra.InvalidContract, match=r"fixtures\.Browse\.Response.*field 'initial\.children'.*recursive"
+    ):
+        response_document(request_with("fixtures.Browse"), Folder, update=Moved)
+    request = request_with("fixtures.Browse", response_schema=RECURSIVE)
+    document = response_document(request, Folder, update=Moved)
+    assert document.override
+    assert document.version == 1
+    assert document.schema == json.dumps(RECURSIVE, separators=(",", ":")).encode()
+    assert not payload_document(request).override
+
+
+def test_the_response_schema_of_a_subscription_is_at_the_version_of_the_initial_type() -> None:
+    request = request_with("fixtures.Browse", response_schema=RECURSIVE)
+    assert response_document(request, Row, update=Moved).version == 4
+    assert response_document(request, list[Row], update=Moved).version == 1
+
+
+def test_an_override_on_the_initial_or_update_type_of_a_subscription_is_refused_pointing_at_the_request() -> None:
+    initial = override_of("fixtures.Initial", {"type": "object"}, 2)
+    update = override_of("fixtures.Update", {"type": "object"})
+    for request, args in (
+        (request_with("fixtures.Watching"), (initial, Moved)),
+        (request_with("fixtures.Watching"), (Row, update)),
+    ):
+        with pytest.raises(snodra.InvalidContract) as e:
+            response_document(request, args[0], update=args[1])
+        assert "fixtures.Watching" in str(e.value)
+        assert ("fixtures.Initial" if args[0] is initial else "fixtures.Update") in str(e.value)
+        assert "response_schema" in str(e.value)
+        assert "nested" in str(e.value)
+
+
+def test_a_subscription_with_a_response_schema_and_a_nested_override_is_refused_naming_both_types() -> None:
+    initial = override_of("fixtures.Initial", {"type": "object"}, 2)
+    update = override_of("fixtures.Update", {"type": "object"})
+    whole = request_with("fixtures.Watching", response_schema={"type": "object"})
+    for args in ((initial, Moved), (Row, update), (initial, update)):
+        with pytest.raises(snodra.InvalidContract) as e:
+            response_document(whole, args[0], update=args[1])
+        message = str(e.value)
+        assert "fixtures.Watching" in message
+        assert ("fixtures.Initial" in message) or ("fixtures.Update" in message)
+        assert "never used" in message
+    # a decorated initial type without its own schema is fine: its version is the response version
+    assert response_document(whole, Row, update=Moved).version == 4
+
+
+def test_a_response_schema_on_a_request_whose_reply_is_a_message_type_is_refused_naming_both_types() -> None:
+    request = request_with("fixtures.Ask", response_schema={"title": "whole"})
+    reply = override_of("fixtures.Reply", {"title": "own"}, 3)
+    for reply_type in (OrderPlaced, reply, Row, OrderPlaced | None):
+        with pytest.raises(snodra.InvalidContract) as e:
+            response_document(request, reply_type)
+        message = str(e.value)
+        assert "'fixtures.Ask'" in message
+        assert "response_schema" in message
+        assert "ignored" in message
+    with pytest.raises(snodra.InvalidContract, match=r"'fixtures\.Ask'.*'fixtures\.OrderPlaced'"):
+        response_document(request, OrderPlaced)
+    # without response_schema the same reply types are described by themselves
+    plain = request_with("fixtures.Ask")
+    assert response_document(plain, reply).schema == b'{"title":"own"}'
+    assert response_document(plain, OrderPlaced).version == 1
+
+
+def test_a_schema_on_a_nested_field_type_does_not_apply() -> None:
+    nested = override_of("fixtures.Nested", {"type": "object", "title": "nested override"})
+
+    @dataclasses.dataclass
+    class Holder:
+        inner: Any
+        many: list[Any]
+
+    Holder.__annotations__["inner"] = nested
+    Holder.__annotations__["many"] = list[nested]  # type: ignore[valid-type]
+    properties = json.loads(schema_of(Holder, "fixtures.Holder"))["properties"]
+    assert properties["inner"] == {
+        "type": "object",
+        "properties": {"value": {"type": "integer"}},
+        "required": ["value"],
+    }
+    assert properties["many"]["items"] == properties["inner"]
+
+
+def test_a_reply_without_a_name_takes_the_response_schema_of_the_request() -> None:
+    request = request_with("fixtures.Summarise", response_schema={"type": "object", "title": "summary"})
+    for reply in (Summary, list[Summary], Summary | None, dict[str, int]):
+        document = response_document(request, reply)
+        assert document.override
+        assert document.version == 1
+        assert document.schema == b'{"type":"object","title":"summary"}'
+
+
+def test_a_no_content_reply_takes_the_response_schema_of_the_request(tmp_path: Path) -> None:
+    path = tmp_path / "cancel.json"
+    path.write_bytes(b'{ "type" : "object", "x": 1e2 }\n')
+    request = request_with("fixtures.Cancelling", response_schema=path)
+    for reply in (None, type(None)):
+        document = response_document(request, reply)
+        assert document.override
+        assert document.schema == b'{ "type" : "object", "x": 1e2 }\n'
+
+
+def test_a_response_schema_is_validated_like_any_override(tmp_path: Path) -> None:
+    path = tmp_path / "bad.json"
+    path.write_bytes(b"\xef\xbb\xbf{}")
+    with pytest.raises(snodra.InvalidContract, match=r"fixtures\.Cancelling\.Response.*byte order mark"):
+        response_document(request_with("fixtures.Cancelling", response_schema=path), None)
+    path.write_text('{"a":1,"a":2}', encoding="utf-8")
+    with pytest.raises(snodra.InvalidContract, match=r"fixtures\.Cancelling\.Response"):
+        response_document(request_with("fixtures.Cancelling", response_schema=path), None)
+    big = request_with("fixtures.Cancelling", response_schema={"d": "x" * (65 * 1024)})
+    with pytest.raises(snodra.InvalidContract, match="65536"):
+        response_document(big, None)
+    with pytest.raises(snodra.InvalidContract, match=r"fixtures\.Cancelling.*text keys"):
+        request_with("fixtures.Cancelling", response_schema={1: "x"})
+
+
+def test_a_response_schema_is_only_for_the_request_not_its_payload() -> None:
+    request = request_with("fixtures.Ask", response_schema={"title": "whole"})
+    assert not payload_document(request).override
 
 
 def test_an_override_starting_with_a_byte_order_mark_is_refused(tmp_path: Path) -> None:
@@ -580,6 +791,71 @@ def test_an_override_nested_too_deep_fails() -> None:
     payload_document(override_of("fixtures.Free", {"a": deep}))
     with pytest.raises(snodra.InvalidContract, match=r"fixtures\.Free.*levels deep"):
         payload_document(override_of("fixtures.Free", {"a": [deep]}))
+
+
+def test_a_dict_override_with_a_key_that_is_not_text_is_refused_at_any_level() -> None:
+    schemas: list[Any] = [{1: "x"}, {"a": {2: "x"}}, {"a": [{"b": {None: 1}}]}, {"a": ({True: 1},)}]
+    for schema in schemas:
+        with pytest.raises(snodra.InvalidContract, match=r"fixtures\.Keys.*text keys"):
+            snodra.message_type("fixtures.Keys", schema=schema)
+
+
+def test_a_dict_override_that_refers_to_itself_is_refused() -> None:
+    loop: dict[str, Any] = {}
+    loop["self"] = loop
+    with pytest.raises(snodra.InvalidContract, match=r"fixtures\.Keys"):
+        snodra.message_type("fixtures.Keys", schema=loop)
+
+
+def test_a_relative_path_is_read_from_the_directory_of_the_defining_module(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "schemas").mkdir()
+    (tmp_path / "schemas" / "order.json").write_bytes(b'{"type":"object","from":"module"}')
+    module = types.ModuleType("fake_service.messages")
+    module.__file__ = str(tmp_path / "messages.py")
+    monkeypatch.setitem(sys.modules, "fake_service.messages", module)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+
+    @dataclasses.dataclass
+    class Order:
+        pass
+
+    Order.__module__ = "fake_service.messages"
+    marked = snodra.message_type(
+        "fixtures.Order", schema="schemas/order.json", response_schema=Path("schemas/order.json")
+    )(Order)
+    document = payload_document(marked)
+    assert document.override
+    assert document.schema == b'{"type":"object","from":"module"}'
+    assert response_document(marked, None).schema == document.schema
+    absolute = types.ModuleType("fake_service.absolute")
+    absolute.__file__ = str(tmp_path / "elsewhere" / "x.py")
+    monkeypatch.setitem(sys.modules, "fake_service.absolute", absolute)
+
+    @dataclasses.dataclass
+    class Other:
+        pass
+
+    Other.__module__ = "fake_service.absolute"
+    kept = snodra.message_type("fixtures.Other", schema=tmp_path / "schemas" / "order.json")(Other)
+    assert payload_document(kept).schema == document.schema
+
+
+def test_a_relative_path_without_a_module_file_is_read_from_the_working_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "s.json").write_bytes(b'{"type":"object"}')
+    monkeypatch.chdir(tmp_path)
+
+    @dataclasses.dataclass
+    class Lost:
+        pass
+
+    Lost.__module__ = "no.such.module"
+    assert payload_document(snodra.message_type("fixtures.Lost", schema="s.json")(Lost)).schema == b'{"type":"object"}'
 
 
 def test_an_override_must_be_a_dict_or_a_path() -> None:
