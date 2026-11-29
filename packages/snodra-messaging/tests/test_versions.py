@@ -867,7 +867,7 @@ async def test_a_retried_letter_of_another_version_is_deleted_as_skipped_and_run
 
     skipped = await admin.retry(other.id)
     assert skipped.result == "Skipped"
-    assert skipped.detail.startswith("skipped:")
+    assert skipped.detail == "letter is version 9, the processor consumes version 2"
     assert ran == []
     assert await store.dead_letters.get(other.id) is None, "the letter is deleted"
     assert not await store.processed.exists("processor:default:e-1"), "no marker"
@@ -922,5 +922,5 @@ async def test_the_control_plane_answers_a_skipped_retry_as_skipped(hub: FakeHub
     await s.send(hub_pb2.ServerMessage(control=request))
     outcome = (await s.recv_control_reply()).retry
     assert outcome.result == "Skipped", "the hub names the outcome"
-    assert outcome.detail.startswith("skipped:")
+    assert outcome.detail == "letter is version 9, the processor consumes version 2"
     assert await store.dead_letters.get(letter.id) is None

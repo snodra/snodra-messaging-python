@@ -256,10 +256,7 @@ class DeadLetters:
                 letter.processor,
                 registered,
             )
-            return RetryOutcome(
-                "Skipped",
-                f"skipped: the letter is version {version} of {type_name}, the processor consumes version {registered}",
-            )
+            return RetryOutcome("Skipped", f"letter is version {version}, the processor consumes version {registered}")
         if not handlers:
             error = DeadLetterError.new("NoHandler", f"no handler for {type_name} in processor {letter.processor}")
             return await self._failed(store, letter, error)
