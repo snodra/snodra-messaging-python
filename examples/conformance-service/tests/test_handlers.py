@@ -77,6 +77,7 @@ async def test_the_register_lists_the_contracts_unary_types(hub: FakeHub, servic
         "conformance.Send",
         "conformance.Sleep",
         "conformance.Strict",
+        "conformance.Versioned",
     ]
     assert list(r.query_types) == [
         "conformance.EchoQuery",
@@ -222,6 +223,13 @@ async def test_echo_answers_what_it_got(hub: FakeHub, service: App) -> None:
         "instanceId": "i-1",
         "requestId": "conformance.Echo-1",
     }
+
+
+async def test_versioned_answers_its_instance_and_the_headers_it_saw(hub: FakeHub, service: App) -> None:
+    s = await _stream(hub)
+    headers = {"snodra-schema-version": "2", "snodra-response-schema-version": "3"}
+    answer = _answer(await _ask(s, "conformance.Versioned", {"x": 1}, headers=headers))
+    assert answer == {"instanceId": "i-1", "headers": headers}
 
 
 async def test_done_answers_an_empty_object(hub: FakeHub, service: App) -> None:
