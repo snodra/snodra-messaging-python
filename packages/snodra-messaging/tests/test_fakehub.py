@@ -1086,6 +1086,32 @@ async def test_the_registering_stream_is_judged_against_its_own_live_contract(hu
     )
 
 
+async def test_an_accepted_register_drops_the_earlier_contracts_of_its_instance(hub: FakeHub, dial: Dial) -> None:
+    # As snodra-server's remove_instance: a new stream of a live instance id takes over, and what only the old stream
+    # declared is no longer live. Another instance's contracts are left alone.
+    other = await dial(hub.address)
+    await other.write(
+        _declaring(
+            contracts=[_contract("orders.Other", payload_schema=b'{"o":1}')], commands=["orders.Other"], instance="i-9"
+        )
+    )
+    await (await hub.next_stream()).recv_register()
+
+    old = await dial(hub.address)
+    await old.write(_declaring(contracts=[_contract(payload_schema=b'{"a":1}')], events=[_event()]))
+    await (await hub.next_stream()).recv_register()
+    assert [x.type for x in hub.contracts()] == ["orders.Other", "orders.PlaceOrder"]
+    assert [e.type for e in hub.event_contracts()] == ["orders.OrderPlaced"]
+
+    new = await dial(hub.address)  # the same instance id, other types, the old stream still open
+    await new.write(
+        _declaring(commands=["orders.Cancel"], contracts=[_contract("orders.Cancel", payload_schema=b'{"c":1}')])
+    )
+    await (await hub.next_stream()).recv_register()
+    assert [x.type for x in hub.contracts()] == ["orders.Cancel", "orders.Other"]
+    assert hub.event_contracts() == []
+
+
 async def test_the_catalogue_off_ignores_the_contracts_of_a_register(hub: FakeHub, dial: Dial) -> None:
     hub.catalogue = False
     c = await dial(hub.address)

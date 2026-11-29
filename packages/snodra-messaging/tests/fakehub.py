@@ -25,7 +25,9 @@ snodra-server" in https://snodra.damoreira.com/docs/library-authors/conformance/
   stream of the hub (the registering one's earlier ``Register`` included), with another schema (compared
   canonically) is ``FAILED_PRECONDITION``, so is an event contract of a live ``(type, payload version)``. A version
   of 0 reads as 1. A contract is live from the ``Register`` that declared it until that stream's next ``Register``
-  replaces it (an empty one strips it) or the stream ends.
+  replaces it (an empty one strips it) or the stream ends. An accepted ``Register`` also drops the contracts of every
+  other stream of the same instance id, as the hub drops an instance's earlier registration; the conflict check runs
+  first, against them too.
 - A refused stream is still handed to the script, its offending frame readable; the script learns of the end before
   the client does.
 - The ``RegisterAck`` goes out only when the script sends it. A heartbeat is echoed once the stream is acknowledged:
@@ -358,6 +360,8 @@ class FakeStream:
         self.statuses: list[tuple[float, hub_pb2.InstanceStatus]] = []
         """Every ``InstanceStatus`` with its arrival time (``time.monotonic()``)."""
 
+        self.instance = ""
+        """The instance id of the stream's first accepted ``Register``."""
         self.contracts: list[LiveContract] = []
         """The contracts of this stream's latest accepted ``Register``, live while the stream is (the catalogue on)."""
         self.events: list[LiveEvent] = []
@@ -450,6 +454,11 @@ class FakeStream:
             return e.refusal
         refusal = _check_types(r) or _check_contracts(r, contracts, events, hub._holders())
         if refusal is None:
+            if first:
+                self.instance = r.instance_id  # the identity is read from the first Register only
+            for other in hub._holders():  # the server's remove_instance: an instance's earlier registration goes
+                if other is not self and other.instance == self.instance:
+                    other.contracts, other.events = [], []
             self.contracts, self.events = contracts, events
         return refusal
 

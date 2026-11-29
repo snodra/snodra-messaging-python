@@ -144,7 +144,9 @@ class _Reached:
 
     def walk(self, tp: Any, how: str) -> None:
         """Checks every class ``tp`` names: the type itself, what it holds (list items, map values, optional arms) and
-        the fields of a dataclass, however deep."""
+        the fields of a dataclass, however deep. It does not enter a Pydantic model (nor any class that is not a
+        dataclass): the schema generator refuses a model, which needs an override anyway, so its fields are never
+        reached."""
         while isinstance(tp, typing.TypeAliasType):
             tp = tp.__value__
         if typing.get_origin(tp) is not None:
