@@ -10,6 +10,8 @@ from types import TracebackType
 import snodra
 
 PUBLIC_NAMES = (
+    # Message contracts.
+    "InvalidContract",
     # Event store.
     "Assigned",
     "Capability",

@@ -140,6 +140,14 @@ class DecodeError(SnodraError, ValueError):
     """A payload the codec cannot read."""
 
 
+class InvalidContract(SnodraError, ValueError):
+    """A message type's version or JSON Schema the library refuses, found before it connects.
+
+    The message names the message type, and for a schema that cannot be generated the field and the way out: a
+    checked-in schema given to ``message_type(..., schema=...)``.
+    """
+
+
 class Unauthenticated(SnodraError):
     """Raised by a handler to answer ``UNAUTHENTICATED``."""
 
