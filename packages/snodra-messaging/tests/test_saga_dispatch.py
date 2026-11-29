@@ -210,6 +210,8 @@ async def test_a_stored_command_with_a_malformed_version_is_invalid_and_never_se
     assert [call[0] for call in sender.calls] == ["test.Later"], "the invalid command is never sent, the next one is"
     assert [(f.command_type, f.reason) for f in seen] == [("test.Charge", "INVALID")]
     assert "snodra-response-schema-version" in seen[0].message
+    failed = store._data.dispatch.rows[bad.id]
+    assert failed.attempts == 0, "it was never attempted"
     assert await store.sagas.dispatch.next_pending(saga_id) is None
 
 

@@ -244,13 +244,14 @@ class SagaDispatchRelay:
         try:
             versions = _command_versions(entry)
         except MalformedRecordedVersion as error:
-            # Never sent: a version that is no version cannot be passed on, nor guessed. The existing permanent path.
+            # Never sent: a version that is no version cannot be passed on, nor guessed. The existing permanent path;
+            # the entry was never attempted, so its attempts stay what they were.
             await self._permanent(
                 entry,
                 now,
                 "INVALID",
                 f"saga command {entry.id} ({entry.type_name}): {error}",
-                attempts=entry.attempts + 1,
+                attempts=entry.attempts,
             )
             return "permanent"
         try:
