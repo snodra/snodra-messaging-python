@@ -175,6 +175,11 @@ async def _catalogue(hub: Hub) -> AsyncIterator[hub_pb2_grpc.CatalogStub]:
         yield hub_pb2_grpc.CatalogStub(channel)  # type: ignore[no-untyped-call]
 
 
+def _entries(listed: hub_pb2.ListCatalogResponse, type_: str) -> list[hub_pb2.CatalogEntry]:
+    """The entries of ``type_`` by their versions: the test does not rest on the order the hub lists in."""
+    return sorted((e for e in listed.entries if e.type == type_), key=lambda e: (e.payload_version, e.response_version))
+
+
 def _http_catalogue(hub: Hub) -> dict[str, Any]:
     with urllib.request.urlopen(f"http://{hub.host}:{hub.http_port}/api/v1/catalog", timeout=10) as response:
         body: dict[str, Any] = json.loads(response.read())
@@ -196,7 +201,7 @@ async def test_two_services_of_one_type_at_1_1_and_2_2_route_exactly_and_catalog
 
     async with _catalogue(hub) as catalogue:
         listed = await catalogue.List(hub_pb2.ListCatalogRequest())
-    entries = [e for e in listed.entries if e.type == "cat.PlaceOrder"]
+    entries = _entries(listed, "cat.PlaceOrder")
     assert [(e.payload_version, e.response_version) for e in entries] == [(1, 1), (2, 2)]
     for entry in entries:
         assert entry.kind == hub_pb2.CONTRACT_KIND_COMMAND
@@ -233,7 +238,7 @@ async def test_a_changed_schema_at_the_same_version_is_refused_with_the_hubs_fai
     # The live contract is untouched, and the refusal listed nothing of the changed one.
     async with _catalogue(hub) as catalogue:
         listed = await catalogue.List(hub_pb2.ListCatalogRequest())
-    entries = [e for e in listed.entries if e.type == "cat.PlaceOrder"]
+    entries = _entries(listed, "cat.PlaceOrder")
     assert [(e.payload_version, e.response_version) for e in entries] == [(1, 1)]
     assert '"express"' not in entries[0].payload_schema.decode()
 
@@ -264,10 +269,7 @@ async def test_a_request_for_a_version_nobody_serves_is_no_handler_naming_the_li
     with pytest.raises(HubError) as raised:
         await sender.send(PlaceOrderV1("lonely"), ReceiptV1)
     assert raised.value.code == ErrorCode.NO_HANDLER
-    assert "cat.PlaceOrder (payload 1, response 1)" in raised.value.message
-    assert "live: (payload 2, response 2)" in raised.value.message
-    assert raised.value.detail is not None, "the hub's text, with the live versions, is exposed"
-    assert raised.value.detail.endswith("live: (payload 2, response 2)")
-    assert "cat.PlaceOrder (payload 1, response 1)" in raised.value.detail
-    assert raised.value.message == f"No handler registered for 'cat.PlaceOrder': {raised.value.detail}"
+    hubs_text = "no handler for cat.PlaceOrder (payload 1, response 1); live: (payload 2, response 2)"
+    assert raised.value.detail == hubs_text, "the hub's exact text, with the live versions, is exposed"
+    assert raised.value.message == f"No handler registered for 'cat.PlaceOrder': {hubs_text}"
     assert (await sender.send(PlaceOrderV2("ok", 1), ReceiptV2)).order_id == "v2:ok", "the served version still answers"
