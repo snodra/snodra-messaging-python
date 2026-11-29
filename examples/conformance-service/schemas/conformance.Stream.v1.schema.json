@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "count": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "delayMs": {
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "title": "conformance.Stream",
+  "type": "object"
+}

@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "count": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "count"
+  ],
+  "title": "conformance.Strict",
+  "type": "object"
+}

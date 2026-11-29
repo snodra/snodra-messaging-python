@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "details": {
+      "description": "any JSON value"
+    },
+    "message": {
+      "type": "string"
+    }
+  },
+  "title": "conformance.Fail",
+  "type": "object"
+}

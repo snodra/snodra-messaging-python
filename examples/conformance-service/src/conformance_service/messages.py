@@ -4,32 +4,49 @@ value") is a ``RawJson``, so it is read whole."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from snodra import RawJson, message_type
 
+SCHEMAS = Path(__file__).resolve().parents[2] / "schemas"
+"""The shared schema files of the conformance contract (``contract/overrides/`` of snodra-conformance), vendored
+byte for byte: the service declares each as the override of its type."""
 
-@message_type("conformance.Echo")
+
+def _schema(name: str) -> Path:
+    return SCHEMAS / f"{name}.schema.json"
+
+
+@message_type(
+    "conformance.Echo", schema=_schema("conformance.Echo.v1"), response_schema=_schema("conformance.Echo.Response.v1")
+)
 class Echo(RawJson):
     """Answers what it got (command)."""
 
 
-@message_type("conformance.EchoQuery")
+@message_type(
+    "conformance.EchoQuery",
+    schema=_schema("conformance.EchoQuery.v1"),
+    response_schema=_schema("conformance.EchoQuery.Response.v1"),
+)
 class EchoQuery(RawJson):
     """Echo as a query."""
 
 
-@message_type("conformance.Done")
+@message_type(
+    "conformance.Done", schema=_schema("conformance.Done.v1"), response_schema=_schema("conformance.Done.Response.v1")
+)
 class Done(RawJson):
     """A command without a result."""
 
 
-@message_type("conformance.Versioned", version=2)
+@message_type("conformance.Versioned", version=2, schema=_schema("conformance.Versioned.v2"))
 class Versioned(RawJson):
     """A command at payload version 2 whose reply, ``VersionedAnswer``, is at response version 3."""
 
 
-@message_type("conformance.VersionedAnswer", version=3)
+@message_type("conformance.VersionedAnswer", version=3, schema=_schema("conformance.VersionedAnswer.v3"))
 @dataclass
 class VersionedAnswer:
     """The reply of ``Versioned``: its instance id and every request header the handler saw."""
@@ -38,7 +55,11 @@ class VersionedAnswer:
     headers: dict[str, str]
 
 
-@message_type("conformance.Sleep")
+@message_type(
+    "conformance.Sleep",
+    schema=_schema("conformance.Sleep.v1"),
+    response_schema=_schema("conformance.Sleep.Response.v1"),
+)
 @dataclass
 class Sleep:
     """Sleeps ``ms``, then answers (command)."""
@@ -46,7 +67,11 @@ class Sleep:
     ms: int = 0
 
 
-@message_type("conformance.SleepQuery")
+@message_type(
+    "conformance.SleepQuery",
+    schema=_schema("conformance.SleepQuery.v1"),
+    response_schema=_schema("conformance.SleepQuery.Response.v1"),
+)
 @dataclass
 class SleepQuery:
     """Sleep as a query."""
@@ -54,12 +79,20 @@ class SleepQuery:
     ms: int = 0
 
 
-@message_type("conformance.SharedQuery")
+@message_type(
+    "conformance.SharedQuery",
+    schema=_schema("conformance.SharedQuery.v1"),
+    response_schema=_schema("conformance.SharedQuery.Response.v1"),
+)
 class SharedQuery(RawJson):
     """A query registered in ``Register.shared_query_types``: other services may own it too."""
 
 
-@message_type("conformance.Stream")
+@message_type(
+    "conformance.Stream",
+    schema=_schema("conformance.Stream.v1"),
+    response_schema=_schema("conformance.Stream.Response.v1"),
+)
 @dataclass
 class Stream:
     """A streaming query: count items {n: 1..count}, each after delayMs."""
@@ -68,7 +101,11 @@ class Stream:
     delay_ms: int = 0
 
 
-@message_type("conformance.Watch")
+@message_type(
+    "conformance.Watch",
+    schema=_schema("conformance.Watch.v1"),
+    response_schema=_schema("conformance.Watch.Response.v1"),
+)
 @dataclass
 class Watch:
     """A subscription query by topic: the initial result {topic, value 0, instanceId}; updates come from Emit."""
@@ -76,7 +113,9 @@ class Watch:
     topic: str = ""
 
 
-@message_type("conformance.Emit")
+@message_type(
+    "conformance.Emit", schema=_schema("conformance.Emit.v1"), response_schema=_schema("conformance.Emit.Response.v1")
+)
 @dataclass
 class Emit:
     """Emits each value as an update to every Watch subscription of ``topic``, then completes or fails them."""
@@ -114,7 +153,9 @@ class ProbeWatch(RawJson):
     """A subscription the runner answers part by part; the service passes the payload unchanged."""
 
 
-@message_type("conformance.Fail")
+@message_type(
+    "conformance.Fail", schema=_schema("conformance.Fail.v1"), response_schema=_schema("conformance.Fail.Response.v1")
+)
 @dataclass
 class Fail:
     """Fails as a handler raising an application error."""
@@ -123,7 +164,11 @@ class Fail:
     details: Any = None
 
 
-@message_type("conformance.Strict")
+@message_type(
+    "conformance.Strict",
+    schema=_schema("conformance.Strict.v1"),
+    response_schema=_schema("conformance.Strict.Response.v1"),
+)
 @dataclass
 class Strict:
     """A typed payload: anything that does not decode to an integer count is the library's ``INVALID_REQUEST``."""
@@ -131,7 +176,11 @@ class Strict:
     count: int
 
 
-@message_type("conformance.Guarded")
+@message_type(
+    "conformance.Guarded",
+    schema=_schema("conformance.Guarded.v1"),
+    response_schema=_schema("conformance.Guarded.Response.v1"),
+)
 @dataclass
 class Guarded:
     """Strict's payload, for an authenticated caller only (command)."""
@@ -139,7 +188,9 @@ class Guarded:
     count: int
 
 
-@message_type("conformance.View")
+@message_type(
+    "conformance.View", schema=_schema("conformance.View.v1"), response_schema=_schema("conformance.View.Response.v1")
+)
 class View(RawJson):
     """Asks the instance for its own view of its connections (query)."""
 
@@ -152,7 +203,9 @@ class RetryOption:
     initial_backoff_ms: int | None = None
 
 
-@message_type("conformance.Send")
+@message_type(
+    "conformance.Send", schema=_schema("conformance.Send.v1"), response_schema=_schema("conformance.Send.Response.v1")
+)
 @dataclass
 class Send:
     """Makes the library send a request as an application would, and reports the outcome (command)."""
@@ -171,7 +224,11 @@ class Send:
     async_: bool = False
 
 
-@message_type("conformance.Outcome")
+@message_type(
+    "conformance.Outcome",
+    schema=_schema("conformance.Outcome.v1"),
+    response_schema=_schema("conformance.Outcome.Response.v1"),
+)
 @dataclass
 class Outcome:
     """The outcome of an asynchronous ``conformance.Send``, waiting up to ``waitMs`` (query)."""
@@ -180,7 +237,11 @@ class Outcome:
     wait_ms: int = 0
 
 
-@message_type("conformance.Relay")
+@message_type(
+    "conformance.Relay",
+    schema=_schema("conformance.Relay.v1"),
+    response_schema=_schema("conformance.Relay.Response.v1"),
+)
 @dataclass
 class Relay:
     """Sends ``payload`` on as a command to the runner's ``Probe`` (``probe``) or ``Missing`` (``missing``)."""

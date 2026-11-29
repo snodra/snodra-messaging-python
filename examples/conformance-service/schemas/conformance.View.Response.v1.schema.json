@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "hubIds": {
+      "description": "RegisterAck.hub_id of every hub this instance counts as registered (acknowledged) now",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "instanceId": {
+      "type": "string"
+    },
+    "lastRejection": {
+      "description": "the latest Register refusal the library exposes (its status message at least), by any means: its API, or its log",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "retry": {
+      "description": "required: whether the library applies a retry policy to its sends (configured from CONFORMANCE_RETRY_*); false skips L1-RETRY, an absent value fails it",
+      "type": "boolean"
+    },
+    "service": {
+      "type": "string"
+    },
+    "subscriptionsServed": {
+      "description": "subscriptions this instance serves now",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "service",
+    "instanceId",
+    "hubIds",
+    "lastRejection",
+    "subscriptionsServed",
+    "retry"
+  ],
+  "title": "conformance.View.Response",
+  "type": "object"
+}

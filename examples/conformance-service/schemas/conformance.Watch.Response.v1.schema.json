@@ -1,0 +1,41 @@
+{
+  "$defs": {
+    "initial": {
+      "properties": {
+        "instanceId": {
+          "type": "string"
+        },
+        "topic": {
+          "type": "string"
+        },
+        "value": {
+          "const": 0
+        }
+      },
+      "required": [
+        "topic",
+        "value",
+        "instanceId"
+      ],
+      "type": "object"
+    },
+    "update": {
+      "properties": {
+        "topic": {
+          "type": "string"
+        },
+        "value": {
+          "description": "any JSON value"
+        }
+      },
+      "required": [
+        "topic",
+        "value"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "conformance.Watch.Response",
+  "type": "object"
+}

@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "fake hubs only: how the runner answers this request (conformance.md, Scripted answers); the service passes the payload unchanged",
+  "properties": {
+    "byHub": {
+      "additionalProperties": {
+        "type": "object"
+      },
+      "description": "a script per fake hub id",
+      "type": "object"
+    },
+    "case": {
+      "description": "names the request for the runner (attempts, matching)",
+      "type": "string"
+    },
+    "close": {
+      "const": true,
+      "description": "close the stream the request came on (UNAVAILABLE)"
+    },
+    "delayMs": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "hubError": {
+      "description": "answer ServerMessage.error with this ErrorCode number (and message)",
+      "type": "integer"
+    },
+    "message": {
+      "type": "string"
+    },
+    "reply": {
+      "description": "answer this payload"
+    },
+    "replyError": {
+      "description": "answer a Reply carrying this handler error",
+      "properties": {
+        "code": {
+          "type": "integer"
+        },
+        "details": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "silent": {
+      "const": true,
+      "description": "never answer"
+    },
+    "steps": {
+      "description": "one script per attempt of the same case; the last repeats",
+      "items": {
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "title": "conformance.runner.ProbeStream",
+  "type": "object"
+}

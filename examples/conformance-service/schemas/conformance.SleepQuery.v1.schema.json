@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "ms": {
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "title": "conformance.SleepQuery",
+  "type": "object"
+}

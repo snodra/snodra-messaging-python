@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "complete": {
+      "type": "boolean"
+    },
+    "fail": {
+      "type": "string"
+    },
+    "topic": {
+      "type": "string"
+    },
+    "values": {
+      "type": "array"
+    }
+  },
+  "required": [
+    "topic"
+  ],
+  "title": "conformance.Emit",
+  "type": "object"
+}

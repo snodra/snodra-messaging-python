@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "headers": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "every Request.headers entry the handler saw",
+      "type": "object"
+    },
+    "instanceId": {
+      "description": "the instance that handled it (CONFORMANCE_INSTANCE_ID)",
+      "type": "string"
+    }
+  },
+  "required": [
+    "instanceId",
+    "headers"
+  ],
+  "title": "conformance.VersionedAnswer",
+  "type": "object"
+}

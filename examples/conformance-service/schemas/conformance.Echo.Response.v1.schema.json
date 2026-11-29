@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "headers": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "every Request.headers entry the handler saw",
+      "type": "object"
+    },
+    "instanceId": {
+      "description": "the instance that handled it (CONFORMANCE_INSTANCE_ID)",
+      "type": "string"
+    },
+    "payload": {
+      "description": "the request's payload, unchanged"
+    },
+    "requestId": {
+      "description": "Request.id as the handler saw it, when the library exposes it",
+      "type": "string"
+    }
+  },
+  "required": [
+    "payload",
+    "headers",
+    "instanceId"
+  ],
+  "title": "conformance.Echo.Response",
+  "type": "object"
+}

@@ -1,0 +1,13 @@
+{
+  "$defs": {
+    "initial": {
+      "description": "any JSON value"
+    },
+    "update": {
+      "description": "any JSON value"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "conformance.runner.ProbeWatch.Response",
+  "type": "object"
+}

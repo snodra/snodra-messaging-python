@@ -6,6 +6,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from dataclasses import replace
+from pathlib import Path
 
 import grpc
 import pytest
@@ -89,6 +90,26 @@ async def test_the_register_lists_the_contracts_unary_types(hub: FakeHub, servic
     ]
     assert list(r.shared_query_types) == ["conformance.SharedQuery"]
     assert list(r.subscription_query_types) == ["conformance.Watch"]
+
+
+def _shared_schemas() -> dict[str, bytes]:
+    """Every shared schema file of the service, by its name without ``.schema.json``."""
+    folder = Path(__file__).resolve().parents[1] / "schemas"
+    return {f.name.removesuffix(".schema.json"): f.read_bytes() for f in folder.glob("*.schema.json")}
+
+
+async def test_the_register_declares_the_shared_schemas_as_overrides(hub: FakeHub, service: App) -> None:
+    files = _shared_schemas()
+    r = await (await hub.next_stream()).recv_register()
+    served = {*r.command_types, *r.query_types, *r.shared_query_types}
+    assert {c.type for c in r.contracts} == served
+
+    for c in r.contracts:
+        payload = f"{c.type}.v{c.payload_version}"
+        response = f"{c.type}.Response.v1" if f"{c.type}.Response.v1" in files else "conformance.VersionedAnswer.v3"
+        assert c.schema_override, c.type
+        assert c.payload_schema == files[payload], payload
+        assert c.response_schema == files[response], response
 
 
 async def _frames_until(s: FakeStream, reply_id: str) -> tuple[list[hub_pb2.ReplyPart], list[hub_pb2.ReplyEnd]]:

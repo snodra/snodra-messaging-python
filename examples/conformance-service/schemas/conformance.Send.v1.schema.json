@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "async": {
+      "description": "answer {opId} at once; the outcome comes from conformance.Outcome",
+      "type": "boolean"
+    },
+    "headers": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "headers the caller adds through the library's generic header option",
+      "type": "object"
+    },
+    "initialCredit": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "maxResults": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "op": {
+      "enum": [
+        "unary",
+        "scatter",
+        "stream",
+        "subscribe"
+      ]
+    },
+    "payload": {
+      "description": "the request's payload (for the runner's types often a script)"
+    },
+    "read": {
+      "description": "stream, subscribe: stop after this many items (the initial result counts) and drop the stream or subscription",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "readDelayMs": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "retry": {
+      "description": "optional: a retry policy for this call only, for a library that takes one per call (answer result unsupported otherwise). The runner sets the policy for every send with CONFORMANCE_RETRY_* instead",
+      "properties": {
+        "initialBackoffMs": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxAttempts": {
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "maxAttempts"
+      ],
+      "type": "object"
+    },
+    "routingKey": {
+      "type": "string"
+    },
+    "target": {
+      "description": "probe: conformance.runner.Probe (command); probe-query: conformance.runner.ProbeQuery; missing: conformance.runner.Missing; echo, echo-query, shared-query: the service's own types; probe-stream: conformance.runner.ProbeStream; stream: conformance.Stream; probe-watch: conformance.runner.ProbeWatch; watch: conformance.Watch; versioned: conformance.Versioned (a command at payload version 2 and response version 3)",
+      "enum": [
+        "probe",
+        "probe-query",
+        "missing",
+        "echo",
+        "echo-query",
+        "shared-query",
+        "probe-stream",
+        "stream",
+        "probe-watch",
+        "watch",
+        "versioned"
+      ]
+    },
+    "timeoutMs": {
+      "description": "the caller's timeout; absent: the caller chose none",
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "op",
+    "target"
+  ],
+  "title": "conformance.Send",
+  "type": "object"
+}

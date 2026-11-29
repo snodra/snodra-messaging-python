@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "payload": {
+      "description": "any JSON value"
+    },
+    "target": {
+      "enum": [
+        "probe",
+        "missing"
+      ]
+    }
+  },
+  "title": "conformance.Relay",
+  "type": "object"
+}

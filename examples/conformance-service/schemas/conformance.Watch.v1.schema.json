@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "topic": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "topic"
+  ],
+  "title": "conformance.Watch",
+  "type": "object"
+}

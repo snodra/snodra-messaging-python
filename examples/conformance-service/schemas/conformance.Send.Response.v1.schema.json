@@ -1,0 +1,185 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "oneOf": [
+    {
+      "properties": {
+        "elapsedMs": {
+          "description": "from the call to its outcome",
+          "type": "integer"
+        },
+        "end": {
+          "description": "completed: the stream or subscription ended; stopped: the caller stopped after read items (the library cancelled it)",
+          "enum": [
+            "completed",
+            "stopped"
+          ]
+        },
+        "error": {
+          "properties": {
+            "code": {
+              "description": "for kind code: the ErrorCode name the caller got (an unknown code reads as HANDLER_ERROR)",
+              "enum": [
+                "NO_HANDLER",
+                "TIMEOUT",
+                "HANDLER_DISCONNECTED",
+                "HANDLER_ERROR",
+                "UNAUTHENTICATED",
+                "INVALID_REQUEST",
+                "PERMISSION_DENIED",
+                "RESOURCE_EXHAUSTED",
+                "CANCELLED",
+                null
+              ]
+            },
+            "details": {
+              "description": "Error.details as UTF-8 text, when the caller kept them",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "description": "never-sent: the request was never handed to a stream's transport (no acknowledged stream, or still in the library's own buffer when the stream broke); outcome-unknown: handed to the transport, then the hub stream broke before the answer - also a stream or subscription the library sent whose hub stream was lost; code: an ErrorCode reached the caller, from the hub or a handler, and the library's local guard timeout, which is ErrorCode TIMEOUT (code says which); lost-parts: the library detected a gap in ReplyPart.seq or a ReplyEnd.parts above the parts received; refused: the library refused the call before sending it (a header it owns, ...); local: any other local failure",
+              "enum": [
+                "never-sent",
+                "outcome-unknown",
+                "code",
+                "lost-parts",
+                "refused",
+                "local"
+              ]
+            },
+            "message": {
+              "description": "the error's message as the caller sees it",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        "failed": {
+          "description": "scatter: parts that are errors",
+          "type": "integer"
+        },
+        "items": {
+          "description": "stream: the items in order; subscribe: the initial result, then the updates; also the items read before an error",
+          "type": "array"
+        },
+        "parts": {
+          "description": "scatter: one per answer, in arrival order",
+          "items": {
+            "properties": {
+              "error": {
+                "properties": {
+                  "code": {
+                    "description": "for kind code: the ErrorCode name the caller got (an unknown code reads as HANDLER_ERROR)",
+                    "enum": [
+                      "NO_HANDLER",
+                      "TIMEOUT",
+                      "HANDLER_DISCONNECTED",
+                      "HANDLER_ERROR",
+                      "UNAUTHENTICATED",
+                      "INVALID_REQUEST",
+                      "PERMISSION_DENIED",
+                      "RESOURCE_EXHAUSTED",
+                      "CANCELLED",
+                      null
+                    ]
+                  },
+                  "details": {
+                    "description": "Error.details as UTF-8 text, when the caller kept them",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "kind": {
+                    "description": "never-sent: the request was never handed to a stream's transport (no acknowledged stream, or still in the library's own buffer when the stream broke); outcome-unknown: handed to the transport, then the hub stream broke before the answer - also a stream or subscription the library sent whose hub stream was lost; code: an ErrorCode reached the caller, from the hub or a handler, and the library's local guard timeout, which is ErrorCode TIMEOUT (code says which); lost-parts: the library detected a gap in ReplyPart.seq or a ReplyEnd.parts above the parts received; refused: the library refused the call before sending it (a header it owns, ...); local: any other local failure",
+                    "enum": [
+                      "never-sent",
+                      "outcome-unknown",
+                      "code",
+                      "lost-parts",
+                      "refused",
+                      "local"
+                    ]
+                  },
+                  "message": {
+                    "description": "the error's message as the caller sees it",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              "instance": {
+                "type": "string"
+              },
+              "ok": {
+                "type": "boolean"
+              },
+              "payload": {
+                "description": "any JSON value"
+              },
+              "service": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "service",
+              "instance",
+              "ok"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "payload": {
+          "description": "unary: the decoded reply ({} for a command without a result)"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "result": {
+          "description": "unsupported: the library cannot do what was asked (reason says what); the check that asked then fails",
+          "enum": [
+            "ok",
+            "error",
+            "unsupported"
+          ]
+        },
+        "timedOut": {
+          "description": "scatter: ReplyEnd.timed_out",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "result",
+        "elapsedMs"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "opId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "opId"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "conformance.Send.Response"
+}

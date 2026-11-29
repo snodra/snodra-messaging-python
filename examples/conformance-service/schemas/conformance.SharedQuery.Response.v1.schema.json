@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "instanceId": {
+      "type": "string"
+    },
+    "service": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "service",
+    "instanceId"
+  ],
+  "title": "conformance.SharedQuery.Response",
+  "type": "object"
+}

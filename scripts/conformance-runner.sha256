@@ -1,7 +1,7 @@
 # sha256 of the snodra-conformance release archives this repository pins, one per platform, in the
 # format of `sha256sum`. scripts/conformance.sh and the CI conformance job check every download
 # against it: change the runner version there and these lines here together.
-c02655b231cdb02f2c254e68b43359438ded512f66767325e036e20d2aa9e5ca  snodra-conformance-v0.5.0-x86_64-unknown-linux-musl.tar.gz
-479796a2b066e56ab0fdde7a64471bc4553ca0aaebd1f53061939d00c3ebe230  snodra-conformance-v0.5.0-aarch64-unknown-linux-musl.tar.gz
-c0e1e213390e4a4e8d00c81a466960880d276ca512e9c7d7ccfa3235c7f46d35  snodra-conformance-v0.5.0-x86_64-apple-darwin.tar.gz
-1a7fba6b0ffbe671931aaeb821e9e0e3da6f262ff1e547da7a5e6406f0f167d7  snodra-conformance-v0.5.0-aarch64-apple-darwin.tar.gz
+68a64bc675429f02505a46d841f3feaac45835cfa8e93a7dfa2e462e962e78e8  snodra-conformance-v0.6.0-x86_64-unknown-linux-musl.tar.gz
+462a5214c2ba4fdfecb3a807c22c6848b8b938472ce42fcf644cd60e4c75be60  snodra-conformance-v0.6.0-aarch64-unknown-linux-musl.tar.gz
+75edda07cb3e886625bccf89a3ba6cec366018a80a3673bb703abaf21c5a2486  snodra-conformance-v0.6.0-x86_64-apple-darwin.tar.gz
+6b031cee3c2ac416082abe89ac72931b771a1e6f8be53e6d523d9dc18ad2d413  snodra-conformance-v0.6.0-aarch64-apple-darwin.tar.gz
