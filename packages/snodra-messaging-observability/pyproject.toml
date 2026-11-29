@@ -4,14 +4,14 @@ build-backend = "hatchling.build"
 
 [project]
 name = "snodra-messaging-observability"
-version = "0.12.1"
+version = "0.12.2"
 description = "OpenTelemetry instrumentation for the Snodra messaging suite."
 readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = [
-    "snodra-messaging==0.12.1",
+    "snodra-messaging==0.12.2",
     "opentelemetry-api>=1.45,<2",
 ]
 
