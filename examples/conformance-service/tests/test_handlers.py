@@ -92,26 +92,6 @@ async def test_the_register_lists_the_contracts_unary_types(hub: FakeHub, servic
     assert list(r.subscription_query_types) == ["conformance.Watch"]
 
 
-def _shared_schemas() -> dict[str, bytes]:
-    """Every shared schema file of the service, by its name without ``.schema.json``."""
-    folder = Path(__file__).resolve().parents[1] / "schemas"
-    return {f.name.removesuffix(".schema.json"): f.read_bytes() for f in folder.glob("*.schema.json")}
-
-
-async def test_the_register_declares_the_shared_schemas_as_overrides(hub: FakeHub, service: App) -> None:
-    files = _shared_schemas()
-    r = await (await hub.next_stream()).recv_register()
-    served = {*r.command_types, *r.query_types, *r.shared_query_types}
-    assert {c.type for c in r.contracts} == served
-
-    for c in r.contracts:
-        payload = f"{c.type}.v{c.payload_version}"
-        response = f"{c.type}.Response.v1" if f"{c.type}.Response.v1" in files else "conformance.VersionedAnswer.v3"
-        assert c.schema_override, c.type
-        assert c.payload_schema == files[payload], payload
-        assert c.response_schema == files[response], response
-
-
 async def _frames_until(s: FakeStream, reply_id: str) -> tuple[list[hub_pb2.ReplyPart], list[hub_pb2.ReplyEnd]]:
     """Every part and end written before the reply to reply_id (Permits and the like are skipped)."""
     parts: list[hub_pb2.ReplyPart] = []
@@ -324,8 +304,9 @@ async def issuer() -> AsyncIterator[Jwks]:
         await asyncio.to_thread(jwks.stop)
 
 
-async def test_guarded_needs_a_verified_caller_other_than_the_refused_one(hub: FakeHub, issuer: Jwks) -> None:
-    settings = settings_from_env(
+def _guarded_settings(hub: FakeHub, issuer: Jwks) -> Settings:
+    """The settings of a service that also serves ``conformance.Guarded``: it needs the issuer's keys."""
+    return settings_from_env(
         {
             "CONFORMANCE_SERVICE_NAME": "conformance-python",
             "CONFORMANCE_INSTANCE_ID": "i-1",
@@ -334,6 +315,46 @@ async def test_guarded_needs_a_verified_caller_other_than_the_refused_one(hub: F
             "CONFORMANCE_ISSUER": "https://issuer.test",
         }
     )
+
+
+def _shared_schemas() -> dict[str, bytes]:
+    """Every shared schema file of the service, by its name without ``.schema.json``."""
+    folder = Path(__file__).resolve().parents[1] / "schemas"
+    return {f.name.removesuffix(".schema.json"): f.read_bytes() for f in folder.glob("*.schema.json")}
+
+
+async def test_the_register_declares_every_shared_schema_as_an_override(hub: FakeHub, issuer: Jwks) -> None:
+    files = _shared_schemas()
+    settings = _guarded_settings(hub, issuer)  # with a JWKS URL the service serves every type, Guarded included
+    app = App(replace(settings, reconnect_backoff=(0.05, 0.2)), _timings=SCALED)
+    register_handlers(app, settings)
+    await app.start()
+    try:
+        r = await (await hub.next_stream()).recv_register()
+        served = {*r.command_types, *r.query_types, *r.shared_query_types}
+        assert {c.type for c in r.contracts} == served
+
+        used: set[str] = set()
+        for c in r.contracts:
+            payload = f"{c.type}.v{c.payload_version}"
+            # conformance.Versioned replies with a message type of its own, at response version 3
+            response = (
+                "conformance.VersionedAnswer.v3" if c.type == "conformance.Versioned" else f"{c.type}.Response.v1"
+            )
+            assert c.schema_override, c.type
+            assert c.payload_schema == files[payload], payload
+            assert c.response_schema == files[response], response
+            used |= {payload, response}
+        # the conformance.runner.* files are the runner's own instances' to declare, not this service's
+        vendored = {name for name in files if not name.startswith("conformance.runner.")}
+        assert vendored == used, f"vendored but not declared: {sorted(vendored - used)}"
+    finally:
+        await app.shutdown(timeout=2.0)
+        assert_no_library_tasks()
+
+
+async def test_guarded_needs_a_verified_caller_other_than_the_refused_one(hub: FakeHub, issuer: Jwks) -> None:
+    settings = _guarded_settings(hub, issuer)
     app = App(replace(settings, reconnect_backoff=(0.05, 0.2)), _timings=SCALED)
     register_handlers(app, settings)
     await app.start()

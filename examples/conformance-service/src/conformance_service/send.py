@@ -49,10 +49,10 @@ _UNARY: dict[str, tuple[type[RawJson], bool]] = {
     "shared-query": (SharedQuery, True),
     "versioned": (Versioned, False),
 }
+"""The unary targets: the message class and whether it is a query."""
 
 _REPLIES: dict[str, type] = {"versioned": VersionedAnswer}
 """The unary targets whose reply is a type of its own (its version is the response version the request carries)."""
-"""The unary targets: the message class and whether it is a query."""
 
 _STREAMED: dict[str, type] = {
     "probe-stream": ProbeStream,
