@@ -16,6 +16,7 @@ from helpers import SCALED, acknowledged, eventually, new_app, processors_of
 from snodra import (
     App,
     InvalidContract,
+    JsonCodec,
     MemoryEventStore,
     MemoryStore,
     ReservedHeader,
@@ -25,6 +26,7 @@ from snodra import (
 )
 from snodra._contracts import response_document
 from snodra._deadletters import DeadLetters
+from snodra._events import EventRegistry
 from snodra._eventstore import EventHeaders
 from snodra._hubpb import hub_pb2
 from snodra._registry import response_type
@@ -33,9 +35,11 @@ from snodra._store import DeadLetterReason, SagaDispatchDocument
 from snodra._store import DispatchKind as Kind
 from snodra._timings import Timings
 from snodra._versions import (
+    MAX_SKIPPED_VERSIONS,
     PAYLOAD_HEADER,
     RESPONSE_HEADER,
     RequestVersions,
+    SkippedVersions,
     header_version,
     parse_version,
     recorded_versions,
@@ -153,10 +157,85 @@ def test_an_absent_header_reads_1_and_a_malformed_one_is_none() -> None:
     assert header_version({RESPONSE_HEADER: "7"}, RESPONSE_HEADER) == 7
 
 
-def test_stored_versions_read_1_when_absent_and_fail_when_malformed() -> None:
+def test_each_stored_version_is_read_on_its_own() -> None:
     assert recorded_versions({}) == RequestVersions(1, 1)
     assert recorded_versions({PAYLOAD_HEADER: "2", RESPONSE_HEADER: "3"}) == RequestVersions(2, 3)
-    assert recorded_versions({PAYLOAD_HEADER: "2", RESPONSE_HEADER: "0"}) is None
+    assert recorded_versions({PAYLOAD_HEADER: "3", RESPONSE_HEADER: "bad"}) == RequestVersions(3, 1)
+    assert recorded_versions({PAYLOAD_HEADER: "0", RESPONSE_HEADER: "4"}) == RequestVersions(1, 4)
+    assert recorded_versions({RESPONSE_HEADER: "4"}) == RequestVersions(1, 4)
+
+
+def test_the_relay_forwards_a_good_stored_version_beside_a_malformed_one() -> None:
+    entry = _entry({"correlation-id": "c-9", PAYLOAD_HEADER: "3", RESPONSE_HEADER: "bad"})
+    assert _command_versions(entry) == RequestVersions(3, 1)
+
+
+def test_the_skipped_version_log_is_bounded(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO, logger="snodra")
+    skipped = SkippedVersions()
+    assert skipped.first("default", "v.Fact", 1) is True
+    assert skipped.first("default", "v.Fact", 1) is False, "the same one is reported once"
+    reported = 1
+    for version in range(2, MAX_SKIPPED_VERSIONS + 500):
+        reported += skipped.first("default", "v.Fact", version)
+    assert reported == MAX_SKIPPED_VERSIONS
+    assert len(skipped) == MAX_SKIPPED_VERSIONS, "it stops adding when full"
+    assert skipped.first("default", "v.Other", 1) is False, "a further first skip is not reported"
+    notices = [r for r in caplog.records if "too many distinct skipped event versions" in r.getMessage()]
+    assert len(notices) == 1, "it says so once"
+    assert notices[0].levelno == logging.INFO
+    assert "further first skips are not reported" in notices[0].getMessage()
+    assert len(skipped) == MAX_SKIPPED_VERSIONS
+
+
+async def test_a_consumer_given_endless_versions_keeps_a_bounded_memory(hub: FakeHub) -> None:
+    app, _store, events, _seen = _fact_app(hub)
+    sub = await _started(app, events)
+    for position in range(MAX_SKIPPED_VERSIONS + 50):
+        sub.deliver(
+            delivery(
+                "v.Fact",
+                f"e-{position}",
+                b'{"n":1}',
+                position=str(position),
+                headers={EventHeaders.SCHEMA_VERSION: str(position + 3)},
+            )
+        )
+    await _acked(sub, MAX_SKIPPED_VERSIONS + 50)
+    consumer = processors_of(app).consumer("default")
+    assert consumer.skipped_total == MAX_SKIPPED_VERSIONS + 50, "every record is still counted"
+    assert len(consumer._skipped_versions) == MAX_SKIPPED_VERSIONS
+
+
+def test_a_saga_reply_is_a_type_not_an_instance() -> None:
+    context = SagaContext(
+        saga_id="s-1",
+        version=0,
+        now_ms=0,
+        correlation_id="c-1",
+        traceparent=None,
+        codec=JsonCodec(),
+        associations=[],
+        type_name_="v.S",
+    )
+    with pytest.raises(TypeError, match="not an instance"):
+        context.send(Charge("o-1"), reply=Charged("o-1"))
+    with pytest.raises(TypeError, match="not an instance"):
+        context.send(Charge("o-1"), reply="Charged")
+    assert context.dispatch == ()
+    context.send(Charge("o-1"), reply=Charged)
+    context.send(Charge("o-2"), reply=Charged | None)
+    context.send(Charge("o-3"), reply=list[Charged])
+    entries: tuple[SagaDispatchDocument, ...] = context.dispatch
+    versions = [(e.headers[PAYLOAD_HEADER], e.headers[RESPONSE_HEADER]) for e in entries]
+    assert versions == [("3", "2"), ("3", "2"), ("3", "1")]
+
+
+def test_the_dead_letter_skip_count_is_read_only() -> None:
+    admin = DeadLetters("log", None, EventRegistry(), JsonCodec(), {"default"}, lambda: 0)
+    assert admin.skipped_versions == 0
+    with pytest.raises(AttributeError):
+        admin.skipped_versions = 5  # type: ignore[misc]
 
 
 # ---- one function decides the response version -----------------------------------------------

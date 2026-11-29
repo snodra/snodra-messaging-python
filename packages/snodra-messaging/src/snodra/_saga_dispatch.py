@@ -396,8 +396,9 @@ def _event_headers(entry: SagaDispatchDocument) -> dict[str, str]:
 
 
 def _command_versions(entry: SagaDispatchDocument) -> RequestVersions:
-    """The versions the saga recorded with the command (an entry stored before they existed reads as 1 and 1)."""
-    return recorded_versions(entry.headers) or RequestVersions()
+    """The versions the saga recorded with the command, each read on its own (an entry stored before they existed, or a
+    malformed value, reads as 1)."""
+    return recorded_versions(entry.headers)
 
 
 def _command_headers(entry: SagaDispatchDocument) -> dict[str, str]:

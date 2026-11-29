@@ -9,6 +9,7 @@ See https://snodra.damoreira.com/docs/library-authors/contracts/ (Request header
 
 from __future__ import annotations
 
+import logging
 import re
 import types
 import typing
@@ -62,14 +63,13 @@ class RequestVersions:
         return {PAYLOAD_HEADER: str(self.payload), RESPONSE_HEADER: str(self.response)}
 
 
-def recorded_versions(headers: Mapping[str, str]) -> RequestVersions | None:
-    """The versions a saga recorded with a command, read from the headers of its stored entry: an entry stored before
-    they were recorded has none and reads as version 1; None when either is malformed."""
-    payload = header_version(headers, PAYLOAD_HEADER)
-    response = header_version(headers, RESPONSE_HEADER)
-    if payload is None or response is None:
-        return None
-    return RequestVersions(payload, response)
+def recorded_versions(headers: Mapping[str, str]) -> RequestVersions:
+    """The versions a saga recorded with a command, read from the headers of its stored entry, each on its own: one
+    that is absent or malformed reads as version 1, whatever the other says."""
+    return RequestVersions(
+        header_version(headers, PAYLOAD_HEADER) or 1,
+        header_version(headers, RESPONSE_HEADER) or 1,
+    )
 
 
 def named_response(tp: Any) -> type | None:
@@ -93,17 +93,35 @@ def response_version(response_tp: Any) -> int:
     return 1 if named is None else type_version(named)
 
 
+MAX_SKIPPED_VERSIONS: Final = 1024
+"""How many (scope, type, version) a :class:`SkippedVersions` remembers."""
+
+_log = logging.getLogger(__name__)
+
+
 class SkippedVersions:
     """Tells an operator, without flooding the log, that records are skipped because they name another version of their
     event type than the one consumed here (for example after a replay or a reset that reads records of an older
-    version): :meth:`first` is true once for each (scope, type, version)."""
+    version): :meth:`first` is true once for each (scope, type, version).
+
+    It remembers at most :data:`MAX_SKIPPED_VERSIONS` of them, so a publisher that sends endless distinct versions
+    cannot grow it. When it is full it says so once, at info, and stops adding: a further first skip is not reported."""
 
     def __init__(self) -> None:
         self._seen: set[tuple[str, str, int]] = set()
+        self._full = False
+
+    def __len__(self) -> int:
+        return len(self._seen)
 
     def first(self, scope: str, type_: str, version: int) -> bool:
         key = (scope, type_, version)
         if key in self._seen:
+            return False
+        if len(self._seen) >= MAX_SKIPPED_VERSIONS:
+            if not self._full:
+                self._full = True
+                _log.info("too many distinct skipped event versions; further first skips are not reported")
             return False
         self._seen.add(key)
         return True

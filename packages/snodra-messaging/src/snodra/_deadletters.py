@@ -101,8 +101,12 @@ class DeadLetters:
         self._processors = processors
         self._clock = clock
         self._skipped_versions = SkippedVersions()
-        self.skipped_versions = 0
+        self._skipped = 0
+
+    @property
+    def skipped_versions(self) -> int:
         """The letters a retry deleted unhandled because they name another version of their type."""
+        return self._skipped
 
     @property
     def mode(self) -> str:
@@ -234,7 +238,7 @@ class DeadLetters:
         if registered is not None and registered != version:
             if not await store.dead_letters.delete(letter.id):
                 return RetryOutcome("NotFound")
-            self.skipped_versions += 1
+            self._skipped += 1
             if self._skipped_versions.first(letter.processor, type_name, version):
                 log.info(
                     "Processor %s skips the records of event type %s that are version %d: it consumes version %d",

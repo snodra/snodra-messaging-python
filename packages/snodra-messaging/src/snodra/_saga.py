@@ -45,7 +45,7 @@ from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any, ClassVar, Final, get_origin, get_type_hints
+from typing import Any, ClassVar, Final, TypeAliasType, get_origin, get_type_hints
 
 from snodra._codec import Codec
 from snodra._errors import ConfigurationError, RegistrationClosed
@@ -291,6 +291,11 @@ def _json_default(value: object) -> object:
 def _mark(role: str, fn: Callable[..., Awaitable[Any]], **values: object) -> Callable[..., Awaitable[Any]]:
     setattr(fn, "_snodra_saga", {"role": role, **values})  # noqa: B010
     return fn
+
+
+def _is_response_type(reply: object) -> bool:
+    """A class, or an annotation that names one (``list[R]``, ``R | None``): not an instance."""
+    return isinstance(reply, type) or get_origin(reply) is not None or isinstance(reply, TypeAliasType)
 
 
 def saga_start(
@@ -617,6 +622,8 @@ class SagaContext:
         this instance when it handles the command, else 1. Name ``reply`` for a command another service handles whose
         reply is a versioned message, so the request reaches the handlers that answer with that version.
         """
+        if reply is not None and not _is_response_type(reply):
+            raise TypeError(f"reply is the class the command's reply is read as, not an instance: got {reply!r}")
         self._record(DispatchKind.COMMAND, command, routing_key, reply)
 
     def publish(self, event: object, key: str | None = None) -> None:
