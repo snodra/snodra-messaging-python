@@ -5,6 +5,7 @@ snodra/_codec.py
 snodra/_connection.py
 snodra/_consumer.py
 snodra/_context.py
+snodra/_contracts.py
 snodra/_control.py
 snodra/_credentials.py
 snodra/_deadletters.py
@@ -41,6 +42,7 @@ snodra/_saga.py
 snodra/_saga_dispatch.py
 snodra/_saga_failure.py
 snodra/_saga_runtime.py
+snodra/_schema.py
 snodra/_send.py
 snodra/_settings.py
 snodra/_status.py
