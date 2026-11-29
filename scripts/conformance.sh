@@ -7,9 +7,11 @@
 # service, run with the workspace's Python), fetches the runner (snodra-conformance
 # $runner_version) into bin/ unless SNODRA_CONFORMANCE_BIN names one (the download is checked
 # against the sha256 pinned in scripts/conformance-runner.sha256), starts
-# snodra/snodra-server:${SNODRA_SERVER_VERSION} (default 0.6.0) on 127.0.0.1:7000 (and
+# snodra/snodra-server:${SNODRA_SERVER_VERSION} (default 0.8.0) on 127.0.0.1:7000 (and
 # 127.0.0.1:7100 with --hubs 2), runs the runner with the remaining arguments (for example
 # --only L1-REGISTER-FIRST) and removes the hubs on exit.
+#
+# The hubs run with SNODRA_SERVER_CATALOG=off (see the comment at docker run below).
 #
 # --report json prints the runner's JSON report instead of the text one. With
 # SNODRA_CONFORMANCE_REPORT=<file> the runner's report is also written to that file; the exit
@@ -20,7 +22,7 @@
 set -euo pipefail
 
 runner_version=v0.4.1
-server_image="snodra/snodra-server:${SNODRA_SERVER_VERSION:-0.6.0}"
+server_image="snodra/snodra-server:${SNODRA_SERVER_VERSION:-0.8.0}"
 base_port="${SNODRA_HUB_PORT:-7000}"
 port_error="SNODRA_HUB_PORT must be a port number from 1 to 65435, got '$base_port'"
 if ! [[ "$base_port" =~ ^0*[0-9]{1,5}$ ]]; then
@@ -141,7 +143,10 @@ hub_args=()
 for i in $(seq 1 "$hubs"); do
   port=$((base_port + (i - 1) * 100))
   name="snodra-conformance-hub-$port-$$"
-  docker run -d --rm --name "$name" -p "127.0.0.1:$port:7000" "$server_image" >/dev/null
+  # The catalogue is off until the runner declares contracts: its own peer registers its probe types without
+  # one, which a hub with the catalogue on refuses. This library's contracts are proved by the catalogue
+  # end-to-end test (packages/snodra-messaging/tests/test_catalogue_e2e.py) against a hub with it on.
+  docker run -d --rm --name "$name" -e SNODRA_SERVER_CATALOG=off -p "127.0.0.1:$port:7000" "$server_image" >/dev/null
   containers+=("$name")
   hub_args+=(--hub "127.0.0.1:$port")
 done

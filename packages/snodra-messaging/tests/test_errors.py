@@ -28,6 +28,10 @@ def test_the_messages_the_caller_reads() -> None:  # SG-1
         return error_from_wire(wire(c, m), t).message
 
     assert msg(1) == "No handler registered for 'orders.PlaceOrder'"
+    unserved = "no handler for orders.PlaceOrder (payload 1, response 1); live: (payload 2, response 2)"
+    assert msg(1, unserved) == f"No handler registered for 'orders.PlaceOrder': {unserved}", (
+        "the live versions are kept"
+    )
     assert msg(2) == "Timed out waiting for reply to 'orders.PlaceOrder'"
     assert msg(3) == "Handler for 'orders.PlaceOrder' disconnected"
     assert msg(8) == "Handler for 'orders.PlaceOrder' is busy: its hub queue or session buffer is full"

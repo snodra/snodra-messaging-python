@@ -175,6 +175,9 @@ def _rebuild_handler_error(message: str, details: object) -> HandlerError:
     return HandlerError(message, details=details)
 
 
+_LIVE_VERSIONS = "; live: "
+
+
 # TODO(spec-gap): SG-1
 def error_from_wire(e: hub_pb2.Error, type_: str) -> HubError:
     """The error a caller reads for a hub ``Error``; a code this library does not know reads as ``HANDLER_ERROR``."""
@@ -186,6 +189,10 @@ def error_from_wire(e: hub_pb2.Error, type_: str) -> HubError:
     match code:
         case ErrorCode.NO_HANDLER:
             message = f"No handler registered for '{type_}'"
+            if _LIVE_VERSIONS in e.message:
+                # With the schema catalogue on, a request for a version nobody serves is answered with the versions
+                # that are live (``no handler for orders.PlaceOrder (payload 1, response 1); live: (payload 2, ...)``).
+                message += f": {e.message}"
         case ErrorCode.TIMEOUT:
             message = f"Timed out waiting for reply to '{type_}'"
         case ErrorCode.HANDLER_DISCONNECTED:

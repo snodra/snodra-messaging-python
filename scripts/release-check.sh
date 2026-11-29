@@ -183,8 +183,9 @@ addopts = --import-mode=importlib
 pythonpath = core
 markers =
     repo: tests that read repository files
+    docker: tests that run a container (the hub image) and so need Docker and testcontainers
 EOF
-  (cd "$tests" && PYTHONPATH='' "$venv/bin/python" -m pytest -c pytest.ini -m "not repo" -q) \
+  (cd "$tests" && PYTHONPATH='' "$venv/bin/python" -m pytest -c pytest.ini -m "not repo and not docker" -q) \
     || die "the tests fail against the wheels on $python"
 done
 

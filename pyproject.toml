@@ -103,4 +103,7 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 timeout = 120
 addopts = "--import-mode=importlib"
-markers = ["repo: tests that read repository files"]
+markers = [
+    "repo: tests that read repository files",
+    "docker: tests that run a container (the hub image) and so need Docker and testcontainers",
+]

@@ -29,6 +29,15 @@ retries and timeouts.
   is not shared, of a type the service handles itself, is answered in-process by its own handler, without the hub;
   `Settings(always_route_through_hub=True)` sends it through the hub like any other request.
 - **Every query mode**: point, scatter-gather, streaming and subscription; streams and updates are async iterables (`async for`).
+- **Message contracts**: `@snodra.message_type("orders.PlaceOrder", version=2)` names the version of a message type, and the
+  library generates the JSON Schema of every handled request, reply, stream item, subscription type and consumed event
+  from the dataclasses with the standard library alone (`schema=` and `response_schema=` replace a generated document with
+  a checked-in one; a type it cannot describe raises `snodra.InvalidContract` before the app connects). `Register` declares
+  one contract per handled type and one per consumed event type, so Snodra Server 0.8's schema catalogue lists them, and a
+  changed schema at the same version is refused by the hub with `FAILED_PRECONDITION` (`App.rejection`). Every request
+  carries `snodra-schema-version` and `snodra-response-schema-version`, in every mode, in-process answers and the saga
+  relay included, and the hub routes it only to an instance serving exactly that contract. Every published event carries
+  `snodra-schema-version`, and a consumer skips and acknowledges a record of another version of a type it handles.
 - **Events through the outbox**: publish inside the same transaction as the service's own writes; a relay publishes what the
   outbox holds, at least once, and event handlers commit their processed-event marker with their work.
 - **Event processors and their status**: handlers run in the `default` processor or in a named one
@@ -126,7 +135,8 @@ The relay publishes what the outbox holds, at least once; a redelivered event fi
 
 ## Documentation
 
-Quick start, the settings map, the API and testing: **<https://snodra.damoreira.com/docs/messaging/python/>**. A
+The hub must be Snodra Server 0.8 or later, whose schema catalogue is on by default and refuses a `Register` without
+contracts (this library declares them). Quick start, the settings map, the API and testing: **<https://snodra.damoreira.com/docs/messaging/python/>**. A
 complete service is [`examples/quickstart`](examples/quickstart/). The library speaks the Snodra protocol (`snodra.hub.v1`).
 Where the specification is silent, [SPEC-GAPS.md](SPEC-GAPS.md) records what this library does.
 Counterparts: <https://snodra.damoreira.com/>.

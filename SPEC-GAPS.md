@@ -23,7 +23,9 @@ library does there. Where an entry is settled, its behaviour is this library's r
   gives no text for the codes the hub itself produces, and no rule for which exception a handler raises to answer a
   given code.
 - **This library:** `snodra/_errors.py` (`error_from_wire`, `error_to_wire`). The caller reads fixed texts for the
-  codes the hub produces: `No handler registered for '<type>'` (`NO_HANDLER`), `Timed out waiting for reply to
+  codes the hub produces: `No handler registered for '<type>'` (`NO_HANDLER`; with the hub's catalogue on, a request for a version nobody serves
+  appends the hub's text, which names the live versions: `No handler registered for 'orders.PlaceOrder': no handler
+  for orders.PlaceOrder (payload 1, response 1); live: (payload 2, response 2)`), `Timed out waiting for reply to
   '<type>'` (`TIMEOUT`), `Handler for '<type>' disconnected` (`HANDLER_DISCONNECTED`), `Handler for '<type>' is busy:
   its hub queue or session buffer is full` (`RESOURCE_EXHAUSTED`), `cancelled by the hub` for an empty `CANCELLED`
   message, and the wire message for every other code. A scatter-gather part's `error` keeps the message the target or
