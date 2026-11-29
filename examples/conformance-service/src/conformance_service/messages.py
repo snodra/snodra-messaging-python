@@ -24,6 +24,20 @@ class Done(RawJson):
     """A command without a result."""
 
 
+@message_type("conformance.Versioned", version=2)
+class Versioned(RawJson):
+    """A command at payload version 2 whose reply, ``VersionedAnswer``, is at response version 3."""
+
+
+@message_type("conformance.VersionedAnswer", version=3)
+@dataclass
+class VersionedAnswer:
+    """The reply of ``Versioned``: its instance id and every request header the handler saw."""
+
+    instance_id: str
+    headers: dict[str, str]
+
+
 @message_type("conformance.Sleep")
 @dataclass
 class Sleep:

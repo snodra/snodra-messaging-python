@@ -35,6 +35,8 @@ from conformance_service.messages import (
     Send,
     SharedQuery,
     Stream,
+    Versioned,
+    VersionedAnswer,
     Watch,
 )
 
@@ -45,7 +47,11 @@ _UNARY: dict[str, tuple[type[RawJson], bool]] = {
     "echo": (Echo, False),
     "echo-query": (EchoQuery, True),
     "shared-query": (SharedQuery, True),
+    "versioned": (Versioned, False),
 }
+
+_REPLIES: dict[str, type] = {"versioned": VersionedAnswer}
+"""The unary targets whose reply is a type of its own (its version is the response version the request carries)."""
 """The unary targets: the message class and whether it is a query."""
 
 _STREAMED: dict[str, type] = {
@@ -166,15 +172,20 @@ class Sends:
         cls, is_query = target
         try:
             options = _options(m)
-            call: Coroutine[Any, Any, RawJson | None]
+            reply_cls = _REPLIES.get(m.target, RawJson)
+            call: Coroutine[Any, Any, Any]
             if is_query:
-                call = self._app.query(cls(m.payload), RawJson, **options)
+                call = self._app.query(cls(m.payload), reply_cls, **options)
             else:
-                call = self._app.send(cls(m.payload), RawJson, **options)
+                call = self._app.send(cls(m.payload), reply_cls, **options)
             reply = await call
         except Exception as e:
             return {"result": "error", "error": classify(e)}
-        return {"result": "ok", "payload": None if reply is None else reply.value}
+        if reply is None:
+            return {"result": "ok", "payload": None}
+        if isinstance(reply, RawJson):
+            return {"result": "ok", "payload": reply.value}
+        return {"result": "ok", "payload": json.loads(_CODEC.encode(reply))}
 
     async def _stream(self, m: Send) -> dict[str, Any]:
         """A streaming query of the target, read as the contract's outcome: the items in order, and whether the stream

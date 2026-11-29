@@ -11,7 +11,8 @@
 # 127.0.0.1:7100 with --hubs 2), runs the runner with the remaining arguments (for example
 # --only L1-REGISTER-FIRST) and removes the hubs on exit.
 #
-# The hubs run with SNODRA_SERVER_CATALOG=off (see the comment at docker run below).
+# The hubs run with the schema catalogue on (the server's default): the service declares a contract for
+# every type it serves.
 #
 # --report json prints the runner's JSON report instead of the text one. With
 # SNODRA_CONFORMANCE_REPORT=<file> the runner's report is also written to that file; the exit
@@ -21,7 +22,7 @@
 # the AirPlay Receiver holds port 7000, so run there with, say, SNODRA_HUB_PORT=17000.
 set -euo pipefail
 
-runner_version=v0.4.1
+runner_version=v0.5.0
 server_image="snodra/snodra-server:${SNODRA_SERVER_VERSION:-0.8.0}"
 base_port="${SNODRA_HUB_PORT:-7000}"
 port_error="SNODRA_HUB_PORT must be a port number from 1 to 65435, got '$base_port'"
@@ -143,10 +144,7 @@ hub_args=()
 for i in $(seq 1 "$hubs"); do
   port=$((base_port + (i - 1) * 100))
   name="snodra-conformance-hub-$port-$$"
-  # The catalogue is off until the runner declares contracts: its own peer registers its probe types without
-  # one, which a hub with the catalogue on refuses. This library's contracts are proved by the catalogue
-  # end-to-end test (packages/snodra-messaging/tests/test_catalogue_e2e.py) against a hub with it on.
-  docker run -d --rm --name "$name" -e SNODRA_SERVER_CATALOG=off -p "127.0.0.1:$port:7000" "$server_image" >/dev/null
+  docker run -d --rm --name "$name" -p "127.0.0.1:$port:7000" "$server_image" >/dev/null
   containers+=("$name")
   hub_args+=(--hub "127.0.0.1:$port")
 done

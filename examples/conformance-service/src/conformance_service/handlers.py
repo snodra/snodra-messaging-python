@@ -31,6 +31,8 @@ from conformance_service.messages import (
     Stream,
     Strict,
     StrictAnswer,
+    Versioned,
+    VersionedAnswer,
     View,
     ViewAnswer,
     Watch,
@@ -67,6 +69,11 @@ def register_handlers(app: App, settings: Settings) -> Sends:
     @app.command_handler
     async def on_done(m: Done) -> None:
         return None
+
+    @app.command_handler
+    async def on_versioned(m: Versioned) -> VersionedAnswer:
+        info = current_message()
+        return VersionedAnswer(instance, {} if info is None else dict(info.headers))
 
     @app.command_handler
     async def on_sleep(m: Sleep) -> SleepAnswer:

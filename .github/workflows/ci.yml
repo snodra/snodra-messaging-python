@@ -108,7 +108,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      SNODRA_CONFORMANCE_VERSION: v0.4.1
+      SNODRA_CONFORMANCE_VERSION: v0.5.0
       SNODRA_SERVER_VERSION: ${{ vars.SNODRA_SERVER_VERSION || '0.8.0' }}
       SNODRA_CONFORMANCE_REPORT_DIR: ${{ github.workspace }}/conformance-reports
     steps:
@@ -143,7 +143,7 @@ jobs:
             scripts/conformance.sh --report json
           # Exit 0 is not enough: a check the runner skipped does not fail it.
           jq -e '.passed == true and .complete == true and .level_reached == 1
-                 and ([.checks[]] | length == 33)
+                 and ([.checks[]] | length == 39)
                  and ([.checks[] | select(.status != "PASS")] | length == 0)' \
             "$SNODRA_CONFORMANCE_REPORT_DIR/level-1.json" >/dev/null \
             || { jq -r '.checks[] | select(.status != "PASS") | .id + " " + .status + " " + .detail' \
