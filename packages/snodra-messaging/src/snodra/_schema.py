@@ -64,6 +64,11 @@ def _text(document: dict[str, Any]) -> str:
     return json.dumps(document, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
 
 
+def _written(value: Any) -> int:
+    """The bytes ``value`` takes in a document as it is written (``_text``): compact, UTF-8, not escaped to ASCII."""
+    return len(json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+
+
 def _describe(hint: Any) -> str:
     if isinstance(hint, type):
         return hint.__qualname__ if hint.__module__ == "builtins" else f"{hint.__module__}.{hint.__qualname__}"
@@ -81,7 +86,8 @@ class _Generator:
         self._refuse(path, "is nested too deeply or expands without end: the document would be over the hub's limits")
 
     def _spend(self, path: list[str], size: int) -> None:
-        """A lower bound of the bytes written so far: the generator stops there instead of building a huge document."""
+        """A lower bound of the bytes the document will take, counted as written (never above its final size): the
+        generator stops there instead of building a huge document. Only the final check is exact."""
         self._size += size
         if self._size > MAX_SCHEMA_BYTES:
             self._refuse(
@@ -132,7 +138,7 @@ class _Generator:
     def _inner(self, hint: Any, path: list[str]) -> dict[str, Any]:
         schema = self._shape(hint, path)
         if "properties" not in schema and "items" not in schema and "additionalProperties" not in schema:
-            self._spend(path, len(json.dumps(schema)))
+            self._spend(path, _written(schema))
         return schema
 
     def _shape(self, hint: Any, path: list[str]) -> dict[str, Any]:
@@ -254,7 +260,7 @@ class _Generator:
             for f in dataclasses.fields(cls):
                 key = wire_name(f)
                 inner = [*path, f.name]
-                self._spend(inner, len(key) + 4)
+                self._spend(inner, _written(key) + 1 + (1 if properties else 0))
                 properties[key] = self.field(hints[f.name], inner)
                 nullable = self.split(hints[f.name], inner)[1]
                 has_default = f.default is not dataclasses.MISSING or f.default_factory is not dataclasses.MISSING

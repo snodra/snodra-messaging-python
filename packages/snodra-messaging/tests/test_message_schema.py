@@ -536,6 +536,66 @@ def test_generation_stops_at_the_size_limit_before_building_the_document(monkeyp
     assert len(built) < 2000
 
 
+def holder_of_enum(values: list[str]) -> type:
+    @dataclasses.dataclass
+    class Holds:
+        f: Any
+
+    Holds.__annotations__["f"] = enum.Enum("Many", {f"M{i}": value for i, value in enumerate(values)})
+    return Holds
+
+
+def padded(count: int, pad: int) -> list[str]:
+    values = [f"v{i:05d}" for i in range(count)]
+    values[-1] += "x" * pad
+    return values
+
+
+def test_an_ascii_enum_of_about_61_kib_is_accepted() -> None:
+    document = payload_document(snodra.message_type("fixtures.Wide")(holder_of_enum(padded(6900, 0))))
+    assert 60 * 1024 < len(document.schema) < 64 * 1024
+
+
+def test_a_cjk_enum_of_about_40_kib_is_accepted() -> None:
+    values = [chr(0x4E00 + i) + chr(0x4E00 + i // 7) + chr(0x6C34) for i in range(3400)]
+    document = payload_document(snodra.message_type("fixtures.Wide")(holder_of_enum(values)))
+    assert 39 * 1024 < len(document.schema) < 41 * 1024
+    assert len(json.dumps(json.loads(document.schema))) > 64 * 1024  # as ASCII escapes it would not fit
+    assert "\\u" not in document.schema.decode("utf-8")
+
+
+def final_size(pad: int) -> int:
+    return len(schema_of(holder_of_enum(padded(6000, pad)), "fixtures.Edge").encode("utf-8"))
+
+
+def test_a_document_of_exactly_64_kib_is_accepted_and_one_byte_more_is_refused_by_the_final_check() -> None:
+    pad = 65536 - final_size(0)
+    assert final_size(pad) == 65536
+    edge: type = snodra.message_type("fixtures.Edge")(holder_of_enum(padded(6000, pad)))
+    assert len(payload_document(edge).schema) == 65536
+    over: type = snodra.message_type("fixtures.Edge")(holder_of_enum(padded(6000, pad + 1)))
+    with pytest.raises(snodra.InvalidContract, match=r"fixtures\.Edge.*65537 bytes, over the limit of 65536 bytes"):
+        payload_document(over)
+
+
+def test_the_running_budget_never_counts_more_than_the_document_takes() -> None:
+    import snodra._schema as module
+
+    cases: list[Any] = [
+        PlaceOrder,
+        Paint,
+        Flags,
+        Aliased,
+        holder_of_enum(padded(6900, 0)),
+        holder_of_enum([chr(0x4E00 + i) + "\u00e9\U0001f600" for i in range(2000)]),
+        list[list[dict[str, Address | None]]],
+    ]
+    for tp in cases:
+        generator = module._Generator("fixtures.Budget")
+        body = generator.top(tp, [])
+        assert 0 < generator._size <= len(module._text(module._document("fixtures.Budget", body)).encode("utf-8"))
+
+
 def test_a_type_that_expands_without_end_is_recursive_not_endless() -> None:
     @dataclasses.dataclass
     class Wrapper:
