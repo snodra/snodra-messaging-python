@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "by": {
+      "type": "string"
+    },
+    "family": {
+      "type": "string"
+    },
+    "paused": {
+      "type": "boolean"
+    },
+    "run": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "by",
+    "family",
+    "paused",
+    "run"
+  ],
+  "title": "orders.interop.ControlSet",
+  "type": "object"
+}

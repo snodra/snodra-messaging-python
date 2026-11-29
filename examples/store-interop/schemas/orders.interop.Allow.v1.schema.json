@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "family": {
+      "type": "string"
+    },
+    "ids": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "run": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "family",
+    "ids",
+    "run"
+  ],
+  "title": "orders.interop.Allow",
+  "type": "object"
+}

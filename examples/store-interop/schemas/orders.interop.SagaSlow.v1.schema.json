@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "orderId": {
+      "type": "string"
+    },
+    "sagaId": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "orderId",
+    "sagaId"
+  ],
+  "title": "orders.interop.SagaSlow",
+  "type": "object"
+}

@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "family": {
+      "type": "string"
+    },
+    "owner": {
+      "type": "string"
+    },
+    "run": {
+      "type": "string"
+    },
+    "sagaId": {
+      "type": "string"
+    },
+    "untilMs": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "family",
+    "owner",
+    "run",
+    "sagaId",
+    "untilMs"
+  ],
+  "title": "orders.interop.SagaLease",
+  "type": "object"
+}

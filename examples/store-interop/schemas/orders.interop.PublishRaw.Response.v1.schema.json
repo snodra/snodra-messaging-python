@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "instance": {
+      "type": "string"
+    },
+    "published": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "instance",
+    "published"
+  ],
+  "title": "orders.interop.PublishRaw.Response",
+  "type": "object"
+}

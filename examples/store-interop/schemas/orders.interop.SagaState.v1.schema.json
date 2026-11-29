@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "family": {
+      "type": "string"
+    },
+    "key": {
+      "type": "string"
+    },
+    "run": {
+      "type": "string"
+    },
+    "sagaId": {
+      "type": "string"
+    },
+    "type": {
+      "type": "string"
+    },
+    "value": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "family",
+    "run",
+    "type"
+  ],
+  "title": "orders.interop.SagaState",
+  "type": "object"
+}

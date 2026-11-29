@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "deadlineDelayMs": {
+      "type": "integer"
+    },
+    "family": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "key": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "mode": {
+      "type": "string"
+    },
+    "orderId": {
+      "type": "string"
+    },
+    "run": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "family",
+    "id",
+    "key",
+    "kind",
+    "mode",
+    "orderId",
+    "run"
+  ],
+  "title": "orders.interop.SagaPublish",
+  "type": "object"
+}

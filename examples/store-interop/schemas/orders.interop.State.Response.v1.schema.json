@@ -1,0 +1,252 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "database": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "deadLetterTotal": {
+      "type": "integer"
+    },
+    "deadLetters": {
+      "items": {
+        "properties": {
+          "attempts": {
+            "type": "integer"
+          },
+          "eventId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "attempts",
+          "id",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "deliveries": {
+      "items": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "position": {
+            "type": "string"
+          },
+          "publisher": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "segment": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "outcome",
+          "position",
+          "segment"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "dlt": {
+      "items": {
+        "properties": {
+          "headers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "id": {
+            "type": "string"
+          },
+          "key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "payload": {},
+          "position": {
+            "type": "string"
+          },
+          "segment": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "headers",
+          "id",
+          "payload",
+          "position",
+          "segment",
+          "type"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "dltTotal": {
+      "type": "integer"
+    },
+    "duplicates": {
+      "type": "integer"
+    },
+    "eventStore": {
+      "type": "string"
+    },
+    "family": {
+      "type": "string"
+    },
+    "handled": {
+      "type": "integer"
+    },
+    "instance": {
+      "type": "string"
+    },
+    "language": {
+      "type": "string"
+    },
+    "markers": {
+      "additionalProperties": {
+        "type": "boolean"
+      },
+      "type": "object"
+    },
+    "operationId": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "optedOut": {
+      "type": "integer"
+    },
+    "outboxPending": {
+      "type": "integer"
+    },
+    "paused": {
+      "type": "boolean"
+    },
+    "pausedBy": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "replay": {
+      "items": {
+        "properties": {
+          "from": {
+            "type": "string"
+          },
+          "segment": {
+            "type": "string"
+          },
+          "until": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "segment",
+          "until"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "run": {
+      "type": "string"
+    },
+    "source": {
+      "type": "string"
+    },
+    "store": {
+      "type": "string"
+    },
+    "subscription": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "deadLetterTotal",
+    "deliveries",
+    "dltTotal",
+    "duplicates",
+    "eventStore",
+    "family",
+    "handled",
+    "instance",
+    "language",
+    "markers",
+    "optedOut",
+    "outboxPending",
+    "paused",
+    "run",
+    "source",
+    "store",
+    "subscription"
+  ],
+  "title": "orders.interop.State.Response",
+  "type": "object"
+}

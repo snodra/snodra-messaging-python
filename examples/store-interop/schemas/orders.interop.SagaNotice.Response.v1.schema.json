@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "instance": {
+      "type": "string"
+    },
+    "language": {
+      "type": "string"
+    },
+    "ordinary": {
+      "type": "integer"
+    },
+    "published": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "instance",
+    "language",
+    "ordinary",
+    "published"
+  ],
+  "title": "orders.interop.SagaNotice.Response",
+  "type": "object"
+}

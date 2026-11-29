@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "instance": {
+      "type": "string"
+    },
+    "published": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "instance",
+    "published"
+  ],
+  "title": "orders.interop.Poison.Response",
+  "type": "object"
+}

@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "allowed": {
+      "type": "integer"
+    },
+    "instance": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "allowed",
+    "instance"
+  ],
+  "title": "orders.interop.Allow.Response",
+  "type": "object"
+}

@@ -8,11 +8,25 @@ field names to camelCase on the wire (``outbox_pending`` is ``outboxPending``).
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import snodra
 
+SCHEMAS = Path(__file__).resolve().parents[2] / "schemas"
+"""The shared schema files of the probes' commands (``interop/stores/schemas`` of snodra-conformance), vendored byte
+for byte: the Go and the Python probe declare the same documents, which is what lets both serve one type on a hub
+with its schema catalogue on."""
 
-@snodra.message_type("orders.interop.Who")
+
+def _schema(name: str) -> Path:
+    return SCHEMAS / f"{name}.schema.json"
+
+
+@snodra.message_type(
+    "orders.interop.Who",
+    schema=_schema("orders.interop.Who.v1"),
+    response_schema=_schema("orders.interop.Who.Response.v1"),
+)
 @dataclass(frozen=True, slots=True)
 class Who:
     """Answered with the instance, language and family that serves it."""
@@ -25,7 +39,11 @@ class WhoReply:
     family: str
 
 
-@snodra.message_type("orders.interop.Publish")
+@snodra.message_type(
+    "orders.interop.Publish",
+    schema=_schema("orders.interop.Publish.v1"),
+    response_schema=_schema("orders.interop.Publish.Response.v1"),
+)
 @dataclass(frozen=True, slots=True)
 class Publish:
     """Append ``count`` events to this instance's outbox, cycling through ``keys``."""
@@ -43,7 +61,11 @@ class PublishReply:
     ids: tuple[str, ...]
 
 
-@snodra.message_type("orders.interop.PublishRaw")
+@snodra.message_type(
+    "orders.interop.PublishRaw",
+    schema=_schema("orders.interop.PublishRaw.v1"),
+    response_schema=_schema("orders.interop.PublishRaw.Response.v1"),
+)
 @dataclass(frozen=True, slots=True)
 class PublishRaw:
     """Publish events through the event store directly, in this instance's process."""
@@ -61,7 +83,11 @@ class PublishRawReply:
     published: tuple[str, ...]
 
 
-@snodra.message_type("orders.interop.State")
+@snodra.message_type(
+    "orders.interop.State",
+    schema=_schema("orders.interop.State.v1"),
+    response_schema=_schema("orders.interop.State.Response.v1"),
+)
 @dataclass(frozen=True, slots=True)
 class State:
     """Ask what this instance delivered, and about the processed markers of ``markers``."""
@@ -69,7 +95,11 @@ class State:
     markers: tuple[str, ...] = field(default_factory=tuple)
 
 
-@snodra.message_type("orders.interop.ControlSet")
+@snodra.message_type(
+    "orders.interop.ControlSet",
+    schema=_schema("orders.interop.ControlSet.v1"),
+    response_schema=_schema("orders.interop.ControlSet.Response.v1"),
+)
 @dataclass(frozen=True, slots=True)
 class ControlSet:
     """Pause or resume this instance's processor by writing the message store's control state."""
@@ -87,7 +117,11 @@ class ControlReply:
     paused_by: str | None
 
 
-@snodra.message_type("orders.interop.Poison")
+@snodra.message_type(
+    "orders.interop.Poison",
+    schema=_schema("orders.interop.Poison.v1"),
+    response_schema=_schema("orders.interop.Poison.Response.v1"),
+)
 @dataclass(frozen=True, slots=True)
 class Poison:
     """Publish one event its handler rejects until the driver allows the event id."""
@@ -105,7 +139,11 @@ class PoisonReply:
     published: str
 
 
-@snodra.message_type("orders.interop.Allow")
+@snodra.message_type(
+    "orders.interop.Allow",
+    schema=_schema("orders.interop.Allow.v1"),
+    response_schema=_schema("orders.interop.Allow.Response.v1"),
+)
 @dataclass(frozen=True, slots=True)
 class Allow:
     """Let this instance's handlers take the poison events of ``ids``."""
@@ -252,7 +290,11 @@ class SagaDeadlinePayload:
     family: str
 
 
-@snodra.message_type(SAGA_FAIL_TYPE)
+@snodra.message_type(
+    SAGA_FAIL_TYPE,
+    schema=_schema("orders.interop.SagaFail.v1"),
+    response_schema=_schema("orders.interop.SagaFail.Response.v1"),
+)
 @dataclass(frozen=True, slots=True)
 class SagaFail:
     """The command whose handler returns INVALID, so the saga receives a local notice."""
@@ -266,7 +308,11 @@ class SagaFailReply:
     pass
 
 
-@snodra.message_type(SAGA_SLOW_TYPE)
+@snodra.message_type(
+    SAGA_SLOW_TYPE,
+    schema=_schema("orders.interop.SagaSlow.v1"),
+    response_schema=_schema("orders.interop.SagaSlow.Response.v1"),
+)
 @dataclass(frozen=True, slots=True)
 class SagaSlow:
     """The command whose handler holds the dispatch lease while it works."""
@@ -313,7 +359,11 @@ class InteropSagaState:
     notices: int = 0
 
 
-@snodra.message_type("orders.interop.SagaPublish")
+@snodra.message_type(
+    "orders.interop.SagaPublish",
+    schema=_schema("orders.interop.SagaPublish.v1"),
+    response_schema=_schema("orders.interop.SagaPublish.Response.v1"),
+)
 @dataclass(frozen=True, slots=True)
 class SagaPublish:
     """Publishes one saga event through the instance's event store on the driver's key."""
@@ -334,7 +384,11 @@ class SagaPublishReply:
     published: str
 
 
-@snodra.message_type("orders.interop.SagaState")
+@snodra.message_type(
+    "orders.interop.SagaState",
+    schema=_schema("orders.interop.SagaState.v1"),
+    response_schema=_schema("orders.interop.SagaState.Response.v1"),
+)
 @dataclass(frozen=True, slots=True)
 class SagaStateRequest:
     """Reads a saga by id, or the live instance associated with ``key = value``."""
@@ -366,7 +420,11 @@ class SagaStateReply:
     associations: tuple[SagaAssociationView, ...] = ()
 
 
-@snodra.message_type("orders.interop.SagaDispatch")
+@snodra.message_type(
+    "orders.interop.SagaDispatch",
+    schema=_schema("orders.interop.SagaDispatch.v1"),
+    response_schema=_schema("orders.interop.SagaDispatch.Response.v1"),
+)
 @dataclass(frozen=True, slots=True)
 class SagaDispatchRequest:
     """Reads the first pending dispatch entry and the pending count of a saga."""
@@ -388,7 +446,11 @@ class SagaDispatchReply:
     pending_count: int = 0
 
 
-@snodra.message_type("orders.interop.SagaLease")
+@snodra.message_type(
+    "orders.interop.SagaLease",
+    schema=_schema("orders.interop.SagaLease.v1"),
+    response_schema=_schema("orders.interop.SagaLease.Response.v1"),
+)
 @dataclass(frozen=True, slots=True)
 class SagaLeaseRequest:
     """Tries to take a saga's dispatch lease as another relay would."""
@@ -406,7 +468,11 @@ class SagaLeaseReply:
     taken: bool
 
 
-@snodra.message_type("orders.interop.SagaRelease")
+@snodra.message_type(
+    "orders.interop.SagaRelease",
+    schema=_schema("orders.interop.SagaRelease.v1"),
+    response_schema=_schema("orders.interop.SagaRelease.Response.v1"),
+)
 @dataclass(frozen=True, slots=True)
 class SagaReleaseRequest:
     """Releases a probe owner's dispatch lease."""
@@ -423,7 +489,11 @@ class SagaReleaseReply:
     released: bool
 
 
-@snodra.message_type("orders.interop.SagaNotice")
+@snodra.message_type(
+    "orders.interop.SagaNotice",
+    schema=_schema("orders.interop.SagaNotice.v1"),
+    response_schema=_schema("orders.interop.SagaNotice.Response.v1"),
+)
 @dataclass(frozen=True, slots=True)
 class SagaNoticeRequest:
     """Reads a probe instance's local view of one saga's failure notice."""

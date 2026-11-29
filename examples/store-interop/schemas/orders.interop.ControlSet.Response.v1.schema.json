@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "instance": {
+      "type": "string"
+    },
+    "paused": {
+      "type": "boolean"
+    },
+    "pausedBy": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "instance",
+    "paused"
+  ],
+  "title": "orders.interop.ControlSet.Response",
+  "type": "object"
+}
