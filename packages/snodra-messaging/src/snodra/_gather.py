@@ -12,7 +12,7 @@ from typing import Final, Literal, cast
 
 from snodra._codec import Codec
 from snodra._connection import OutboundRequest
-from snodra._errors import DecodeError, ErrorCode, HubError, SnodraError, error_from_wire
+from snodra._errors import DecodeError, ErrorCode, HubError, SnodraError, error_from_wire, no_handler_detail
 from snodra._hubpb import hub_pb2
 from snodra._messages import type_name
 from snodra._retry import RetryPolicy
@@ -153,4 +153,5 @@ def _part_error(e: hub_pb2.Error) -> HubError:
         code = ErrorCode(int(e.code))
     except ValueError:
         code = ErrorCode.HANDLER_ERROR
-    return HubError(code, e.message, bytes(e.details) if code == ErrorCode.HANDLER_ERROR else b"")
+    detail = no_handler_detail(e.message) if code == ErrorCode.NO_HANDLER else None
+    return HubError(code, e.message, bytes(e.details) if code == ErrorCode.HANDLER_ERROR else b"", detail)

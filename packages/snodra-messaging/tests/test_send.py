@@ -376,6 +376,16 @@ async def test_every_error_code_reaches_the_caller(hub: FakeHub) -> None:
         with pytest.raises(HubError) as raised:
             await call
         assert (raised.value.code, raised.value.message, raised.value.details) == (code, message, b""), wire
+    # A request for a version nobody serves: the hub names the live ones, and the caller reads them as `detail`.
+    unserved = "no handler for orders.PlaceOrder (payload 1, response 1); live: (payload 2, response 2)"
+    call = asyncio.create_task(app.send(PLACE))
+    r = await s.recv_request()
+    await s.send(hub_error(r.id, 1, unserved))
+    with pytest.raises(HubError) as raised:
+        await call
+    assert raised.value.code == ErrorCode.NO_HANDLER
+    assert raised.value.detail == unserved
+    assert raised.value.message == f"No handler registered for 'orders.PlaceOrder': {unserved}"
     for code, message, details in (
         (ErrorCode.HANDLER_ERROR, "insufficient stock", b'{"sku":"a"}'),
         (ErrorCode.UNAUTHENTICATED, "token expired", b""),

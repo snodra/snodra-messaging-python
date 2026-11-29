@@ -266,4 +266,8 @@ async def test_a_request_for_a_version_nobody_serves_is_no_handler_naming_the_li
     assert raised.value.code == ErrorCode.NO_HANDLER
     assert "cat.PlaceOrder (payload 1, response 1)" in raised.value.message
     assert "live: (payload 2, response 2)" in raised.value.message
+    assert raised.value.detail is not None, "the hub's text, with the live versions, is exposed"
+    assert raised.value.detail.endswith("live: (payload 2, response 2)")
+    assert "cat.PlaceOrder (payload 1, response 1)" in raised.value.detail
+    assert raised.value.message == f"No handler registered for 'cat.PlaceOrder': {raised.value.detail}"
     assert (await sender.send(PlaceOrderV2("ok", 1), ReceiptV2)).order_id == "v2:ok", "the served version still answers"

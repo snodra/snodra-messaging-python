@@ -125,3 +125,30 @@ def test_the_class_hierarchy() -> None:
     assert snodra.HandlerError("m", details=[1]).details == [1]
     with pytest.raises(TypeError):
         snodra.HandlerError("m", [1])  # type: ignore[call-arg]
+
+
+def test_a_no_handler_that_names_the_live_versions_exposes_the_hubs_text_as_detail() -> None:
+    unserved = (
+        "no handler for orders.PlaceOrder (payload 1, response 1); "
+        + "live: (payload 2, response 2), (payload 3, response 3)"
+    )
+    error = error_from_wire(wire(1, unserved), "orders.PlaceOrder")
+    assert error.code == snodra.ErrorCode.NO_HANDLER
+    assert error.detail == unserved
+    assert error.message == f"No handler registered for 'orders.PlaceOrder': {unserved}"
+    assert "live: (payload 2, response 2)" in str(error)
+
+
+def test_every_other_error_has_no_detail() -> None:
+    for code, text in (
+        (1, "no handler registered for type orders.PlaceOrder"),
+        (1, "owner known, no instance for service orders"),
+        (1, ""),
+        (2, "no handler for x; live: (payload 2, response 2)"),
+        (4, "boom; live: nothing"),
+    ):
+        assert error_from_wire(wire(code, text), "orders.PlaceOrder").detail is None, (code, text)
+
+
+def test_a_hub_error_has_no_detail_by_default() -> None:
+    assert snodra.HubError(snodra.ErrorCode.NO_HANDLER, "m").detail is None

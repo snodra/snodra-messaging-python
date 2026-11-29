@@ -100,13 +100,19 @@ class HubError(SnodraError):
     """An error code that reached the caller, from the hub, a handler or the library itself.
 
     ``details`` is the handler's machine-readable JSON, only ever set with ``HANDLER_ERROR``.
+
+    ``detail`` is the hub's own text when a ``NO_HANDLER`` says more than that no one handles the type: with the schema
+    catalogue on, a request for a version nobody serves is answered with the versions that are live (``no handler for
+    orders.PlaceOrder (payload 1, response 1); live: (payload 2, response 2)``), and the message then carries it as
+    well. ``None`` for every other error.
     """
 
-    def __init__(self, code: ErrorCode, message: str, details: bytes = b"") -> None:
-        super().__init__(code, message, details)
+    def __init__(self, code: ErrorCode, message: str, details: bytes = b"", detail: str | None = None) -> None:
+        super().__init__(code, message, details, detail)
         self.code = code
         self.message = message
         self.details = details
+        self.detail = detail
 
     def __str__(self) -> str:
         return self.message
@@ -178,6 +184,12 @@ def _rebuild_handler_error(message: str, details: object) -> HandlerError:
 _LIVE_VERSIONS = "; live: "
 
 
+def no_handler_detail(message: str) -> str | None:
+    """The hub's text of a ``NO_HANDLER`` when it names the live versions of the type (the schema catalogue's answer to
+    a version nobody serves), else None: the other texts of the code say nothing the library's own does not."""
+    return message if _LIVE_VERSIONS in message else None
+
+
 # TODO(spec-gap): SG-1
 def error_from_wire(e: hub_pb2.Error, type_: str) -> HubError:
     """The error a caller reads for a hub ``Error``; a code this library does not know reads as ``HANDLER_ERROR``."""
@@ -186,13 +198,13 @@ def error_from_wire(e: hub_pb2.Error, type_: str) -> HubError:
     except ValueError:
         code = ErrorCode.HANDLER_ERROR
     message = e.message
+    detail: str | None = None
     match code:
         case ErrorCode.NO_HANDLER:
             message = f"No handler registered for '{type_}'"
-            if _LIVE_VERSIONS in e.message:
-                # With the schema catalogue on, a request for a version nobody serves is answered with the versions
-                # that are live (``no handler for orders.PlaceOrder (payload 1, response 1); live: (payload 2, ...)``).
-                message += f": {e.message}"
+            detail = no_handler_detail(e.message)
+            if detail is not None:
+                message += f": {detail}"
         case ErrorCode.TIMEOUT:
             message = f"Timed out waiting for reply to '{type_}'"
         case ErrorCode.HANDLER_DISCONNECTED:
@@ -202,7 +214,7 @@ def error_from_wire(e: hub_pb2.Error, type_: str) -> HubError:
         case ErrorCode.CANCELLED:
             message = message or "cancelled by the hub"
     details = bytes(e.details) if code == ErrorCode.HANDLER_ERROR else b""
-    return HubError(code, message, details)
+    return HubError(code, message, details, detail)
 
 
 _LINE_BREAK = re.compile(r"\r\n|\n|\r")
