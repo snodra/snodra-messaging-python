@@ -39,6 +39,7 @@ REFUSALS: Final = frozenset(
     {
         grpc.StatusCode.ALREADY_EXISTS,
         grpc.StatusCode.INVALID_ARGUMENT,
+        grpc.StatusCode.FAILED_PRECONDITION,
         grpc.StatusCode.UNAUTHENTICATED,
         grpc.StatusCode.PERMISSION_DENIED,
     }
@@ -46,7 +47,16 @@ REFUSALS: Final = frozenset(
 """The statuses with which a hub refuses a registration: retried at the backoff cap and exposed as a
 :class:`Rejection` (https://snodra.damoreira.com/docs/library-authors/protocol/, "Refusals")."""
 
-_TYPE_LISTS: Final = ("command_types", "query_types", "shared_query_types", "subscription_query_types")
+_TYPE_LISTS: Final = (
+    "command_types",
+    "query_types",
+    "shared_query_types",
+    "subscription_query_types",
+    "contracts",
+    "event_contracts",
+)
+"""What a ``Register`` declares and an empty one (a drain, a rollover, a stop) does not: the types, and the contract of
+each type and of each consumed event type."""
 
 CLEAN_UP_BOUND: Final = 2.0
 """After a cancellation, how long a clean-up still waits for the tasks it ends before it gives up on them."""

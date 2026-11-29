@@ -95,6 +95,8 @@ async def place_order(cmd: PlaceOrder) -> OrderReceipt:
 ```
 
 A message is a dataclass with `@snodra.message_type("...")`; its payload is JSON by default (see `snodra.Codec`).
+A handler's return annotation is its response in the contract its `Register` declares to the hub (`-> None` for no
+content, `AsyncIterator[Item]` for a stream handler); a handler without one is refused when it is registered.
 Settings are dataclass options, and `snodra.Settings.from_env()` reads the `SNODRA_*` variables.
 
 ## An event

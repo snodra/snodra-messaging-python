@@ -586,6 +586,7 @@ def _types(
 async def test_every_register_has_its_type_lists_checked(
     hub: FakeHub, dial: Dial, later: hub_pb2.ClientMessage, details: str
 ) -> None:
+    hub.catalogue = False  # raw Registers, with no contracts
     c = await dial(hub.address)
     await c.write(_types([], ["orders.Watch"], [], ["orders.Watch"]))
     s = await hub.next_stream()
@@ -601,6 +602,7 @@ async def test_every_register_has_its_type_lists_checked(
 
 
 async def test_the_first_register_has_its_type_lists_checked_too(hub: FakeHub, dial: Dial) -> None:
+    hub.catalogue = False  # raw Registers, with no contracts
     c = await dial(hub.address)
     await c.write(_types(["orders.X"], ["orders.X"]))
     assert await c.status() == grpc.StatusCode.INVALID_ARGUMENT
@@ -611,6 +613,7 @@ async def test_the_first_register_has_its_type_lists_checked_too(hub: FakeHub, d
 
 async def test_a_later_register_is_checked_for_its_types_only(hub: FakeHub, dial: Dial) -> None:
     # As snodra-server: the identity and the permits are read from the first Register only.
+    hub.catalogue = False  # raw Registers, with no contracts
     c = await dial(hub.address)
     await c.write(_types([], ["orders.Watch"], [], ["orders.Watch"]))
     s = await hub.next_stream()
@@ -785,3 +788,309 @@ def test_issued_certificates() -> None:
     assert soon.not_valid_before_utc <= now
     keys = {k.public_key().public_numbers().n for k in (ca.key, ca.issue_client("a").key, ca.issue_client("b").key)}
     assert len(keys) == 3  # no key is used twice
+
+
+# Message contracts, as snodra-server judges them with its catalogue on.
+
+_SCHEMA = b'{"type":"object","title":"x"}'
+
+
+def _contract(
+    type_: str = "orders.PlaceOrder",
+    *,
+    kind: int = hub_pb2.CONTRACT_KIND_COMMAND,
+    shared: bool = False,
+    subscription: bool = False,
+    payload_version: int = 1,
+    response_version: int = 1,
+    payload_schema: bytes = _SCHEMA,
+    response_schema: bytes = _SCHEMA,
+) -> hub_pb2.MessageContract:
+    return hub_pb2.MessageContract(
+        type=type_,
+        kind=kind,  # type: ignore[arg-type]
+        shared=shared,
+        subscription=subscription,
+        payload_version=payload_version,
+        response_version=response_version,
+        payload_schema=payload_schema,
+        response_schema=response_schema,
+    )
+
+
+def _declaring(
+    commands: Sequence[str] = ("orders.PlaceOrder",),
+    contracts: Sequence[hub_pb2.MessageContract] | None = None,
+    *,
+    queries: Sequence[str] = (),
+    shared: Sequence[str] = (),
+    subscriptions: Sequence[str] = (),
+    events: Sequence[hub_pb2.EventContract] = (),
+    instance: str = "i-1",
+) -> hub_pb2.ClientMessage:
+    return hub_pb2.ClientMessage(
+        register=hub_pb2.Register(
+            service_name="orders-service",
+            instance_id=instance,
+            initial_permits=1,
+            command_types=commands,
+            query_types=queries,
+            shared_query_types=shared,
+            subscription_query_types=subscriptions,
+            contracts=[_contract()] if contracts is None else contracts,
+            event_contracts=events,
+        )
+    )
+
+
+def _event(type_: str = "orders.OrderPlaced", *, version: int = 1, schema: bytes = _SCHEMA) -> hub_pb2.EventContract:
+    return hub_pb2.EventContract(type=type_, payload_version=version, payload_schema=schema)
+
+
+async def _refused(hub: FakeHub, dial: Dial, first: hub_pb2.ClientMessage, code: grpc.StatusCode, text: str) -> None:
+    c = await dial(hub.address)
+    await c.write(first)
+    assert await c.status() == code
+    s = await hub.next_stream()
+    assert await s.recv() == first
+    assert f"stream ended: {code.name}: " in await raises_at_once(s.recv)
+    assert text in await raises_at_once(s.recv)
+
+
+@pytest.mark.parametrize(
+    ("register", "text"),
+    [
+        (_declaring(contracts=[]), "type orders.PlaceOrder is declared without a contract"),
+        (
+            _declaring(contracts=[_contract(), _contract("orders.Other")]),
+            "orders.Other (payload 1, response 1) names a type that is not declared as a command or query",
+        ),
+        (
+            _declaring(contracts=[_contract(), _contract()]),
+            "orders.PlaceOrder (payload 1, response 1) is declared more than once: a type has one contract",
+        ),
+        (
+            _declaring(contracts=[_contract(kind=hub_pb2.CONTRACT_KIND_QUERY)]),
+            "orders.PlaceOrder (payload 1, response 1) disagrees with its declared kind, shared or subscription flag",
+        ),
+        (
+            _declaring(contracts=[_contract(shared=True)]),
+            "orders.PlaceOrder (payload 1, response 1) disagrees with its declared kind, shared or subscription flag",
+        ),
+        (
+            _declaring(contracts=[_contract(subscription=True)]),
+            "orders.PlaceOrder (payload 1, response 1) disagrees with its declared kind, shared or subscription flag",
+        ),
+        (
+            _declaring(contracts=[_contract(kind=hub_pb2.CONTRACT_KIND_UNSPECIFIED)]),
+            "orders.PlaceOrder (payload 1, response 1) has no kind: a contract is a command or a query",
+        ),
+        (
+            _declaring(contracts=[_contract(payload_schema=b"[]")]),
+            "orders.PlaceOrder (payload 1, response 1): schema document's top level is not a JSON object",
+        ),
+        (
+            _declaring(contracts=[_contract(response_schema=b"not json")]),
+            "orders.PlaceOrder (payload 1, response 1): schema document is not valid JSON",
+        ),
+        (
+            _declaring(contracts=[_contract(payload_schema=b'{"a":"' + b"x" * 70_000 + b'"}')]),
+            "schema document is larger than 64 KiB",
+        ),
+        (
+            _declaring(contracts=[_contract(payload_schema=b'{"a":' + b"[" * 100 + b"]" * 100 + b"}")]),
+            "schema document is nested deeper than 100 levels",
+        ),
+        (
+            _declaring(events=[hub_pb2.EventContract(payload_version=1, payload_schema=_SCHEMA)]),
+            "event contract has no type: a consumer must name the event type it registers",
+        ),
+        (
+            _declaring(events=[_event(), _event()]),
+            "event orders.OrderPlaced (payload 1) is declared more than once: an event type has one contract",
+        ),
+        (
+            _declaring(events=[_event(schema=b"{")]),
+            "event orders.OrderPlaced (payload 1): schema document is not valid JSON",
+        ),
+    ],
+    ids=[
+        "missing",
+        "unlisted",
+        "duplicate",
+        "kind",
+        "shared",
+        "subscription",
+        "no-kind",
+        "not-an-object",
+        "not-json",
+        "over-64-kib",
+        "over-100-levels",
+        "event-without-type",
+        "event-twice",
+        "event-not-json",
+    ],
+)
+async def test_a_register_is_judged_by_its_contracts_as_snodra_server_does(
+    hub: FakeHub, dial: Dial, register: hub_pb2.ClientMessage, text: str
+) -> None:
+    await _refused(hub, dial, register, grpc.StatusCode.INVALID_ARGUMENT, text)
+    assert hub.contracts() == []
+    assert hub.event_contracts() == []
+
+
+async def test_the_limits_are_inclusive(hub: FakeHub, dial: Dial) -> None:
+    exact = b'{"a":"' + b"x" * (64 * 1024 - 8) + b'"}'
+    assert len(exact) == 64 * 1024
+    deep = b'{"a":' + b"[" * 99 + b"]" * 99 + b"}"
+    c = await dial(hub.address)
+    await c.write(_declaring(contracts=[_contract(payload_schema=exact, response_schema=deep)]))
+    s = await hub.next_stream()
+    await s.recv_register()
+    await s.nothing(0.1)
+    assert [x.type for x in hub.contracts()] == ["orders.PlaceOrder"]
+
+
+async def test_a_listed_contract_is_live_and_canonical_until_the_stream_ends(hub: FakeHub, dial: Dial) -> None:
+    c = await dial(hub.address)
+    await c.write(
+        _declaring(
+            contracts=[_contract(payload_schema=b'{ "b": 1,  "a": [ 2 ] }')],
+            events=[_event(schema=b'{"z":1,"y":2}')],
+        )
+    )
+    s = await hub.next_stream()
+    await s.recv_register()
+    (live,) = hub.contracts()
+    assert live.payload_schema == '{"a":[2],"b":1}'
+    assert (live.type, live.payload_version, live.response_version) == ("orders.PlaceOrder", 1, 1)
+    assert [e.payload_schema for e in hub.event_contracts()] == ['{"y":2,"z":1}']
+    await c.done_writing()
+    await s.half_closed(2.0)
+    for _ in range(100):
+        if not hub.contracts():
+            break
+        await asyncio.sleep(0.01)
+    assert hub.contracts() == [], "the end of the stream strips them"
+    assert hub.event_contracts() == []
+
+
+async def test_a_version_of_zero_reads_as_one(hub: FakeHub, dial: Dial, hub2: FakeHub) -> None:
+    c = await dial(hub.address)
+    await c.write(_declaring(contracts=[_contract(payload_version=0, response_version=0)]))
+    s = await hub.next_stream()
+    await s.recv_register()
+    assert [(x.payload_version, x.response_version) for x in hub.contracts()] == [(1, 1)]
+    c2 = await dial(hub.address)
+    await c2.write(_declaring(contracts=[_contract(payload_schema=b'{"other":1}')], instance="i-2"))
+    s2 = await hub.next_stream()
+    await s2.recv_register()
+    assert "FAILED_PRECONDITION" in await raises_at_once(s2.recv)
+
+
+async def test_a_live_contract_with_another_schema_is_failed_precondition(hub: FakeHub, dial: Dial) -> None:
+    c = await dial(hub.address)
+    await c.write(_declaring(contracts=[_contract(payload_schema=b'{"a":1,"b":2}')]))
+    s = await hub.next_stream()
+    await s.recv_register()
+    await s.ack(ack("hub-1"))
+
+    same = await dial(hub.address)  # the same schema, reordered: canonical equality, another instance
+    await same.write(_declaring(contracts=[_contract(payload_schema=b'{ "b":2, "a":1 }')], instance="i-2"))
+    await (await hub.next_stream()).recv_register()
+
+    changed = _declaring(contracts=[_contract(payload_schema=b'{"a":1,"b":3}')], instance="i-3")
+    await _refused(
+        hub,
+        dial,
+        changed,
+        grpc.StatusCode.FAILED_PRECONDITION,
+        "orders.PlaceOrder (payload 1, response 1) already has a live definition with a different schema; "
+        "a changed schema needs a new version",
+    )
+    assert len(hub.contracts()) == 1
+
+
+async def test_a_live_contract_with_another_response_schema_is_failed_precondition(hub: FakeHub, dial: Dial) -> None:
+    c = await dial(hub.address)
+    await c.write(_declaring())
+    await (await hub.next_stream()).recv_register()
+    await _refused(
+        hub,
+        dial,
+        _declaring(contracts=[_contract(response_schema=b'{"other":true}')], instance="i-2"),
+        grpc.StatusCode.FAILED_PRECONDITION,
+        "a changed schema needs a new version",
+    )
+
+
+async def test_another_version_is_another_contract_and_an_empty_register_frees_a_version(
+    hub: FakeHub, dial: Dial
+) -> None:
+    c = await dial(hub.address)
+    await c.write(_declaring(contracts=[_contract(payload_schema=b'{"a":1}')]))
+    s = await hub.next_stream()
+    await s.recv_register()
+
+    c2 = await dial(hub.address)
+    await c2.write(_declaring(contracts=[_contract(payload_version=2, payload_schema=b'{"a":2}')], instance="i-2"))
+    await (await hub.next_stream()).recv_register()
+    assert [x.payload_version for x in hub.contracts()] == [1, 2]
+
+    await c.write(_types(service="", instance="", permits=0))  # the first stream stops: its contracts are stripped
+    await s.recv_register()
+    await s.nothing(0.1)
+    assert [x.payload_version for x in hub.contracts()] == [2]
+
+    c3 = await dial(hub.address)
+    await c3.write(_declaring(contracts=[_contract(payload_schema=b'{"a":3}')], instance="i-3"))
+    await (await hub.next_stream()).recv_register()
+    assert [x.payload_version for x in hub.contracts()] == [1, 2], "version 1 is free to change"
+
+
+async def test_a_live_event_contract_with_another_schema_is_failed_precondition(hub: FakeHub, dial: Dial) -> None:
+    c = await dial(hub.address)
+    await c.write(_declaring(events=[_event(schema=b'{"a":1}')]))
+    await (await hub.next_stream()).recv_register()
+    await _refused(
+        hub,
+        dial,
+        _declaring(events=[_event(schema=b'{"a":2}')], instance="i-2"),
+        grpc.StatusCode.FAILED_PRECONDITION,
+        "event orders.OrderPlaced (payload 1) already has a live definition with a different schema",
+    )
+
+
+async def test_a_later_register_replaces_the_contracts_of_its_stream(hub: FakeHub, dial: Dial) -> None:
+    c = await dial(hub.address)
+    await c.write(_declaring(contracts=[_contract(payload_schema=b'{"a":1}')]))
+    s = await hub.next_stream()
+    await s.recv_register()
+    await c.write(_declaring(contracts=[_contract(payload_version=2, payload_schema=b'{"a":2}')]))
+    await s.recv_register()
+    await s.nothing(0.1)
+    assert [(x.payload_version, x.payload_schema) for x in hub.contracts()] == [(2, '{"a":2}')]
+
+
+async def test_the_registering_stream_is_judged_against_its_own_live_contract(hub: FakeHub, dial: Dial) -> None:
+    # As snodra-server: a contract live with one schema is not re-declared with another, even by the instance that
+    # declared it; a changed schema needs a new version.
+    c = await dial(hub.address)
+    await c.write(_declaring(contracts=[_contract(payload_schema=b'{"a":1}')]))
+    s = await hub.next_stream()
+    await s.recv_register()
+    await c.write(_declaring(contracts=[_contract(payload_schema=b'{"a":2}')]))
+    await s.recv_register()
+    assert "FAILED_PRECONDITION: orders.PlaceOrder (payload 1, response 1) already has a live" in await raises_at_once(
+        s.recv
+    )
+
+
+async def test_the_catalogue_off_ignores_the_contracts_of_a_register(hub: FakeHub, dial: Dial) -> None:
+    hub.catalogue = False
+    c = await dial(hub.address)
+    await c.write(_declaring(contracts=[_contract(payload_schema=b"not json"), _contract("another")]))
+    s = await hub.next_stream()
+    await s.recv_register()
+    await s.nothing(0.1)
+    assert hub.contracts() == []

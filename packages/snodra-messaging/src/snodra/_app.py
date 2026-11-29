@@ -12,6 +12,7 @@ from dataclasses import replace
 from typing import Any, Literal, TypeVar, overload
 
 from snodra import _credentials, _tls
+from snodra._catalogue import declare
 from snodra._codec import Codec, JsonCodec
 from snodra._connection import HubConnection, Rejection
 from snodra._control import ControlPlane
@@ -359,7 +360,7 @@ class App:
 
         def register(fn: Callable[[Q], Awaitable[Any]]) -> Updates[Q, U]:
             self._check_guard(fn, guard)
-            handler = self._registry.add("query", fn, guard, shared=shared, subscription=True)
+            handler = self._registry.add("query", fn, guard, shared=shared, subscription=True, update=update)
             return Updates(self._dispatcher.subscriptions, self._codec, handler.type, handler.message, update)
 
         return register
@@ -734,6 +735,7 @@ class App:
         self._events.close()
         self._sagas.close()
         self._check_event_startup()
+        contracts, event_contracts = declare(self._registry, self._events, self._sagas)
         await self._prepare_store()
         await self._check_external_startup()
         self._saga_runtime = self._build_saga_runtime()
@@ -748,6 +750,8 @@ class App:
             registry.types("query"),
             registry.shared_types(),
             registry.subscription_types(),
+            contracts,
+            event_contracts,
         )
         self._started = True
         if not self._shutting_down:

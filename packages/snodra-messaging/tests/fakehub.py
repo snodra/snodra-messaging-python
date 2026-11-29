@@ -15,6 +15,17 @@ snodra-server" in https://snodra.damoreira.com/docs/library-authors/conformance/
 - Every ``Register``, the first and each later one, in this order: a type listed both as a command and as a query,
   a type listed both as a shared query and as a command or exclusive query, and a subscription type that is not one
   of the same ``Register``'s query types close the stream ``INVALID_ARGUMENT``.
+- Message contracts (the hub's schema catalogue, on by default; ``FakeHub.start(catalogue=False)`` or
+  ``hub.catalogue = False`` ignores them as a hub with the catalogue off does, for a test that scripts raw
+  ``Register`` frames). Every ``Register`` is judged as ``snodra-server`` judges one with the catalogue on, all
+  ``INVALID_ARGUMENT``: a schema that is not a UTF-8 JSON object, over 64 KiB or nested over 100 levels; a contract
+  without a kind, for a type the ``Register`` does not list, twice for one type, or whose kind, ``shared`` or
+  ``subscription`` flag disagrees with the lists; a listed type without a contract; an event contract without a
+  type or twice for one type. A contract whose ``(type, payload version, response version)`` is live, on any
+  stream of the hub (the registering one's earlier ``Register`` included), with another schema (compared
+  canonically) is ``FAILED_PRECONDITION``, so is an event contract of a live ``(type, payload version)``. A version
+  of 0 reads as 1. A contract is live from the ``Register`` that declared it until that stream's next ``Register``
+  replaces it (an empty one strips it) or the stream ends.
 - A refused stream is still handed to the script, its offending frame readable; the script learns of the end before
   the client does.
 - The ``RegisterAck`` goes out only when the script sends it. A heartbeat is echoed once the stream is acknowledged:
@@ -31,9 +42,10 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import json
 import time
 from collections import deque
-from typing import Final
+from typing import Final, NamedTuple
 
 import grpc
 from certs import ServerTls
@@ -133,11 +145,190 @@ def _check_types(r: hub_pb2.Register) -> _Refusal | None:
     return None
 
 
-def _check(m: hub_pb2.ClientMessage, first: bool) -> _Refusal | None:
-    refusal = _check_first(m) if first else None
-    if refusal is None and m.WhichOneof("message") == "register":
-        refusal = _check_types(m.register)
-    return refusal
+MAX_SCHEMA_BYTES: Final = 64 * 1024
+MAX_SCHEMA_DEPTH: Final = 100
+
+
+def _bracket_depth(text: str) -> int:
+    depth = deepest = 0
+    in_string = escaped = False
+    for c in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif c == "\\":
+                escaped = True
+            elif c == '"':
+                in_string = False
+        elif c == '"':
+            in_string = True
+        elif c in "{[":
+            depth += 1
+            deepest = max(deepest, depth)
+        elif c in "}]" and depth > 0:
+            depth -= 1
+    return deepest
+
+
+def _no_constant(name: str) -> object:
+    raise ValueError(name)
+
+
+def _canonical(schema: bytes) -> str:
+    """A schema document as the hub stores it: its canonical text, or the reason it is refused."""
+    if len(schema) > MAX_SCHEMA_BYTES:
+        raise ValueError("schema document is larger than 64 KiB")
+    try:
+        text = schema.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError("schema document is not valid JSON") from None
+    if _bracket_depth(text) > MAX_SCHEMA_DEPTH:
+        raise ValueError("schema document is nested deeper than 100 levels")
+    try:
+        value = json.loads(text, parse_constant=_no_constant)
+    except (ValueError, RecursionError):
+        raise ValueError("schema document is not valid JSON") from None
+    if not isinstance(value, dict):
+        raise ValueError("schema document's top level is not a JSON object")
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def _version(v: int) -> int:
+    return v or 1
+
+
+class LiveContract(NamedTuple):
+    """A contract of a ``Register`` the hub accepted, its schemas canonical and its versions resolved (0 reads as 1)."""
+
+    type: str
+    kind: int
+    shared: bool
+    subscription: bool
+    payload_version: int
+    response_version: int
+    payload_schema: str
+    response_schema: str
+    schema_override: bool
+
+
+class LiveEvent(NamedTuple):
+    """An event contract of a ``Register`` the hub accepted."""
+
+    type: str
+    payload_version: int
+    payload_schema: str
+    schema_override: bool
+
+
+def _label(c: LiveContract) -> str:
+    return f"{c.type} (payload {c.payload_version}, response {c.response_version})"
+
+
+def _event_label(e: LiveEvent) -> str:
+    return f"event {e.type} (payload {e.payload_version})"
+
+
+class _Refused(Exception):
+    def __init__(self, code: grpc.StatusCode, message: str) -> None:
+        super().__init__(message)
+        self.refusal: _Refusal = (code, message)
+
+
+def _declared(r: hub_pb2.Register) -> tuple[list[LiveContract], list[LiveEvent]]:
+    """snodra-server's ``validated_registration``: the contracts' kinds and schemas, canonicalised, before any list is
+    looked at. Raises :class:`_Refused`."""
+    contracts: list[LiveContract] = []
+    for c in r.contracts:
+        payload, response = _version(c.payload_version), _version(c.response_version)
+        label = f"{c.type} (payload {payload}, response {response})"
+        if c.kind not in (hub_pb2.CONTRACT_KIND_COMMAND, hub_pb2.CONTRACT_KIND_QUERY):
+            raise _Refused(grpc.StatusCode.INVALID_ARGUMENT, f"{label} has no kind: a contract is a command or a query")
+        try:
+            payload_schema, response_schema = _canonical(c.payload_schema), _canonical(c.response_schema)
+        except ValueError as e:
+            raise _Refused(grpc.StatusCode.INVALID_ARGUMENT, f"{label}: {e}") from None
+        contracts.append(
+            LiveContract(
+                c.type, c.kind, c.shared, c.subscription, payload, response, payload_schema, response_schema,
+                c.schema_override,
+            )
+        )  # fmt: skip
+    events: list[LiveEvent] = []
+    for ev in r.event_contracts:
+        if not ev.type:
+            raise _Refused(
+                grpc.StatusCode.INVALID_ARGUMENT,
+                "event contract has no type: a consumer must name the event type it registers",
+            )
+        version = _version(ev.payload_version)
+        try:
+            schema = _canonical(ev.payload_schema)
+        except ValueError as err:
+            raise _Refused(grpc.StatusCode.INVALID_ARGUMENT, f"event {ev.type} (payload {version}): {err}") from None
+        events.append(LiveEvent(ev.type, version, schema, ev.schema_override))
+    return contracts, events
+
+
+def _check_contracts(
+    r: hub_pb2.Register, contracts: list[LiveContract], events: list[LiveEvent], live: list[FakeStream]
+) -> _Refusal | None:
+    """snodra-server's ``register_contracts`` rules for the contracts, after the type lists passed: one contract per
+    listed type and none for another, the flags agreeing with the lists, one contract per event type, and no live
+    contract with another schema (``live``: the streams that hold one, the registering one included)."""
+    commands = set(r.command_types)
+    exclusive = commands | set(r.query_types)
+    shared = set(r.shared_query_types)
+    subscriptions = set(r.subscription_query_types)
+    contracted: set[str] = set()
+    for c in contracts:
+        if c.type not in exclusive and c.type not in shared:
+            return (
+                grpc.StatusCode.INVALID_ARGUMENT,
+                f"{_label(c)} names a type that is not declared as a command or query",
+            )
+        if (
+            (c.kind == hub_pb2.CONTRACT_KIND_COMMAND) != (c.type in commands)
+            or c.shared != (c.type in shared)
+            or c.subscription != (c.type in subscriptions)
+        ):
+            return (
+                grpc.StatusCode.INVALID_ARGUMENT,
+                f"{_label(c)} disagrees with its declared kind, shared or subscription flag",
+            )
+        if c.type in contracted:
+            return grpc.StatusCode.INVALID_ARGUMENT, f"{_label(c)} is declared more than once: a type has one contract"
+        contracted.add(c.type)
+    for t in sorted(exclusive | shared):
+        if t not in contracted:
+            return (
+                grpc.StatusCode.INVALID_ARGUMENT,
+                f"type {t} is declared without a contract; this hub's catalogue requires one contract per handled "
+                "type (upgrade the library or set SNODRA_SERVER_CATALOG=off)",
+            )
+    changed = "already has a live definition with a different schema; a changed schema needs a new version"
+    for c in contracts:
+        for other in live:
+            if any(
+                (o.type, o.payload_version, o.response_version) == (c.type, c.payload_version, c.response_version)
+                and (o.payload_schema, o.response_schema) != (c.payload_schema, c.response_schema)
+                for o in other.contracts
+            ):
+                return grpc.StatusCode.FAILED_PRECONDITION, f"{_label(c)} {changed}"
+    seen: set[str] = set()
+    for e in events:
+        if e.type in seen:
+            return (
+                grpc.StatusCode.INVALID_ARGUMENT,
+                f"{_event_label(e)} is declared more than once: an event type has one contract",
+            )
+        seen.add(e.type)
+        for other in live:
+            if any(
+                (o.type, o.payload_version) == (e.type, e.payload_version) and o.payload_schema != e.payload_schema
+                for o in other.events
+            ):
+                return grpc.StatusCode.FAILED_PRECONDITION, f"{_event_label(e)} {changed}"
+    return None
 
 
 def _echo(sent_at_ms: int) -> hub_pb2.ServerMessage:
@@ -151,7 +342,13 @@ _Outgoing = tuple[hub_pb2.ServerMessage, "asyncio.Future[None] | None"]
 class FakeStream:
     """One ``Connect`` stream. Its methods belong to the script; the hub feeds it from its own tasks."""
 
-    def __init__(self, index: int, context: _Context, peer_certificates: list[x509.Certificate]) -> None:
+    def __init__(
+        self,
+        index: int,
+        context: _Context,
+        peer_certificates: list[x509.Certificate],
+        hub: FakeHub | None = None,
+    ) -> None:
         self.index = index
         """Counts the streams handed to the script, from 0."""
         self.peer_certificates = peer_certificates
@@ -161,6 +358,12 @@ class FakeStream:
         self.statuses: list[tuple[float, hub_pb2.InstanceStatus]] = []
         """Every ``InstanceStatus`` with its arrival time (``time.monotonic()``)."""
 
+        self.contracts: list[LiveContract] = []
+        """The contracts of this stream's latest accepted ``Register``, live while the stream is (the catalogue on)."""
+        self.events: list[LiveEvent] = []
+        """The event contracts of this stream's latest accepted ``Register``."""
+
+        self._hub = hub
         self._context = context
         self._inbox: asyncio.Queue[hub_pb2.ClientMessage | _Eof | _End] = asyncio.Queue()
         self._kept: deque[hub_pb2.ClientMessage] = deque()  # frames nothing() let pass, for recv
@@ -187,6 +390,7 @@ class FakeStream:
             self._end("CANCELLED: the client left or the hub stopped")
             raise
         finally:
+            self.contracts, self.events = [], []
             try:
                 pump.cancel()
                 writer.cancel()
@@ -223,13 +427,31 @@ class FakeStream:
                 return
             self._observe(m)
             self._inbox.put_nowait(m)
-            refusal = _check(m, first)
+            refusal = self._judge(m, first)
             first = False
             if refusal is not None:
                 code, message = refusal
                 self._end(f"{code.name}: {message}")  # the script learns of it before the client does
                 self._request_close(code, message)
                 return
+
+    def _judge(self, m: hub_pb2.ClientMessage, first: bool) -> _Refusal | None:
+        """snodra-server's checks of a frame; an accepted ``Register`` replaces this stream's live contracts."""
+        refusal = _check_first(m) if first else None
+        if refusal is not None or m.WhichOneof("message") != "register":
+            return refusal
+        r = m.register
+        hub = self._hub
+        if hub is None or not hub.catalogue:  # the contracts are ignored whole, as a hub with the catalogue off does
+            return _check_types(r)
+        try:
+            contracts, events = _declared(r)
+        except _Refused as e:
+            return e.refusal
+        refusal = _check_types(r) or _check_contracts(r, contracts, events, hub._holders())
+        if refusal is None:
+            self.contracts, self.events = contracts, events
+        return refusal
 
     def _observe(self, m: hub_pb2.ClientMessage) -> None:
         """Records heartbeats and statuses and decides a heartbeat's echo before the frame reaches the script: a
@@ -453,7 +675,10 @@ class _Servicer(hub_pb2_grpc.HubServicer):
 class FakeHub:
     """A scripted hub on 127.0.0.1 (a port the system picks, kept across ``down`` and ``up``)."""
 
-    def __init__(self, tls: ServerTls | None) -> None:
+    def __init__(self, tls: ServerTls | None, *, catalogue: bool = True) -> None:
+        self.catalogue = catalogue
+        """Judge and keep the contracts of every ``Register`` like a hub with its catalogue on (the default); False
+        ignores them, as a hub with the catalogue off does, so a test may script a raw ``Register``."""
         self._tls = tls
         self._server: grpc.aio.Server | None = None
         self._port = 0
@@ -463,9 +688,10 @@ class FakeHub:
         self._refusal: tuple[grpc.StatusCode, str] | None = None
 
     @classmethod
-    async def start(cls, *, tls: ServerTls | None = None) -> FakeHub:
-        """Listens on 127.0.0.1:0; with tls, serves TLS (mutual TLS when ``tls.client_ca`` is set)."""
-        hub = cls(tls)
+    async def start(cls, *, tls: ServerTls | None = None, catalogue: bool = True) -> FakeHub:
+        """Listens on 127.0.0.1:0; with tls, serves TLS (mutual TLS when ``tls.client_ca`` is set); ``catalogue`` as
+        :attr:`catalogue`."""
+        hub = cls(tls, catalogue=catalogue)
         await hub._listen()
         return hub
 
@@ -497,7 +723,7 @@ class FakeHub:
         if self._refusal is not None:
             code, message = self._refusal
             await context.abort(code, message)
-        stream = FakeStream(self._count, context, _peer_certificates(context))
+        stream = FakeStream(self._count, context, _peer_certificates(context), self)
         self._count += 1
         self._live.add(stream)
         self._streams.put_nowait(stream)
@@ -505,6 +731,20 @@ class FakeHub:
             await stream._serve()
         finally:
             self._live.discard(stream)
+
+    def _holders(self) -> list[FakeStream]:
+        """The streams whose latest accepted ``Register`` holds a live contract."""
+        return [s for s in self._live if s.contracts or s.events]
+
+    def contracts(self) -> list[LiveContract]:
+        """Every live contract: one per ``(type, payload version, response version)``, sorted by those."""
+        live = {(c.type, c.payload_version, c.response_version): c for s in self._live for c in s.contracts}
+        return [live[key] for key in sorted(live)]
+
+    def event_contracts(self) -> list[LiveEvent]:
+        """Every live event contract: one per ``(type, payload version)``, sorted by those."""
+        live = {(e.type, e.payload_version): e for s in self._live for e in s.events}
+        return [live[key] for key in sorted(live)]
 
     async def next_stream(self, within: float = BOUND) -> FakeStream:
         """The next ``Connect`` stream, in arrival order."""

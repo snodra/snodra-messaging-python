@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import collections.abc
 import inspect
 import sys
 import typing
@@ -9,7 +10,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from snodra._errors import RegistrationClosed
+from snodra._errors import InvalidContract, RegistrationClosed
 from snodra._identity import Guard
 from snodra._messages import type_name
 
@@ -49,6 +50,12 @@ class Handler:
     ``idempotency-key`` header."""
     partner_idempotent: bool = False
     """The partner de-duplicates by the idempotency key: a lapsed call is taken over rather than given up as unknown."""
+    response: Any = None
+    """The handler's return annotation as written (a text or a forward reference until :func:`response_type` resolves
+    it): the reply of a command or query, the stream's items (``AsyncIterator[Item]``), a subscription's initial
+    result."""
+    update: Any = None
+    """A subscription handler's update class (``subscription_handler(update=...)``); None for any other handler."""
 
 
 def label_of(fn: object) -> str:
@@ -79,12 +86,16 @@ class Registry:
         subscription: bool = False,
         idempotent: bool = False,
         partner_idempotent: bool = False,
+        update: Any = None,
     ) -> Handler:
         """Registers fn as the kind's handler of the type its first parameter is annotated with, for the callers
         guard lets through; a shared query type when shared, a streaming query handler when stream (an async generator
         function, whose type is served in mode ``STREAMING``), a subscription query handler when subscription (an async
-        function whose result is a subscription's initial result, its type served in mode ``SUBSCRIPTION``). Raises
-        :class:`RegistrationClosed` once closed and ``TypeError`` for what cannot be served, naming the handler."""
+        function whose result is a subscription's initial result, its type served in mode ``SUBSCRIPTION``; ``update``
+        is the class of its updates). The handler's return annotation is its response in the contract the ``Register``
+        declares: a missing one is a ``TypeError`` (write ``-> None`` for a handler that answers with no content).
+        Raises :class:`RegistrationClosed` once closed and ``TypeError`` for what cannot be served, naming the
+        handler."""
         label = label_of(fn)
         if self._closed:
             raise RegistrationClosed(f"handler {label}: handlers are registered before the app starts")
@@ -100,6 +111,7 @@ class Registry:
         if subscription and stream:
             raise TypeError(f"handler {label}: a streaming query handler is never a subscription query handler")
         message = _message_class(fn, label)
+        response = _return_annotation(fn, label)
         name = type_name(message)
         other: Kind = "query" if kind == "command" else "command"
         if (taken := self._handlers[other].get(name)) is not None:
@@ -127,6 +139,8 @@ class Registry:
             subscription,
             idempotent,
             partner_idempotent,
+            response,
+            update,
         )
         self._handlers[kind][name] = handler
         return handler
@@ -134,6 +148,10 @@ class Registry:
     def find(self, kind: Kind, type_: str) -> Handler | None:
         """The kind's handler of a type; None when there is none."""
         return self._handlers[kind].get(type_)
+
+    def handlers(self) -> list[Handler]:
+        """Every command and query handler, by type name."""
+        return sorted((h for by_type in self._handlers.values() for h in by_type.values()), key=lambda h: h.type)
 
     def idempotent_handlers(self) -> list[Handler]:
         """The idempotent command handlers, in registration order."""
@@ -187,6 +205,49 @@ def _message_class(fn: object, label: str) -> type:
             "@snodra.message_type(...)"
         ) from None
     return cls
+
+
+def _return_annotation(fn: object, label: str) -> Any:
+    """The return annotation of fn as written; ``TypeError`` when there is none: a handler's response is part of the
+    contract its ``Register`` declares, so ``-> None`` is written for a handler that answers with no content."""
+    try:
+        signature = inspect.signature(fn, **_UNEVALUATED)  # type: ignore[arg-type]
+    except (TypeError, ValueError) as e:
+        raise TypeError(f"handler {label}: its signature cannot be read ({e})") from None
+    if signature.return_annotation is inspect.Signature.empty:
+        raise TypeError(
+            f"handler {label}: it has no return annotation, and the contract of its type needs the response type: "
+            "annotate what it answers (``-> None`` for no content, ``-> AsyncIterator[Item]`` for a stream)"
+        )
+    return signature.return_annotation
+
+
+_ITEM_STREAMS = (collections.abc.AsyncIterator, collections.abc.AsyncGenerator, collections.abc.AsyncIterable)
+
+
+def response_type(handler: Handler) -> Any:
+    """The type a handler's response is described by: its return annotation resolved in the module that defines it
+    (with ``from __future__ import annotations`` it is evaluated now, when every name is defined), and for a streaming
+    handler the type of its items. Raises :class:`InvalidContract` naming the handler when it cannot be resolved."""
+    annotation = handler.response
+
+    def holder() -> None: ...
+
+    holder.__annotations__ = {"return": annotation}
+    try:
+        resolved = typing.get_type_hints(holder, globalns=dict(getattr(handler.fn, "__globals__", {})))["return"]
+    except Exception as e:
+        raise InvalidContract(
+            f"Handler {handler.label}: its return annotation {annotation!r} cannot be resolved ({e})"
+        ) from None
+    if not handler.stream:
+        return resolved
+    if typing.get_origin(resolved) not in _ITEM_STREAMS or len(typing.get_args(resolved)) == 0:
+        raise InvalidContract(
+            f"Handler {handler.label}: a streaming query handler is annotated with the type of its items, "
+            f"AsyncIterator[Item], not {resolved!r}"
+        )
+    return typing.get_args(resolved)[0]
 
 
 def _resolve(annotation: object, fn: object) -> object:

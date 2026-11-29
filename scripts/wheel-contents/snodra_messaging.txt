@@ -1,6 +1,7 @@
 snodra/__init__.py
 snodra/_app.py
 snodra/_backoff.py
+snodra/_catalogue.py
 snodra/_codec.py
 snodra/_connection.py
 snodra/_consumer.py

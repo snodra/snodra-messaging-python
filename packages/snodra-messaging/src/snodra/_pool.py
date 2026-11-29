@@ -112,8 +112,11 @@ class Pool:
         query_types: list[str],
         shared_query_types: list[str],
         subscription_query_types: list[str],
+        contracts: Sequence[hub_pb2.MessageContract] = (),
+        event_contracts: Sequence[hub_pb2.EventContract] = (),
     ) -> None:
-        """The types every ``Register`` of every stream lists; before :meth:`start`."""
+        """The types every ``Register`` of every stream lists, with the contract of each handled type and of each
+        consumed event type; before :meth:`start`."""
         r = self._register
         for field, types in (
             (r.command_types, command_types),
@@ -123,6 +126,10 @@ class Pool:
         ):
             del field[:]
             field.extend(types)
+        del r.contracts[:]
+        r.contracts.extend(contracts)
+        del r.event_contracts[:]
+        r.event_contracts.extend(event_contracts)
 
     def start(self) -> None:
         if self._dns is None:
@@ -573,7 +580,7 @@ class Pool:
         await settle(tasks)
 
     def _withdraw_types(self) -> None:
-        """The ``Register`` every stream opens with lists no types from now on."""
+        """The ``Register`` every stream opens with lists no types, no contracts and no event contracts from now on."""
         for name in _TYPE_LISTS:
             self._register.ClearField(name)
 
