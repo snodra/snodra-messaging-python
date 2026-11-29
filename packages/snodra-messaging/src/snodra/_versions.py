@@ -63,13 +63,23 @@ class RequestVersions:
         return {PAYLOAD_HEADER: str(self.payload), RESPONSE_HEADER: str(self.response)}
 
 
+class MalformedRecordedVersion(ValueError):
+    """A stored saga entry carries a version header that is present and no version: the entry is invalid."""
+
+
+def recorded_version(headers: Mapping[str, str], name: str = PAYLOAD_HEADER) -> int:
+    """The version a stored saga entry recorded under ``name``: 1 when the header is absent (an entry stored before
+    versions were recorded), ``MalformedRecordedVersion`` when it is present and no version."""
+    version = header_version(headers, name)
+    if version is None:
+        raise MalformedRecordedVersion(f"the stored entry's {malformed(headers, name)}")
+    return version
+
+
 def recorded_versions(headers: Mapping[str, str]) -> RequestVersions:
-    """The versions a saga recorded with a command, read from the headers of its stored entry, each on its own: one
-    that is absent or malformed reads as version 1, whatever the other says."""
-    return RequestVersions(
-        header_version(headers, PAYLOAD_HEADER) or 1,
-        header_version(headers, RESPONSE_HEADER) or 1,
-    )
+    """The versions a saga recorded with a command, read from the headers of its stored entry, each on its own: an
+    absent one reads as version 1, whatever the other says; a malformed one raises ``MalformedRecordedVersion``."""
+    return RequestVersions(recorded_version(headers, PAYLOAD_HEADER), recorded_version(headers, RESPONSE_HEADER))
 
 
 def named_response(tp: Any) -> type | None:

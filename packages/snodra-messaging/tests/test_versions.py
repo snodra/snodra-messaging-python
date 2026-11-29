@@ -30,7 +30,7 @@ from snodra._events import EventRegistry
 from snodra._eventstore import EventHeaders
 from snodra._hubpb import hub_pb2
 from snodra._registry import response_type
-from snodra._saga_dispatch import _command_headers, _command_versions
+from snodra._saga_dispatch import _command_headers, _command_versions, _event_headers
 from snodra._store import DeadLetterReason, SagaDispatchDocument
 from snodra._store import DispatchKind as Kind
 from snodra._timings import Timings
@@ -38,10 +38,12 @@ from snodra._versions import (
     MAX_SKIPPED_VERSIONS,
     PAYLOAD_HEADER,
     RESPONSE_HEADER,
+    MalformedRecordedVersion,
     RequestVersions,
     SkippedVersions,
     header_version,
     parse_version,
+    recorded_version,
     recorded_versions,
     response_version,
 )
@@ -158,16 +160,33 @@ def test_an_absent_header_reads_1_and_a_malformed_one_is_none() -> None:
 
 
 def test_each_stored_version_is_read_on_its_own() -> None:
-    assert recorded_versions({}) == RequestVersions(1, 1)
+    assert recorded_versions({}) == RequestVersions(1, 1), "an entry stored before versions were recorded"
     assert recorded_versions({PAYLOAD_HEADER: "2", RESPONSE_HEADER: "3"}) == RequestVersions(2, 3)
-    assert recorded_versions({PAYLOAD_HEADER: "3", RESPONSE_HEADER: "bad"}) == RequestVersions(3, 1)
-    assert recorded_versions({PAYLOAD_HEADER: "0", RESPONSE_HEADER: "4"}) == RequestVersions(1, 4)
+    assert recorded_versions({PAYLOAD_HEADER: "3"}) == RequestVersions(3, 1), "absent reads 1"
     assert recorded_versions({RESPONSE_HEADER: "4"}) == RequestVersions(1, 4)
 
 
-def test_the_relay_forwards_a_good_stored_version_beside_a_malformed_one() -> None:
-    entry = _entry({"correlation-id": "c-9", PAYLOAD_HEADER: "3", RESPONSE_HEADER: "bad"})
-    assert _command_versions(entry) == RequestVersions(3, 1)
+@pytest.mark.parametrize("bad", ["bad", "0", "01", "-1", "", " 1", "4294967296", "1.5"])
+def test_a_stored_version_that_is_present_and_malformed_is_invalid(bad: str) -> None:
+    with pytest.raises(MalformedRecordedVersion, match=PAYLOAD_HEADER):
+        recorded_versions({PAYLOAD_HEADER: bad, RESPONSE_HEADER: "2"})
+    with pytest.raises(MalformedRecordedVersion, match=RESPONSE_HEADER):
+        recorded_versions({PAYLOAD_HEADER: "3", RESPONSE_HEADER: bad})
+    with pytest.raises(MalformedRecordedVersion):
+        recorded_version({PAYLOAD_HEADER: bad})
+
+
+def test_the_relay_reads_a_good_stored_version_beside_an_absent_one_and_refuses_a_malformed_one() -> None:
+    assert _command_versions(_entry({"correlation-id": "c-9", PAYLOAD_HEADER: "3"})) == RequestVersions(3, 1)
+    with pytest.raises(MalformedRecordedVersion):
+        _command_versions(_entry({"correlation-id": "c-9", PAYLOAD_HEADER: "3", RESPONSE_HEADER: "bad"}))
+    with pytest.raises(MalformedRecordedVersion):
+        _event_headers(_entry({"correlation-id": "c-9", PAYLOAD_HEADER: "bad"}, Kind.EVENT))
+    assert _event_headers(_entry({"correlation-id": "c-9"}, Kind.EVENT))[EventHeaders.SCHEMA_VERSION] == "1"
+    assert (
+        _event_headers(_entry({"correlation-id": "c-9", PAYLOAD_HEADER: "5"}, Kind.EVENT))[EventHeaders.SCHEMA_VERSION]
+        == "5"
+    )
 
 
 def test_the_skipped_version_log_is_bounded(caplog: pytest.LogCaptureFixture) -> None:

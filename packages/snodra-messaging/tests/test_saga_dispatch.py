@@ -80,7 +80,13 @@ def _timings() -> Any:
 
 
 def _entry(
-    saga_id: str, seq: int, kind: DispatchKind, *, type_name: str = "test.Charge", payload: str = '{"n":1}'
+    saga_id: str,
+    seq: int,
+    kind: DispatchKind,
+    *,
+    type_name: str = "test.Charge",
+    payload: str = '{"n":1}',
+    versions: dict[str, str] | None = None,
 ) -> SagaDispatchDocument:
     return SagaDispatchDocument(
         id=f"{saga_id}:{seq}",
@@ -89,7 +95,7 @@ def _entry(
         kind=kind,
         type_name=type_name,
         payload=payload,
-        headers={"correlation-id": "c-1"},
+        headers={"correlation-id": "c-1"} | (versions or {}),
         routing_key="o-1" if kind is DispatchKind.COMMAND else None,
         created_at_ms=1_000,
     )
@@ -179,6 +185,75 @@ async def test_a_permanent_failure_records_its_notice_and_the_later_entry_is_sti
     )
     entry = await store.sagas.dispatch.next_pending(saga_id)
     assert entry is None
+
+
+async def test_a_stored_command_with_a_malformed_version_is_invalid_and_never_sent() -> None:
+    seen: list[SagaCommandFailed] = []
+
+    async def notice(failure: SagaCommandFailed, headers: dict[str, str]) -> bool:
+        seen.append(failure)
+        return True
+
+    sender = Sender()
+    relay, store = await _relay(sender, notice=notice)
+    saga_id = "saga-bad-command"
+    bad = _entry(
+        saga_id,
+        0,
+        DispatchKind.COMMAND,
+        versions={"snodra-schema-version": "3", "snodra-response-schema-version": "bad"},
+    )
+    later = _entry(saga_id, 1, DispatchKind.COMMAND, type_name="test.Later")
+    async with store.transaction():
+        await store.sagas.dispatch.record([bad, later])
+    await relay.run_once()
+    assert [call[0] for call in sender.calls] == ["test.Later"], "the invalid command is never sent, the next one is"
+    assert [(f.command_type, f.reason) for f in seen] == [("test.Charge", "INVALID")]
+    assert "snodra-response-schema-version" in seen[0].message
+    assert await store.sagas.dispatch.next_pending(saga_id) is None
+
+
+async def test_a_stored_event_with_a_malformed_version_is_invalid_and_never_published() -> None:
+    sender = Sender()
+    relay, store = await _relay(sender)
+    saga_id = "saga-bad-event"
+    bad = _entry(
+        saga_id,
+        0,
+        DispatchKind.EVENT,
+        type_name="test.Done",
+        payload='{"done":true}',
+        versions={"snodra-schema-version": "0"},
+    )
+    good = _entry(
+        saga_id,
+        1,
+        DispatchKind.EVENT,
+        type_name="test.Done",
+        payload='{"done":true}',
+        versions={"snodra-schema-version": "4"},
+    )
+    async with store.transaction():
+        await store.sagas.dispatch.record([bad, good])
+    await relay.run_once()
+    outbox = await store.outbox.claim("relay-check", 60.0, 10)
+    assert [e.headers["snodra-schema-version"] for e in outbox] == ["4"], "only the valid event is published"
+    assert await store.sagas.dispatch.next_pending(saga_id) is None
+
+
+async def test_a_stored_entry_without_versions_still_reads_1_and_a_lone_payload_version_reads_1_for_the_response() -> (
+    None
+):
+    sender = Sender()
+    relay, store = await _relay(sender)
+    saga_id = "saga-old"
+    old = _entry(saga_id, 0, DispatchKind.COMMAND)
+    half = _entry(saga_id, 1, DispatchKind.COMMAND, type_name="test.Half", versions={"snodra-schema-version": "3"})
+    async with store.transaction():
+        await store.sagas.dispatch.record([old, half])
+    await relay.run_once()
+    assert [call[0] for call in sender.calls] == ["test.Charge", "test.Half"]
+    assert [(v.payload, v.response) for v in sender.versions if v is not None] == [(1, 1), (3, 1)]
 
 
 async def test_a_retryable_handler_error_is_transient_and_an_unknown_outcome_is_permanent() -> None:

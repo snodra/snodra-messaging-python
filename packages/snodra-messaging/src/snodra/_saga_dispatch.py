@@ -37,7 +37,7 @@ from snodra._store import (
     now_ms,
 )
 from snodra._timings import Timings
-from snodra._versions import RequestVersions, header_version, recorded_versions
+from snodra._versions import MalformedRecordedVersion, RequestVersions, recorded_version, recorded_versions
 
 log = logging.getLogger(__name__)
 
@@ -171,7 +171,26 @@ class SagaDispatchRelay:
             )
             log.error("Saga event %s of type %s is not a JSON object: given up as INVALID", entry.id, entry.type_name)
             return "permanent"
-        headers = _event_headers(entry)
+        try:
+            headers = _event_headers(entry)
+        except MalformedRecordedVersion as error:
+            await self._store.sagas.dispatch.mark_failed(
+                entry.id,
+                DispatchFailure(
+                    attempts=None,
+                    reason=FailureReason.INVALID,
+                    message=f"saga event {entry.id} ({entry.type_name}): {error}",
+                    failed_at_ms=now,
+                    notice_at_ms=None,
+                ),
+            )
+            log.error(
+                "Saga event %s of type %s has a malformed recorded version: given up as INVALID: %s",
+                entry.id,
+                entry.type_name,
+                error,
+            )
+            return "permanent"
         outbox = OutboxEntry(
             id=str(uuid.uuid4()),
             type_name=entry.type_name,
@@ -223,12 +242,24 @@ class SagaDispatchRelay:
             return "permanent"
         headers = _command_headers(entry)
         try:
+            versions = _command_versions(entry)
+        except MalformedRecordedVersion as error:
+            # Never sent: a version that is no version cannot be passed on, nor guessed. The existing permanent path.
+            await self._permanent(
+                entry,
+                now,
+                "INVALID",
+                f"saga command {entry.id} ({entry.type_name}): {error}",
+                attempts=entry.attempts + 1,
+            )
+            return "permanent"
+        try:
             await self._call_bound(
                 entry.type_name,
                 entry.payload.encode(),
                 entry.routing_key,
                 headers,
-                _command_versions(entry),
+                versions,
             )
         except asyncio.CancelledError:
             raise
@@ -387,7 +418,7 @@ def _wait(timings: Timings, attempt: int) -> float:
 def _event_headers(entry: SagaDispatchDocument) -> dict[str, str]:
     headers = {
         EventHeaders.CORRELATION_ID: entry.headers.get("correlation-id") or entry.id,
-        EventHeaders.SCHEMA_VERSION: str(header_version(entry.headers) or 1),
+        EventHeaders.SCHEMA_VERSION: str(recorded_version(entry.headers)),
     }
     traceparent = entry.headers.get("traceparent")
     if traceparent is not None and _traceparent.valid(traceparent):
@@ -396,8 +427,8 @@ def _event_headers(entry: SagaDispatchDocument) -> dict[str, str]:
 
 
 def _command_versions(entry: SagaDispatchDocument) -> RequestVersions:
-    """The versions the saga recorded with the command, each read on its own (an entry stored before they existed, or a
-    malformed value, reads as 1)."""
+    """The versions the saga recorded with the command, each read on its own: an absent one (an entry stored before they
+    existed) reads as 1, a malformed one raises :class:`MalformedRecordedVersion`."""
     return recorded_versions(entry.headers)
 
 
