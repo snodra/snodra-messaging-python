@@ -93,6 +93,7 @@ from snodra._store import (
     letter_id,
     now_ms,
 )
+from snodra._versions import SkippedVersions, header_version, malformed
 
 log = logging.getLogger(__name__)
 
@@ -187,6 +188,8 @@ class EventConsumer:
         self._last_error_at_ms = 0
         self._processed_total = 0
         self._failed_total = 0
+        self._skipped_total = 0
+        self._skipped_versions = SkippedVersions()
         self._dead_letters = 0
         self._parked_since_sample = False
         self._operation_id = ""
@@ -413,10 +416,27 @@ class EventConsumer:
             await self._invalid(subscription, delivery, None, "record without type header", replay)
             return
         handlers = self._registry.handlers(self._processor, type_)
+        stage = self._saga_runtime
+        saga = stage is not None and self._processor == "default" and stage.interested(type_)
+        event_id = self._event_id(delivery)
+        # The order is the type, the interest, the version, then the payload: a type nobody here handles is acknowledged
+        # whatever it holds, and a record of another version is skipped before its payload is read.
+        if not handlers and not saga:
+            await self._ack(subscription, delivery)
+            return
+        version = header_version(delivery.headers)
+        if version is None:
+            await self._invalid(subscription, delivery, type_, malformed(delivery.headers), replay)
+            return
+        registered = self._registry.version(self._processor, type_) if handlers else None
+        if registered is None and saga and stage is not None:
+            registered = stage.event_version(type_)
+        if registered is not None and registered != version:
+            await self._skip_version(subscription, delivery, type_, event_id, version, registered)
+            return
         if not is_json_object(delivery.payload):
             await self._invalid(subscription, delivery, type_, "payload is not a JSON object", replay)
             return
-        event_id = self._event_id(delivery)
         if not handlers:
             try:
                 await self._saga_stage(delivery, type_, event_id, replay)
@@ -437,6 +457,46 @@ class EventConsumer:
         if await self._sequenced(subscription, delivery, type_, replay):
             return
         await self._attempt(subscription, delivery, type_, event_id, handlers, replay)
+
+    async def _skip_version(
+        self,
+        subscription: EventStoreSubscription,
+        delivery: Delivery,
+        type_: str,
+        event_id: str,
+        version: int,
+        registered: int,
+    ) -> None:
+        """A record of another version of its type than this processor consumes: counted, logged and acknowledged. It is
+        never retried and never dead-lettered, and the position advances: a newer publisher and an older consumer
+        coexist."""
+        self._skipped_total += 1
+        log.debug(
+            "Record %s of type %s at %s-%s@%s is version %d, processor %s consumes version %d: skipped",
+            event_id,
+            type_,
+            self._source,
+            delivery.segment,
+            delivery.position,
+            version,
+            self._processor,
+            registered,
+        )
+        if self._skipped_versions.first(self._processor, type_, version):
+            log.info(
+                "Processor %s skips the records of event type %s that are version %d: it consumes version %d (first "
+                "one: %s at %s-%s@%s). A replay or reset reads older records too; they are skipped like any other "
+                "record of another version, not dead-lettered",
+                self._processor,
+                type_,
+                version,
+                registered,
+                event_id,
+                self._source,
+                delivery.segment,
+                delivery.position,
+            )
+        await self._ack(subscription, delivery)
 
     async def _attempt(
         self,
@@ -954,6 +1014,12 @@ class EventConsumer:
                 operation_id=self._operation_id,
             )
         )
+
+    @property
+    def skipped_total(self) -> int:
+        """The records skipped since this instance started because they name another version of their type than this
+        processor consumes."""
+        return self._skipped_total
 
     @property
     def replay_ranges(self) -> tuple[ReplayRange, ...]:

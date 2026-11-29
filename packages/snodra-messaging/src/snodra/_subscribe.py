@@ -265,6 +265,7 @@ def subscribe[I, U](
         headers=headers,
         retry=retry,
         mode=hub_pb2.SUBSCRIPTION,
+        response=initial,
     )
     prepared.template.initial_credit = credit
     prepared.template.max_results = max_results

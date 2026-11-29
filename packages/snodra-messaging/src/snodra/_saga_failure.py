@@ -28,6 +28,7 @@ from snodra._errors import (
     is_unknown_outcome,
 )
 from snodra._events import EventHeaders, EventRegistry, event_handling, event_message, processor_marker
+from snodra._messages import type_version
 from snodra._saga import COMMAND_FAILED_TYPE, SagaCommandFailed
 from snodra._saga_runtime import SagaRuntime
 from snodra._store import MessageStore, ProcessedMarker
@@ -115,6 +116,7 @@ class NoticeDispatcher:
         headers = dict(command_headers)
         headers[EventHeaders.ID] = notice.notice_id
         headers[EventHeaders.TYPE] = COMMAND_FAILED_TYPE
+        headers[EventHeaders.SCHEMA_VERSION] = str(type_version(notice))
         headers[EventHeaders.CORRELATION_ID] = headers.get("correlation-id") or notice.notice_id
         handled = await self._ordinary(notice, headers)
         try:

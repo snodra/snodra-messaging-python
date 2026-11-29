@@ -37,6 +37,7 @@ from snodra._store import (
     now_ms,
 )
 from snodra._timings import Timings
+from snodra._versions import RequestVersions, header_version, recorded_versions
 
 log = logging.getLogger(__name__)
 
@@ -227,6 +228,7 @@ class SagaDispatchRelay:
                 entry.payload.encode(),
                 entry.routing_key,
                 headers,
+                _command_versions(entry),
             )
         except asyncio.CancelledError:
             raise
@@ -251,6 +253,7 @@ class SagaDispatchRelay:
         payload: bytes,
         routing_key: str | None,
         headers: Mapping[str, str],
+        versions: RequestVersions,
     ) -> None:
         """Runs one send, bounded; a local handler that ignores cancellation is abandoned, not awaited."""
         task = asyncio.create_task(
@@ -261,6 +264,7 @@ class SagaDispatchRelay:
                 routing_key=routing_key,
                 headers=headers,
                 retry=False,
+                versions=versions,
             ),
             name="snodra:saga-dispatch:send",
         )
@@ -381,14 +385,24 @@ def _wait(timings: Timings, attempt: int) -> float:
 
 
 def _event_headers(entry: SagaDispatchDocument) -> dict[str, str]:
-    headers = {EventHeaders.CORRELATION_ID: entry.headers.get("correlation-id") or entry.id}
+    headers = {
+        EventHeaders.CORRELATION_ID: entry.headers.get("correlation-id") or entry.id,
+        EventHeaders.SCHEMA_VERSION: str(header_version(entry.headers) or 1),
+    }
     traceparent = entry.headers.get("traceparent")
     if traceparent is not None and _traceparent.valid(traceparent):
         headers[EventHeaders.TRACEPARENT] = traceparent
     return headers
 
 
+def _command_versions(entry: SagaDispatchDocument) -> RequestVersions:
+    """The versions the saga recorded with the command (an entry stored before they existed reads as 1 and 1)."""
+    return recorded_versions(entry.headers) or RequestVersions()
+
+
 def _command_headers(entry: SagaDispatchDocument) -> dict[str, str]:
+    """The headers of the relayed command besides its versions: the stored version headers are never passed on as caller
+    headers (:func:`_command_versions` forwards them as the request's versions)."""
     headers = {
         "idempotency-key": entry.id,
         "saga-id": entry.saga_id,

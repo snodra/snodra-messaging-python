@@ -30,11 +30,11 @@ from typing import TYPE_CHECKING, Any, Final, get_type_hints
 from snodra import _traceparent
 from snodra._codec import Codec
 from snodra._context import _CALLER, _CURRENT, MessageInfo, current_caller, current_message
-from snodra._errors import RegistrationClosed
+from snodra._errors import InvalidContract, RegistrationClosed
 from snodra._eventstore import EventHeaders as EventHeaders
 from snodra._eventstore import OutgoingEvent as OutgoingEvent
 from snodra._ids import new_id
-from snodra._messages import type_name
+from snodra._messages import type_name, type_version
 from snodra._registry import _message_class, label_of
 from snodra._reset import ResetContext
 from snodra._store import OutboxEntry, check_outbox_payload, now_ms
@@ -151,6 +151,14 @@ class EventRegistry:
         if not isinstance(replay, bool):
             raise TypeError(f"event handler {label}: replay must be True or False, got {replay!r}")
         message = _message_class(fn, label)
+        # A record names one version of its type and a processor skips the others: its handlers of the type consume one.
+        for other in self._handlers.get(processor, {}).get(type_name(message), ()):
+            if type_version(other.message) != type_version(message):
+                raise InvalidContract(
+                    f"The event type '{type_name(message)}' is handled in processor '{processor}' by {other.label} "
+                    f"(version {type_version(other.message)}) and {label} (version {type_version(message)}): a "
+                    "processor consumes one version of an event type, so its handlers must declare the same version"
+                )
         handler = EventHandler(
             fn=fn,
             message=message,
@@ -222,6 +230,12 @@ class EventRegistry:
     def types(self, processor: str) -> list[str]:
         """The event types with a handler in ``processor``, sorted."""
         return sorted(self._handlers.get(processor, {}))
+
+    def version(self, processor: str, type_: str) -> int | None:
+        """The version of the event type ``type_`` that the handlers of ``processor`` consume (they all share one);
+        None without a handler."""
+        handlers = self._handlers.get(processor, {}).get(type_)
+        return None if not handlers else type_version(handlers[0].message)
 
 
 _CURRENT_EVENT_USER: Final[ContextVar[str | None]] = ContextVar("snodra.current_event_user", default=None)
@@ -301,11 +315,13 @@ def outbox_entry(
     type_ = type_name(event)
     payload = codec.encode(event)
     check_outbox_payload(type_, payload)
+    headers = event_headers(telemetry=telemetry)
+    headers[EventHeaders.SCHEMA_VERSION] = str(type_version(event))
     return OutboxEntry(
         id=new_id(),
         type_name=type_,
         key=key,
-        headers=event_headers(telemetry=telemetry),
+        headers=headers,
         payload=payload,
         created_at_ms=now_ms() if created_at_ms is None else created_at_ms,
         seq=seq,

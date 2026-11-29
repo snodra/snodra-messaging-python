@@ -15,6 +15,7 @@ from snodra._context import current_message
 from snodra._errors import ReservedHeader
 from snodra._identity import AUTHORIZATION, bearer_token
 from snodra._ids import new_id
+from snodra._versions import RESERVED_HEADERS
 
 if TYPE_CHECKING:
     from snodra._telemetry import Telemetry
@@ -22,7 +23,9 @@ if TYPE_CHECKING:
 CORRELATION_ID: Final = "correlationId"
 TRACEPARENT: Final = "traceparent"
 
-RESERVED: Final = frozenset({"authorization", "traceparent", "tracestate", "correlationid", "correlation-id"})
+RESERVED: Final = (
+    frozenset({"authorization", "traceparent", "tracestate", "correlationid", "correlation-id"}) | RESERVED_HEADERS
+)
 """The header names the library sets itself, in lower case: a call may not set them, in any letter case."""
 
 
@@ -40,7 +43,8 @@ def check_own(own: Mapping[str, str] | None) -> dict[str, str]:
         if name.lower() in RESERVED:
             raise ReservedHeader(
                 f"header {name!r} is set by the library and cannot be given with headers= "
-                "(authorization, traceparent, tracestate, correlationId and correlation-id, in any letter case)"
+                "(authorization, traceparent, tracestate, correlationId, correlation-id, snodra-schema-version and "
+                "snodra-response-schema-version, in any letter case)"
             )
         headers[name] = value
     return headers

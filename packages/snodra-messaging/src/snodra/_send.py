@@ -20,13 +20,14 @@ from snodra._errors import ErrorCode, HubError, NeverSent, OutcomeUnknown, Snodr
 from snodra._hubpb import hub_pb2
 from snodra._ids import new_id
 from snodra._local import LocalCalls
-from snodra._messages import type_name
+from snodra._messages import type_name, type_version
 from snodra._pool import Pool
 from snodra._propagation import outgoing_headers
 from snodra._retry import RetryPolicy, retryable
 from snodra._settings import Settings
 from snodra._telemetry import Telemetry, request_outcome
 from snodra._timings import DEFAULT_TIMINGS, Timings
+from snodra._versions import RequestVersions, response_version
 
 log = logging.getLogger(__name__)
 
@@ -198,6 +199,7 @@ class Sender:
             priority=priority,
             headers=headers,
             retry=retry,
+            response=result,
         )
         t = p.template
         if self.local is not None and (local := self.local.handler(kind, t.type)) is not None:
@@ -229,13 +231,15 @@ class Sender:
         priority: int | None = None,
         headers: Mapping[str, str] | None = None,
         retry: RetryPolicy | Literal[False] | None = None,
+        versions: RequestVersions | None = None,
     ) -> None:
         """Sends an already encoded message by its wire type, with headers the caller built itself.
 
         The saga relay uses it: the entry's payload and headers (its correlation id, idempotency key and saga id) are
         already on disk, and there is no message object to encode. A type this instance handles is answered in-process;
-        the headers are passed as they are (the reserved names included), since the relay owns them. The answer's
-        payload is not read.
+        the headers are passed as they are (the reserved names included), since the relay owns them. ``versions`` are
+        the two schema version headers the saga recorded with the command: they go on the request unchanged, also on the
+        in-process path. The answer's payload is not read.
         """
         chosen = self._chosen(timeout)
         policy = self._policy(retry)
@@ -248,7 +252,7 @@ class Sender:
             type=type_,
             routing_key=routing_key or "",
             payload=payload,
-            headers=dict(headers or {}),
+            headers=(dict(headers or {}) | (RequestVersions() if versions is None else versions).headers()),
             priority=self._settings.priorities.get(type_, 0) if priority is None else priority,
             mode=hub_pb2.UNARY,
         )
@@ -269,12 +273,16 @@ class Sender:
         headers: Mapping[str, str] | None,
         retry: RetryPolicy | Literal[False] | None,
         mode: hub_pb2.RequestMode = hub_pb2.UNARY,
+        response: object = None,
     ) -> Prepared:
         """The call's request (without its id) and its timeout and retry policy, once its options are checked; raises
-        before anything is sent for an option it refuses."""
+        before anything is sent for an option it refuses. ``response`` is the type the caller expects back (the reply,
+        the item of a stream, the initial result of a subscription): its version goes in the request, beside the
+        message's own, in every mode."""
         type_ = type_name(message)
         # The own headers are checked before anything else is built: a reserved name sends nothing.
         request_headers = outgoing_headers(headers, forward_jwt=self._settings.forward_jwt, telemetry=self._telemetry)
+        request_headers |= self.versions_of(message, response, type_).headers()
         chosen = self._chosen(timeout)
         policy = self._policy(retry)
         if priority is not None and (
@@ -293,6 +301,17 @@ class Sender:
             mode=mode,
         )
         return Prepared(template, chosen, policy)
+
+    def versions_of(self, message: object, response: object, type_: str) -> RequestVersions:
+        """The two versions a request of ``message`` expecting ``response`` carries: the message's own and the
+        response's (:func:`snodra._versions.response_version`, the one the contract of its handler declares). A caller
+        that names no response type (``result=None``) expects what the handler of this instance answers when it has
+        one, else version 1."""
+        if response is None and self.local is not None:
+            handled = self.local.response_version(type_)
+            if handled is not None:
+                return RequestVersions(type_version(message), handled)
+        return RequestVersions(type_version(message), response_version(response))
 
     def _chosen(self, timeout: float | None) -> float | None:
         """The call's timeout: ``timeout``, else ``default_timeout``. 0 (or less) is none, also over the default: the

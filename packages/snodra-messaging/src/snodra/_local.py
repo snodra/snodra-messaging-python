@@ -21,8 +21,9 @@ from snodra._dispatch import Dispatcher
 from snodra._errors import NeverSent, error_from_wire
 from snodra._hubpb import hub_pb2
 from snodra._ids import new_id
-from snodra._registry import Handler, Registry
+from snodra._registry import Handler, Registry, response_type
 from snodra._settings import Settings
+from snodra._versions import response_version
 
 if TYPE_CHECKING:
     from snodra._pool import Pool
@@ -47,6 +48,17 @@ class LocalCalls:
             return None
         handler = self._registry.find(kind, type_)
         return None if handler is None or handler.shared else handler
+
+    def response_version(self, type_: str) -> int | None:
+        """The version of the response the handler of this instance answers a request of ``type_`` with; None without a
+        handler of the type."""
+        handler = self._registry.find("command", type_) or self._registry.find("query", type_)
+        return None if handler is None else response_version(response_type(handler))
+
+    def command_response_version(self, type_: str) -> int | None:
+        """:meth:`response_version` for a command type only."""
+        handler = self._registry.find("command", type_)
+        return None if handler is None else response_version(response_type(handler))
 
     async def call(
         self,

@@ -102,6 +102,7 @@ async def gather[R](
         headers=headers,
         retry=retry,
         mode=hub_pb2.SCATTER_GATHER,
+        response=result,
     )
     p.template.max_results = max_results
     type_ = type_name(query)

@@ -72,8 +72,14 @@ class EventHeaders:
     TRACEPARENT: Final = "traceparent"
     """The W3C trace context of the message that caused the event."""
 
+    SCHEMA_VERSION: Final = "snodra-schema-version"
+    """The version of the event's type, a positive integer as decimal text (``[1-9][0-9]*``, at most 4294967295). Every
+    event the library publishes carries it, always explicit; a consumer skips a record that names another version than
+    the one registered for its type, reads an absent one as 1 and treats a malformed one as an invalid record. It is not
+    one of the :attr:`ALL` seven: an event store carries it as any other header."""
+
     ALL: Final = (TYPE, ID, CORRELATION_ID, TIMESTAMP, SOURCE, USER_ID, TRACEPARENT)
-    """The seven headers."""
+    """The seven standard headers (:attr:`SCHEMA_VERSION` comes on top of them)."""
 
 
 def dead_letter_source(source: str) -> str:

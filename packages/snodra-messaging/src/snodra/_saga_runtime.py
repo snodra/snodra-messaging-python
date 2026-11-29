@@ -84,7 +84,9 @@ class SagaRuntime:
         *,
         clock: Callable[[], int] = now_ms,
         timings: Timings,
+        command_response: Callable[[str], int | None] = lambda _: None,
     ) -> None:
+        self._command_response = command_response
         self._model = model
         self._store = store
         self._codec = codec
@@ -99,6 +101,10 @@ class SagaRuntime:
 
     def interested(self, event_type: str) -> bool:
         return self._model.interested(event_type)
+
+    def event_version(self, event_type: str) -> int | None:
+        """The version of the event type that the sagas consume; None when none reacts to it."""
+        return self._model.event_version(event_type)
 
     def definition(self, name: str) -> SagaDefinition | None:
         return self._model.definition(name)
@@ -342,6 +348,7 @@ class SagaRuntime:
             message_id=event_id,
             event_type=type_name(event),
             headers=headers,
+            command_response=self._command_response,
         )
         for binding in handlers:
             with saga_handling():
@@ -473,6 +480,7 @@ class SagaRuntime:
                 type_name_=definition.name,
                 message_id=claimed.id,
                 event_type=f"deadline:{claimed.name}",
+                command_response=self._command_response,
             )
             payload: object | None = None
             if handler.payload_type is not None and claimed.payload is not None:

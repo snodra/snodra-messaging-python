@@ -22,6 +22,7 @@ from snodra._saga_runtime import SagaRuntime
 from snodra._store import DispatchKind, FailureReason, SagaDispatchDocument
 from snodra._store_memory import MemoryStore
 from snodra._timings import DEFAULT_TIMINGS
+from snodra._versions import RequestVersions
 
 
 @message_type("test.Start")
@@ -37,6 +38,7 @@ class Sender:
     def __init__(self, outcomes: list[BaseException | None] | None = None) -> None:
         self.outcomes = list(outcomes or [])
         self.calls: list[tuple[str, dict[str, str], str | None]] = []
+        self.versions: list[RequestVersions | None] = []
 
     async def call_payload(
         self,
@@ -47,8 +49,10 @@ class Sender:
         routing_key: str | None = None,
         headers: dict[str, str] | None = None,
         retry: object = None,
+        versions: RequestVersions | None = None,
     ) -> None:
         self.calls.append((type_, dict(headers or {}), routing_key))
+        self.versions.append(versions)
         if self.outcomes:
             outcome = self.outcomes.pop(0)
             if outcome is not None:
@@ -276,6 +280,7 @@ class StubbornSender(Sender):
         routing_key: str | None = None,
         headers: dict[str, str] | None = None,
         retry: object = None,
+        versions: RequestVersions | None = None,
     ) -> None:
         self.started.set()
         try:

@@ -49,7 +49,7 @@ from typing import Any, ClassVar, Final, get_origin, get_type_hints
 
 from snodra._codec import Codec
 from snodra._errors import ConfigurationError, RegistrationClosed
-from snodra._messages import message_type, type_name
+from snodra._messages import message_type, type_name, type_version
 from snodra._store import (
     Association,
     DeadlineDocument,
@@ -57,6 +57,7 @@ from snodra._store import (
     DispatchKind,
     SagaDispatchDocument,
 )
+from snodra._versions import PAYLOAD_HEADER, RequestVersions, response_version
 
 COMMAND_FAILED_TYPE: Final = "snodra.SagaCommandFailed"
 """The wire type of the local failure notice."""
@@ -224,6 +225,15 @@ class SagaModel:
 
     def event_types(self) -> set[str]:
         return set(self._by_event)
+
+    def event_version(self, event_type: str) -> int | None:
+        """The version of the event type that the sagas consume (the class of the first handler; the contracts make them
+        all agree); None when no saga reacts to it."""
+        for definition in self._by_event.get(event_type, ()):
+            for binding in definition.events:
+                if binding.event_type == event_type:
+                    return type_version(binding.message)
+        return None
 
     def encode_state(self, definition: SagaDefinition, instance: object) -> str:
         """The JSON text of a saga instance; the codec writes a dataclass, plain fields use JSON."""
@@ -553,6 +563,7 @@ class SagaContext:
         message_id: str = "",
         event_type: str = "",
         headers: Mapping[str, str] | None = None,
+        command_response: Callable[[str], int | None] = lambda _: None,
     ) -> None:
         self.saga_id = saga_id
         self.version = version
@@ -562,6 +573,7 @@ class SagaContext:
         self.event_type = event_type
         self.headers = dict(headers or {})
         self._codec = codec
+        self._command_response = command_response
         self._now_ms = now_ms
         self._associations = list(associations)
         self._type_name = type_name_
@@ -597,15 +609,21 @@ class SagaContext:
     def end(self) -> None:
         self._ended = True
 
-    def send(self, command: object, routing_key: str | None = None) -> None:
-        """Records a command for the relay; ``routing_key`` is the hub routing key."""
-        self._record(DispatchKind.COMMAND, command, routing_key)
+    def send(self, command: object, routing_key: str | None = None, *, reply: object = None) -> None:
+        """Records a command for the relay; ``routing_key`` is the hub routing key.
+
+        The command is recorded with the two schema versions the relay will send it with: the version of its type, and
+        the response version of ``reply`` (the class its reply is read as, never read by a saga), else of the handler of
+        this instance when it handles the command, else 1. Name ``reply`` for a command another service handles whose
+        reply is a versioned message, so the request reaches the handlers that answer with that version.
+        """
+        self._record(DispatchKind.COMMAND, command, routing_key, reply)
 
     def publish(self, event: object, key: str | None = None) -> None:
-        """Records an event for the outbox; ``key`` is its key."""
+        """Records an event for the outbox; ``key`` is its key. The event is published with its type's version."""
         self._record(DispatchKind.EVENT, event, key)
 
-    def _record(self, kind: DispatchKind, message: object, routing_key: str | None) -> None:
+    def _record(self, kind: DispatchKind, message: object, routing_key: str | None, reply: object = None) -> None:
         if len(self._dispatch) >= SEQ_STRIDE - 1:
             raise SagaError(
                 f"saga handler of {self.saga_id}: at most {SEQ_STRIDE - 1} messages may be recorded per handling"
@@ -615,6 +633,14 @@ class SagaContext:
         headers = {"correlation-id": self.correlation_id or self.saga_id}
         if self.traceparent:
             headers["traceparent"] = self.traceparent
+        # The schema versions of the message, recorded with the dispatch: the relay sends the command or publishes the
+        # event with exactly these, whenever it runs (also after a restart, from the store).
+        if kind is DispatchKind.COMMAND:
+            handled = None if reply is not None else self._command_response(wire)
+            response = response_version(reply) if reply is not None else (1 if handled is None else handled)
+            headers |= RequestVersions(type_version(message), response).headers()
+        else:
+            headers[PAYLOAD_HEADER] = str(type_version(message))
         seq = self.version * SEQ_STRIDE + len(self._dispatch)
         self._dispatch.append(
             SagaDispatchDocument(

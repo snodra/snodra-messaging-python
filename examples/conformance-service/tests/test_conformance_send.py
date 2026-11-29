@@ -169,7 +169,12 @@ async def test_a_unary_send_reports_the_decoded_reply(service: _Service) -> None
         hub_pb2.COMMAND,
         "k-1",
         1500,
-        {"x-probe": "p-1", "correlationId": ask},  # the handled request's id stands in for its correlation id
+        {
+            "x-probe": "p-1",
+            "correlationId": ask,  # the handled request's id stands in for its correlation id
+            "snodra-schema-version": "1",
+            "snodra-response-schema-version": "1",
+        },
     )
     assert json.loads(probe.payload) == {"x": 1}
     await s.send(_reply(probe.id, {"ok": True}))

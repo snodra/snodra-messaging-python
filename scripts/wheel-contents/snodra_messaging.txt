@@ -58,6 +58,7 @@ snodra/_telemetry.py
 snodra/_timings.py
 snodra/_tls.py
 snodra/_traceparent.py
+snodra/_versions.py
 snodra/py.typed
 snodra/testing/__init__.py
 snodra/testing/checks.py

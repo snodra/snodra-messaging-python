@@ -33,6 +33,7 @@ from snodra._store import (
     DeadLetterSummary,
     MessageStore,
 )
+from snodra._versions import SkippedVersions, header_version, malformed
 
 log = logging.getLogger(__name__)
 
@@ -46,8 +47,10 @@ MAX_LIST: int = 100
 
 @dataclass(frozen=True, slots=True)
 class RetryOutcome:
-    """What :meth:`DeadLetters.retry` did: ``Retried``, ``Duplicate``, ``Failed``, ``Blocked``, ``NotRetriable`` or
-    ``NotFound``, with the failure's message or the blocking letter's id in ``detail``."""
+    """What :meth:`DeadLetters.retry` did: ``Retried``, ``Duplicate``, ``Failed``, ``Blocked``, ``Skipped``,
+    ``NotRetriable`` or ``NotFound``, with the failure's message or the blocking letter's id in ``detail``. ``Skipped``
+    is internal: the letter names another version of its type than its processor consumes, so it was deleted without
+    running a handler (the control plane answers it ``Duplicate``, the hub's outcome names being fixed)."""
 
     result: str
     detail: str = ""
@@ -56,7 +59,7 @@ class RetryOutcome:
 @dataclass(frozen=True, slots=True)
 class RetryAllOutcome:
     """What :meth:`DeadLetters.retry_all` did: letters retried (duplicates included), failed, blocked behind a failure,
-    skipped (``INVALID`` or gone)."""
+    skipped (``INVALID``, gone, or of another version than its processor consumes)."""
 
     retried: int
     failed: int
@@ -97,6 +100,9 @@ class DeadLetters:
         self._codec = codec
         self._processors = processors
         self._clock = clock
+        self._skipped_versions = SkippedVersions()
+        self.skipped_versions = 0
+        """The letters a retry deleted unhandled because they name another version of their type."""
 
     @property
     def mode(self) -> str:
@@ -195,7 +201,7 @@ class DeadLetters:
                 elif outcome.result == "Blocked":
                     blocked += 1
                     stopped = True
-                else:
+                else:  # NotRetriable, NotFound, Skipped
                     skipped += 1
         log.info(
             "Retried the dead letters of processor %s: %d retried, %d failed, %d blocked, %d skipped",
@@ -219,6 +225,37 @@ class DeadLetters:
             return RetryOutcome("NotRetriable")  # only INVALID letters carry no type
         handlers = self._registry.handlers(letter.processor, type_name)
         dedupe_id = letter.dedupe_id()
+        # The consumer's version rule: a letter of another version than the one the processor consumes is skipped, here
+        # by deleting it without running a handler.
+        version = header_version(letter.headers)
+        if version is None:
+            return RetryOutcome("NotRetriable", malformed(letter.headers))
+        registered = self._registry.version(letter.processor, type_name)
+        if registered is not None and registered != version:
+            if not await store.dead_letters.delete(letter.id):
+                return RetryOutcome("NotFound")
+            self.skipped_versions += 1
+            if self._skipped_versions.first(letter.processor, type_name, version):
+                log.info(
+                    "Processor %s skips the records of event type %s that are version %d: it consumes version %d",
+                    letter.processor,
+                    type_name,
+                    version,
+                    registered,
+                )
+            log.info(
+                "Dead letter %s of type %s is version %d, processor %s consumes version %d: deleted it without running "
+                "the handlers",
+                letter.id,
+                type_name,
+                version,
+                letter.processor,
+                registered,
+            )
+            return RetryOutcome(
+                "Skipped",
+                f"skipped: the letter is version {version} of {type_name}, the processor consumes version {registered}",
+            )
         if not handlers:
             error = DeadLetterError.new("NoHandler", f"no handler for {type_name} in processor {letter.processor}")
             return await self._failed(store, letter, error)

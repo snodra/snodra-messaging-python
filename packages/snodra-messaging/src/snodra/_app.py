@@ -881,12 +881,14 @@ class App:
             return None
         assert self._store is not None  # checked by _check_event_startup
         assert self._event_store is not None  # checked by _check_event_startup
+        local = self._sender.local
         return SagaRuntime(
             self._sagas,
             self._store,
             self._codec,
             clock=self._clock,
             timings=self._timings,
+            command_response=(lambda type_: None) if local is None else local.command_response_version,
         )
 
     def _processor_statuses(self) -> list[hub_pb2.ProcessorStatus]:

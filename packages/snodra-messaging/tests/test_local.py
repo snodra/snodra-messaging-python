@@ -94,7 +94,8 @@ async def test_own_types_are_answered_in_process(hub: FakeHub) -> None:
     assert seen[1] is not None
     assert info.id != seen[1].id  # a fresh id per call
     assert info.correlation_id == info.headers["correlationId"]
-    assert set(info.headers) == {"correlationId"}  # outside any handling: a fresh correlation id only
+    # outside any handling: a fresh correlation id, and the two schema versions, explicit also for version 1
+    assert set(info.headers) == {"correlationId", "snodra-schema-version", "snodra-response-schema-version"}
     assert current_message() is None  # the caller's context is left as it was
 
 
@@ -121,7 +122,13 @@ async def test_an_in_process_handler_sees_the_handled_context(hub: FakeHub) -> N
     assert info is not None
     assert info.correlation_id == "c-1"
     assert info.id != "r-1"
-    assert dict(info.headers) == {"correlationId": "c-1", "traceparent": TP, "x-tenant": "t-1"}
+    assert dict(info.headers) == {
+        "correlationId": "c-1",
+        "traceparent": TP,
+        "x-tenant": "t-1",
+        "snodra-schema-version": "1",
+        "snodra-response-schema-version": "1",
+    }
 
 
 @pytest.mark.parametrize("forward_jwt", [True, False])

@@ -4,14 +4,14 @@ See https://snodra.damoreira.com/docs/library-authors/contracts/ (The contract o
 """
 
 import dataclasses
-import types
-import typing
 from pathlib import Path
 from typing import Any
 
 from snodra._errors import InvalidContract
-from snodra._messages import declared_name, response_schema_override, schema_override, type_name, type_version
+from snodra._messages import response_schema_override, schema_override, type_name, type_version
 from snodra._schema import check_limits, schema_of, subscription_schema_of
+from snodra._versions import named_response as _named
+from snodra._versions import response_version
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -52,7 +52,7 @@ def response_document(request_cls: type, response_tp: Any, *, update: Any = None
     if update is not None:
         _refuse_nested(request_cls, "initial", named)
         _refuse_nested(request_cls, "update", _named(update))
-        version = type_version(named) if named is not None else 1
+        version = response_version(response_tp)
         if whole is not None:
             return _override_document(title, version, whole)
         return _generated(title, version, subscription_schema_of(response_tp, update, title))
@@ -64,7 +64,7 @@ def response_document(request_cls: type, response_tp: Any, *, update: Any = None
                 "generated schema applies, so response_schema would be ignored. Remove response_schema, or answer "
                 "with a type that has no message_type name."
             )
-        return _document_of(named, response_tp)
+        return _document_of(named, response_tp, response_version(response_tp))
     if whole is not None:
         return _override_document(title, 1, whole)
     return _generated(title, 1, schema_of(response_tp, title))
@@ -81,21 +81,9 @@ def _refuse_nested(request_cls: type, part: str, named: type | None) -> None:
         )
 
 
-def _named(tp: Any) -> type | None:
-    """The class with a ``message_type`` name that ``tp`` is, or an optional of."""
-    while isinstance(tp, typing.TypeAliasType):
-        tp = tp.__value__
-    if typing.get_origin(tp) in (typing.Union, types.UnionType):
-        arms = [a for a in typing.get_args(tp) if a is not type(None)]
-        return _named(arms[0]) if len(arms) == 1 else None
-    if isinstance(tp, type) and declared_name(tp) is not None:
-        return tp
-    return None
-
-
-def _document_of(cls: type, tp: Any = None) -> Document:
+def _document_of(cls: type, tp: Any = None, version: int | None = None) -> Document:
     name = type_name(cls)
-    version = type_version(cls)
+    version = type_version(cls) if version is None else version
     override = schema_override(cls)
     if override is None:
         return _generated(name, version, schema_of(cls if tp is None else tp, name))

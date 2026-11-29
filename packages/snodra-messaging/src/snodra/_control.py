@@ -272,6 +272,9 @@ class ControlPlane:
             outcome = RetryOutcome("NotFound")
         else:
             outcome = await owner.dead_letters.retry(letter_id)
+        if outcome.result == "Skipped":
+            # The hub's outcome names are fixed: a letter deleted without running a handler is a Duplicate to it.
+            outcome = RetryOutcome("Duplicate", outcome.detail)
         return hub_pb2.ControlReply(
             control_id=request.control_id,
             retry=hub_pb2.DeadLetterRetryOutcome(

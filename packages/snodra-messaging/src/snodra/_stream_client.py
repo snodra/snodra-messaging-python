@@ -303,6 +303,7 @@ def stream[T](
         headers=headers,
         retry=retry,
         mode=hub_pb2.STREAMING,
+        response=item,
     )
     prepared.template.initial_credit = credit
     prepared.template.max_results = max_results

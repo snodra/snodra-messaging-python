@@ -73,7 +73,8 @@ async def test_a_nested_request_carries_the_handled_context(hub: FakeHub) -> Non
 
 async def test_the_handled_id_stands_in_for_a_missing_correlation_id(hub: FakeHub) -> None:
     _, s = await _relaying(hub)
-    assert await _nested(s, "r-9", {}) == {"correlationId": "r-9", "x-tenant": "t-1"}
+    headers = await _nested(s, "r-9", {})
+    assert (headers["correlationId"], headers["x-tenant"]) == ("r-9", "t-1")
 
 
 async def test_an_empty_correlation_id_is_carried_on_as_it_is(hub: FakeHub) -> None:
@@ -89,7 +90,7 @@ async def test_outside_any_handling_the_correlation_id_is_fresh(hub: FakeHub) ->
     for _ in range(2):
         call = asyncio.create_task(app.send(CancelOrder("o-1")))
         r = await s.recv_request()
-        assert set(r.headers) == {"correlationId"}
+        assert set(r.headers) == {"correlationId", "snodra-schema-version", "snodra-response-schema-version"}
         ids.append(r.headers["correlationId"])
         await s.send(hub_pb2.ServerMessage(reply=hub_pb2.Reply(request_id=r.id, payload=b"{}")))
         await call
@@ -106,7 +107,13 @@ async def test_an_invalid_traceparent_is_not_carried_on(hub: FakeHub) -> None:
 async def test_forward_jwt_off(hub: FakeHub) -> None:
     _, s = await _relaying(hub, forward_jwt=False)
     headers = await _nested(s, "r-1", {"correlationId": "c-1", "authorization": f"Bearer {TOKEN}", "traceparent": TP})
-    assert headers == {"correlationId": "c-1", "traceparent": TP, "x-tenant": "t-1"}
+    assert headers == {
+        "correlationId": "c-1",
+        "traceparent": TP,
+        "x-tenant": "t-1",
+        "snodra-schema-version": "1",
+        "snodra-response-schema-version": "1",
+    }
 
 
 RESERVED = [
