@@ -75,9 +75,8 @@ retries and timeouts.
   certificate (rolled over to a renewed pair); the caller's token verified against the issuer's keys, and guards on
   handlers.
 - **Telemetry** behind an interface, with an OpenTelemetry implementation in the separate `snodra-messaging-observability` package.
-- **Feature level 4**, proved by the 39 level-1 checks of the conformance runner, by the level-2 to level-4
-  event-store and message-store kits, and by the cross-language interop run: one saga continued across languages on
-  shared stores, with the dispatch lease, deadlines and failure notices.
+- **Checked by tests anyone can run**: the 39 checks of the conformance runner, the event-store and message-store
+  kits on every add-on, and an interop run in which one saga continues across services on shared stores.
 
 ## Install
 
