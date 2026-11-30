@@ -82,10 +82,10 @@ retries and timeouts.
 ## Install
 
 ```sh
-pip install snodra-messaging
-pip install snodra-messaging-observability   # optional: OpenTelemetry
-pip install snodra-messaging-kafka           # or snodra-messaging-rabbitmq
-pip install snodra-messaging-mongo           # or snodra-messaging-sql
+pip install 'snodra-messaging~=0.12.0'
+pip install 'snodra-messaging-observability~=0.12.0'   # optional: OpenTelemetry
+pip install 'snodra-messaging-kafka~=0.12.0'           # or snodra-messaging-rabbitmq
+pip install 'snodra-messaging-mongo~=0.12.0'           # or snodra-messaging-sql
 ```
 
 The packages are on PyPI and need Python 3.12 or later; the core depends only on `grpcio`, `protobuf` and `cryptography`.
@@ -136,7 +136,7 @@ The relay publishes what the outbox holds, at least once; a redelivered event fi
 ## Documentation
 
 The hub must be Snodra Server 0.8 or later, whose schema catalogue is on by default and refuses a `Register` without
-contracts (this library declares them). Quick start, the settings map, the API and testing: **<https://snodra.damoreira.com/docs/messaging/python/>**. A
+contracts (this library declares them). Python generates its own schemas and the generators of the libraries differ, so a service in another language that serves the same type must declare the same checked-in schema as this one ([Services in different languages](https://snodra.damoreira.com/docs/library-authors/contracts/#services-in-different-languages)). Quick start, the settings map, the API and testing: **<https://snodra.damoreira.com/docs/messaging/python/>**. A
 complete service is [`examples/quickstart`](examples/quickstart/). The library speaks the Snodra protocol (`snodra.hub.v1`).
 Where the specification is silent, [SPEC-GAPS.md](SPEC-GAPS.md) records what this library does.
 Counterparts: <https://snodra.damoreira.com/>.
