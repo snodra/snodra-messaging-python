@@ -34,7 +34,7 @@ def _free_port() -> int:
         return int(listener.getsockname()[1])
 
 
-def _start_broker(bootstrap: str, port: int) -> DockerContainer:
+def _start_broker(bootstrap: str, port: int, *, auto_create: bool = False) -> DockerContainer:
     return (
         DockerContainer(KAFKA_IMAGE)
         .with_exposed_ports(KAFKA_PORT)
@@ -52,7 +52,7 @@ def _start_broker(bootstrap: str, port: int) -> DockerContainer:
             KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR="1",
             KAFKA_TRANSACTION_STATE_LOG_MIN_ISR="1",
             KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS="0",
-            KAFKA_AUTO_CREATE_TOPICS_ENABLE="false",
+            KAFKA_AUTO_CREATE_TOPICS_ENABLE="true" if auto_create else "false",
         )
         .waiting_for(LogMessageWaitStrategy("Kafka Server started").with_startup_timeout(120))
     )
@@ -61,11 +61,22 @@ def _start_broker(bootstrap: str, port: int) -> DockerContainer:
 @pytest.fixture(scope="session")
 def kafka_bootstrap() -> Iterator[str]:
     """The run's broker, started once; without Docker every Kafka test skips."""
+    yield from _broker(auto_create=False)
+
+
+@pytest.fixture(scope="module")
+def kafka_auto_create_bootstrap() -> Iterator[str]:
+    """A broker that creates a missing topic when a client asks for its metadata (``auto.create.topics.enable``):
+    a partner's cluster the library does not configure. Started for the module that uses it."""
+    yield from _broker(auto_create=True)
+
+
+def _broker(*, auto_create: bool) -> Iterator[str]:
     last: Exception | None = None
     for _ in range(3):
         port = _free_port()
         bootstrap = f"127.0.0.1:{port}"
-        container = _start_broker(bootstrap, port)
+        container = _start_broker(bootstrap, port, auto_create=auto_create)
         try:
             container.start()
         except Exception as error:  # the image or Docker itself is missing

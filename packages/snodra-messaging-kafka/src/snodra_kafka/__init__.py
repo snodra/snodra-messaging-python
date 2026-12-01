@@ -3,8 +3,12 @@
 Hand :class:`KafkaEventStore` to :class:`snodra.App` as its ``event_store``; a service that only
 sends commands and queries needs none. See :mod:`snodra_kafka.kafka` for the wire layout and the
 guarantees, and ``SPEC-GAPS.md`` for the choices the public specification leaves open.
+
+:class:`KafkaExternalSource` reads a partner's own topic as an external source of the app
+(``app.external_source``), whatever the service's event store is; see :mod:`snodra_kafka.external`.
 """
 
+from snodra_kafka.external import ExternalSourceConfig, KafkaExternalSource
 from snodra_kafka.kafka import (
     BOOTSTRAP_VARIABLE,
     CAPABILITIES,
@@ -38,9 +42,11 @@ __all__ = [
     "MAX_OFFSET",
     "MAX_PARTITION",
     "NAME",
+    "ExternalSourceConfig",
     "KafkaAdmin",
     "KafkaConfig",
     "KafkaEventStore",
+    "KafkaExternalSource",
     "KafkaSubscription",
     "committed_offset",
     "compare_positions",

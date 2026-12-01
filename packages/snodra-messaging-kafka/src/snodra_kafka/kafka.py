@@ -467,7 +467,7 @@ class KafkaSubscription(ConsumerRebalanceListener):  # type: ignore[misc]  # aio
     async def start(self) -> None:
         """Creates the consumer, connects it and subscribes. The group joins in the background; the
         first :meth:`next` waits for its assignment (an empty one included)."""
-        consumer = AIOKafkaConsumer(**self._config.consumer_settings(self._client_id), group_id=self._group)
+        consumer = AIOKafkaConsumer(**self._consumer_settings(), group_id=self._group)
         self._consumer = consumer
         try:
             await consumer.start()
@@ -477,6 +477,10 @@ class KafkaSubscription(ConsumerRebalanceListener):  # type: ignore[misc]  # aio
             raise
         self._started = True
         self._refresh = asyncio.create_task(self._refresh_loop(), name=f"snodra:kafka:{self._spec.name}")
+
+    def _consumer_settings(self) -> dict[str, Any]:
+        """The consumer's settings: the configuration's (an external source's subscription changes them)."""
+        return self._config.consumer_settings(self._client_id)
 
     async def next(self) -> SubscriptionEvent:
         """The next assignment change or delivery; waits for one.

@@ -57,6 +57,26 @@ def check_source(source: object) -> str:
     return source
 
 
+def external_headers(
+    given: Mapping[str, str], *, dedupe_id: str, type_: str, source: str, version: int
+) -> dict[str, str]:
+    """What the handlers of an event from outside read as its headers (a webhook's or a partner record's).
+
+    ``given`` without the identity headers (``authorization`` and ``userId`` in any letter case), with ``id`` (the
+    dedupe id), ``type``, ``source`` (the source's name) and ``snodra-schema-version`` (the version of the class the
+    event is) set over it, and ``correlationId``: the given one when it is not blank, else the dedupe id.
+    """
+    correlation_id = given.get(EventHeaders.CORRELATION_ID)
+    return {
+        **{name: value for name, value in given.items() if name.lower() not in _IDENTITY_HEADERS},
+        EventHeaders.ID: dedupe_id,
+        EventHeaders.TYPE: type_,
+        EventHeaders.SOURCE: source,
+        EventHeaders.SCHEMA_VERSION: str(version),
+        EventHeaders.CORRELATION_ID: correlation_id if correlation_id and correlation_id.strip() else dedupe_id,
+    }
+
+
 class ExternalEventIngress:
     """The ingress of one app; see :meth:`snodra.App.accept_external`."""
 
@@ -98,15 +118,7 @@ class ExternalEventIngress:
         if await self._markers.exists(marker):
             return IngressResult.DUPLICATE
         version = type_version(event)
-        correlation_id = given.get(EventHeaders.CORRELATION_ID)
-        headers = {
-            **{name: value for name, value in given.items() if name.lower() not in _IDENTITY_HEADERS},
-            EventHeaders.ID: dedupe_id,
-            EventHeaders.TYPE: type_,
-            EventHeaders.SOURCE: source,
-            EventHeaders.SCHEMA_VERSION: str(version),
-            EventHeaders.CORRELATION_ID: correlation_id if correlation_id and correlation_id.strip() else dedupe_id,
-        }
+        headers = external_headers(given, dedupe_id=dedupe_id, type_=type_, source=source, version=version)
         outcome = await self._local.dispatch(dedupe_id, type_, self._codec.encode(event), headers)
         if outcome is LocalOutcome.NO_INTEREST:
             log.warning(
@@ -139,4 +151,5 @@ __all__ = [
     "ExternalEventIngress",
     "IngressResult",
     "check_source",
+    "external_headers",
 ]

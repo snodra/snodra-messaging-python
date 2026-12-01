@@ -18,7 +18,7 @@ from snodra._connection import HubConnection, Rejection
 from snodra._control import ControlPlane
 from snodra._deadline import DeadlineScheduler
 from snodra._dispatch import Dispatcher
-from snodra._errors import ConfigurationError, SnodraError
+from snodra._errors import ConfigurationError, RegistrationClosed, SnodraError
 from snodra._events import (
     PUBLISH_NEEDS_EVENT_STORE,
     PUBLISH_NEEDS_STORE,
@@ -30,7 +30,7 @@ from snodra._external import IdempotentAdapter
 from snodra._gather import Gathered, gather
 from snodra._hubpb import hub_pb2
 from snodra._identity import Guard, IdentityResolver
-from snodra._ingress import ExternalEventIngress, IngressResult
+from snodra._ingress import ExternalEventIngress, IngressResult, check_source
 from snodra._jwt import JwksVerifier
 from snodra._local import LocalCalls
 from snodra._local_dispatch import LocalEventDispatcher
@@ -45,6 +45,7 @@ from snodra._saga_failure import NoticeDispatcher
 from snodra._saga_runtime import SagaRuntime
 from snodra._send import Sender
 from snodra._settings import Settings, hub_targets
+from snodra._sources import ExternalSource, ExternalSourceProvider, ExternalSources, ExternalTranslator
 from snodra._store import MessageStore, StoreLifecycle, now_ms
 from snodra._store import Unsupported as StoreUnsupported
 from snodra._stream_client import Stream, stream
@@ -97,6 +98,9 @@ class App:
         self._notice_dispatcher: NoticeDispatcher | None = None
         self._local_events: LocalEventDispatcher | None = None
         self._ingress: ExternalEventIngress | None = None
+        self._source_registrations: dict[str, ExternalSource] = {}
+        self._sources: ExternalSources | None = None
+        self._sources_closed = False
         self._clock: Callable[[], int] = now_ms if _clock is None else _clock
         self._outbox_seq = itertools.count((self._clock() << 20) + 1)
         self._event_tasks: list[asyncio.Task[None]] = []
@@ -543,6 +547,83 @@ class App:
             )
         return await self._ingress.accept(source, dedupe_key, event, headers)
 
+    def external_source(
+        self, name: str, provider: ExternalSourceProvider
+    ) -> Callable[[ExternalTranslator], ExternalTranslator]:
+        """Registers a partner's source: ``provider`` reads it (the Kafka add-on's ``KafkaExternalSource`` for a
+        partner's Kafka topic) and the decorated function translates each of its records into one of this service's
+        events, or ``None`` to ignore the record::
+
+            @app.external_source("printer", KafkaExternalSource("printer", "orders-service", config))
+            def printer(record: snodra.ExternalRecord) -> snodra.TranslatedEvent | None: ...
+
+        From :meth:`start` to :meth:`shutdown`, one reader per source reads the provider's subscription (a consumer
+        group of its own on Kafka), whatever ``consumer_enabled`` says and whatever the service's own event store is.
+        Each record's event is applied **locally**, as :meth:`accept_external` applies one: the event handlers of every
+        processor that has one for its type, then the sagas, never the event store; with no caller and no user (the
+        record's ``authorization`` and ``userId`` headers, in any letter case, are dropped).
+
+        The dedupe id is ``<name>:<dedupe_key>`` when the translator gives a key (the partner's own event id), else
+        ``<name>:<segment>:<position>`` (``<name>:<partition>:<offset>`` on Kafka); it keys the handlers' and the sagas'
+        markers, so a record read twice, or two records with one key, are applied once. The handlers read it as the
+        message's id and in the ``id`` header, with the ``type``, ``source`` (``name``) and ``snodra-schema-version``
+        (the version of the class the record became) headers over the record's own, and the record's
+        ``correlationId`` header, or else the dedupe id, as the correlation id.
+
+        A record is acknowledged once it was applied, ignored (``None``) or given up, never before; a failed
+        acknowledgement is logged and the reading goes on (a later one covers it, and a record that comes again is a
+        no-op by its markers). The translator gets a fresh record on every attempt. An exception from
+        the translator or a handler retries the record every ``event_handler_backoff`` seconds, up to
+        ``consumer_max_attempts`` invocations in all (``SNODRA_CONSUMER_MAX_ATTEMPTS``); then it is logged at error
+        (never its payload) and skipped. A :class:`DecodeError` skips it at once. Nothing is ever dead-lettered and the
+        source never stops for a record. A failed subscription is closed and joined again after a backoff (1 s
+        doubling to 30 s). A reader ended by a ``BaseException`` that is not an ``Exception`` stays stopped and is
+        listed in :attr:`stopped_sources`.
+
+        Needs a message store (``store=``): :meth:`start` raises :class:`ConfigurationError` without one. Raises
+        ``ValueError`` for a blank name, the reserved names ``processor``, ``saga``, ``ingress`` and ``failed``, a
+        name registered already, and a provider whose own ``name`` (a ``KafkaExternalSource``'s) is another one;
+        ``TypeError`` for a provider or translator that is not one, and :class:`RegistrationClosed` after
+        :meth:`start`. Returns the translator unchanged.
+        """
+        if self._sources_closed:
+            raise RegistrationClosed(f"external source {name!r}: sources are registered before the app starts")
+        check_source(name)
+        if name in self._source_registrations:
+            raise ValueError(f"external source {name!r} is registered twice: source names must be unique")
+        if not isinstance(provider, ExternalSourceProvider):
+            raise TypeError(
+                f"external source {name!r}: the provider must have source, subscription and an async subscribe(), "
+                f"got {type(provider).__qualname__}"
+            )
+        named = getattr(provider, "name", None)
+        if isinstance(named, str) and named != name:
+            raise ValueError(
+                f"external source {name!r}: its provider is the source {named!r}; register it under the name it was "
+                "made with"
+            )
+
+        def register(translate: ExternalTranslator) -> ExternalTranslator:
+            if not callable(translate):
+                raise TypeError(
+                    f"external source {name!r}: the translator must be a function of an ExternalRecord, "
+                    f"got {type(translate).__qualname__}"
+                )
+            if self._sources_closed:
+                raise RegistrationClosed(f"external source {name!r}: sources are registered before the app starts")
+            if name in self._source_registrations:
+                raise ValueError(f"external source {name!r} is registered twice: source names must be unique")
+            self._source_registrations[name] = ExternalSource(name, provider, translate)
+            return translate
+
+        return register
+
+    @property
+    def stopped_sources(self) -> frozenset[str]:
+        """The external sources whose reader a ``BaseException`` that is not an ``Exception`` ended (logged at error):
+        nothing reads them until the service starts again. Empty while every source reads."""
+        return frozenset() if self._sources is None else self._sources.stopped
+
     @overload
     async def send(
         self,
@@ -790,7 +871,9 @@ class App:
         self._registry.close()
         self._events.close()
         self._sagas.close()
+        self._sources_closed = True
         self._check_event_startup()
+        self._check_source_startup()
         contracts, event_contracts = declare(self._registry, self._events, self._sagas)
         await self._prepare_store()
         await self._check_external_startup()
@@ -800,6 +883,7 @@ class App:
         self._control.attach(self._processors)
         if self._processors is not None:
             await self._processors.start()
+        self._start_sources()
         self._dispatcher.subscriptions.bind(asyncio.get_running_loop())
         registry = self._registry
         self._pool.declare(
@@ -961,6 +1045,32 @@ class App:
         )
         self._ingress = ExternalEventIngress(self._local_events, self._store.processed, self._codec, clock=self._clock)
 
+    def _check_source_startup(self) -> None:
+        """Refuses external sources without a message store, naming the first source."""
+        if self._source_registrations and self._store is None:
+            first = next(iter(self._source_registrations))
+            raise ConfigurationError(
+                f"the external source {first!r} needs a message store: pass store= to App "
+                "(snodra.MemoryStore runs the in-memory one, not durable: tests and local runs)"
+            )
+
+    def _start_sources(self) -> None:
+        """Starts one reader per external source, with the event processors."""
+        if not self._source_registrations:
+            return
+        assert self._local_events is not None  # a message store is there: checked by _check_source_startup
+        self._sources = ExternalSources(
+            self._source_registrations,
+            local=self._local_events,
+            codec=self._codec,
+            max_attempts=self._settings.consumer_max_attempts,
+            backoff=self._timings.event_handler_backoff,
+            resubscribe_min=self._timings.event_resubscribe_min,
+            resubscribe_max=self._timings.event_resubscribe_max,
+            resubscribe_stable=self._timings.event_resubscribe_stable,
+        )
+        self._sources.start()
+
     def _processor_statuses(self) -> list[hub_pb2.ProcessorStatus]:
         """One status per started processor (none when this instance runs none), never blocking."""
         return [] if self._processors is None else self._processors.statuses()
@@ -1006,8 +1116,8 @@ class App:
             self._event_tasks.append(self._deadlines.start())
 
     async def _stop_events(self, budget: float) -> None:
-        """Cancels the outbox relay, the processors, their control workers and the store's work, and waits for them to
-        end within ``budget`` seconds."""
+        """Cancels the outbox relay, the processors, the external sources, their control workers and the store's work,
+        and waits for them to end within ``budget`` seconds."""
         tasks = self._event_tasks
         self._event_tasks = []
         if self._saga_dispatch is not None:
@@ -1017,6 +1127,8 @@ class App:
         if self._processors is not None:
             await self._processors.stop()
             tasks = tasks + self._processors.tasks()
+        if self._sources is not None:
+            tasks = tasks + self._sources.tasks()
         tasks = tasks + self._control.tasks()
         for task in tasks:
             task.cancel()
@@ -1074,12 +1186,12 @@ class App:
         instance serves (so their subscribers hear them end before the stream is gone), then the handlers in flight
         drained (awaited for at most 5 s, then cancelled and never awaited again), then each stream half-closed and its
         end awaited (at most 2 s). After that order — the empty ``Register``, the subscription ends, the handler drain
-        and the stream closes — the event phase cancels the outbox relay, the event processors, the control workers
-        and the message store's background work and awaits them for at most ``timeout``; a task that ignores its
-        cancellation is left behind
-        with a warning. That bound is the event phase's own, in addition to the hub leave's, so the call can spend up
-        to about twice ``timeout`` before the connection close phases. A handler still running when ``timeout`` is
-        reached is cancelled and left behind: one warning names it. A second call returns at once. The handlers being
+        and the stream closes — the event phase cancels the outbox relay, the event processors, the external sources,
+        the control workers and the message store's background work and awaits them for at most ``timeout``; a task
+        that ignores its cancellation is left behind with a warning. That bound is the event phase's own, in addition
+        to the hub leave's, so the call can spend up to about twice ``timeout`` before the connection close phases. A
+        handler still running when ``timeout`` is reached is cancelled and left behind: one warning names it. A second
+        call returns at once. The handlers being
         drained can still send commands and queries, and a stream lost meanwhile is opened again with no types (no new
         work arrives on it); once the drain is over nothing is sent: a call fails as :class:`NeverSent`, and one still
         waiting for its answer as :class:`OutcomeUnknown` ("hub connection stopped").

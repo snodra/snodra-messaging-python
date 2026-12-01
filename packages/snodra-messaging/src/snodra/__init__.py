@@ -94,6 +94,7 @@ from snodra._saga import (
     saga_start,
 )
 from snodra._settings import Settings
+from snodra._sources import ExternalRecord, ExternalSourceProvider, ExternalTranslator, TranslatedEvent
 from snodra._store import (
     MAX_ERROR_MESSAGE_CHARS,
     MAX_PAYLOAD_DEPTH,
@@ -202,6 +203,9 @@ __all__ = [
     "ExternalCall",
     "ExternalCallStatus",
     "ExternalCallStore",
+    "ExternalRecord",
+    "ExternalSourceProvider",
+    "ExternalTranslator",
     "Failed",
     "FailureReason",
     "FailureStore",
@@ -282,6 +286,7 @@ __all__ = [
     "TokenSource",
     "TransactionScope",
     "Transactions",
+    "TranslatedEvent",
     "Tx",
     "Unauthenticated",
     "UnknownOutcome",

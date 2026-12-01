@@ -107,6 +107,11 @@ PUBLIC_NAMES = (
     "WEBHOOK_SIGNATURE_HEADER",
     "verify_webhook",
     "webhook_hmac_hex",
+    # A partner's topic.
+    "ExternalRecord",
+    "ExternalSourceProvider",
+    "ExternalTranslator",
+    "TranslatedEvent",
 )
 
 

@@ -1,4 +1,5 @@
 snodra_kafka/__init__.py
+snodra_kafka/external.py
 snodra_kafka/kafka.py
 snodra_kafka/offsets.py
 snodra_kafka/py.typed
