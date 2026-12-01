@@ -237,7 +237,10 @@ class Observability(NoTelemetry):
             zero = not self._outbox_zeroed
             self._outbox_zeroed = True
         if zero:
-            # Both send outcomes exist from the relay's first count, at 0 until a send.
+            # Both send outcomes exist from the relay's first count, at 0 until a send. This adds to a synchronous
+            # counter from inside an observable callback, during a collection: it relies on the OpenTelemetry SDK
+            # taking no lock there (its measurement consumer records a synchronous measurement without the
+            # collection lock). test_the_outbox_series_exist_once_the_relay_counted fails on a timeout if one does.
             for outcome in _SEND_OUTCOMES:
                 self._published.add(0, {"outcome": outcome})
         yield Observation(gauges.outbox_pending)

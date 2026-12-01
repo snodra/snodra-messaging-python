@@ -310,6 +310,7 @@ def test_processor_state_is_one_for_the_current_state_only() -> None:
         assert values == {(("processor", "mail"), ("state", s)): (1 if s == current else 0) for s in _STATES}, current
 
 
+@pytest.mark.timeout(10)  # a future SDK that locks while a callback adds to a counter hangs instead of failing
 def test_the_outbox_series_exist_once_the_relay_counted() -> None:
     reader = InMemoryMetricReader()
     obs = Observability(meter_provider=MeterProvider(metric_readers=[reader]))
