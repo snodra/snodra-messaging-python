@@ -96,10 +96,10 @@ retries and timeouts.
 ## Install
 
 ```sh
-pip install 'snodra-messaging~=0.12.0'
-pip install 'snodra-messaging-observability~=0.12.0'   # optional: OpenTelemetry
-pip install 'snodra-messaging-kafka~=0.12.0'           # or snodra-messaging-rabbitmq
-pip install 'snodra-messaging-mongo~=0.12.0'           # or snodra-messaging-sql
+pip install 'snodra-messaging~=0.15.0'
+pip install 'snodra-messaging-observability~=0.15.0'   # optional: OpenTelemetry
+pip install 'snodra-messaging-kafka~=0.15.0'           # or snodra-messaging-rabbitmq
+pip install 'snodra-messaging-mongo~=0.15.0'           # or snodra-messaging-sql
 ```
 
 The packages are on PyPI and need Python 3.12 or later; the core depends only on `grpcio`, `protobuf` and `cryptography`.
