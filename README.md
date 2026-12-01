@@ -67,6 +67,11 @@ retries and timeouts.
   a permanent failure is replayed, and a lapsed call is given up as unknown (or taken over with
   `external_idempotent=True`). `Retryable` and `UnknownOutcome` write the two reserved `Error.details` markers, which
   `is_retryable` and `is_unknown_outcome` read locally and from a hub; the saga relay owns the backoff.
+- **Events from outside**: `snodra.verify_webhook` checks a partner's webhook against a shared secret (the secret
+  itself in `X-Snodra-Webhook-Secret`, or the HMAC-SHA256 of the raw body in `X-Snodra-Signature`; the previous secret
+  during a rotation; constant-time comparisons), and `app.accept_external(source, dedupe_key, event)` applies the event
+  once by the partner's delivery id: the service's event handlers, then its sagas, before it returns, never the event
+  store. A repeat answers `IngressResult.DUPLICATE`; a handler failure is raised, so the partner retries.
 - **Event and message stores**: Kafka or RabbitMQ Streams for events; MongoDB, PostgreSQL or MySQL for the outbox, the
   processed-event markers, the dead letters and the processor control state. Each store is a separate package, selected
   when the service is built.

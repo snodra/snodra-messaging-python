@@ -80,6 +80,7 @@ from snodra._eventstore_memory import MemoryEventStore
 from snodra._external import IDEMPOTENCY_KEY_HEADER
 from snodra._gather import Gathered, Part
 from snodra._identity import Caller, Guard, authenticated, caller_matches, role
+from snodra._ingress import INGRESS_MARKER_PREFIX, IngressResult
 from snodra._messages import message_type
 from snodra._reset import ResetContext
 from snodra._retry import RetryPolicy
@@ -152,17 +153,21 @@ from snodra._subscribe import Subscription
 from snodra._subscription_handler import Updates
 from snodra._telemetry import Gauges, Handling, NoTelemetry, Telemetry
 from snodra._tls import ClientCertificate, TLSConfig
+from snodra._webhook import WEBHOOK_SECRET_HEADER, WEBHOOK_SIGNATURE_HEADER, verify_webhook, webhook_hmac_hex
 
 __version__: str = version("snodra-messaging")
 
 __all__ = [
     "FIRST_ASSIGNMENT_WITHIN",
     "IDEMPOTENCY_KEY_HEADER",
+    "INGRESS_MARKER_PREFIX",
     "MAX_ERROR_MESSAGE_CHARS",
     "MAX_PAYLOAD_DEPTH",
     "MAX_POSITION_BYTES",
     "MAX_SEGMENT_BYTES",
     "RESET_KIND",
+    "WEBHOOK_SECRET_HEADER",
+    "WEBHOOK_SIGNATURE_HEADER",
     "AccessToken",
     "App",
     "AppendListener",
@@ -206,6 +211,7 @@ __all__ = [
     "HandlerError",
     "Handling",
     "HubError",
+    "IngressResult",
     "Invalid",
     "InvalidContract",
     "InvalidMessage",
@@ -302,4 +308,6 @@ __all__ = [
     "saga_start",
     "segment_order",
     "unbind_transaction",
+    "verify_webhook",
+    "webhook_hmac_hex",
 ]

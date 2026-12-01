@@ -106,19 +106,25 @@ def response_version(response_tp: Any) -> int:
 MAX_SKIPPED_VERSIONS: Final = 1024
 """How many (scope, type, version) a :class:`SkippedVersions` remembers."""
 
+SKIPPED_VERSION_INTERVAL_MS: Final = 60_000
+"""How often :meth:`SkippedVersions.due` reports one (scope, type, version) at most."""
+
 _log = logging.getLogger(__name__)
 
 
 class SkippedVersions:
     """Tells an operator, without flooding the log, that records are skipped because they name another version of their
     event type than the one consumed here (for example after a replay or a reset that reads records of an older
-    version): :meth:`first` is true once for each (scope, type, version).
+    version): :meth:`first` is true once for each (scope, type, version), :meth:`due` at most once per
+    :data:`SKIPPED_VERSION_INTERVAL_MS` for each.
 
-    It remembers at most :data:`MAX_SKIPPED_VERSIONS` of them, so a publisher that sends endless distinct versions
-    cannot grow it. When it is full it says so once, at info, and stops adding: a further first skip is not reported."""
+    Each mode remembers at most :data:`MAX_SKIPPED_VERSIONS` of them, so a publisher that sends endless distinct
+    versions cannot grow it. When one is full it says so once, at info, and stops adding: a further first skip is not
+    reported."""
 
     def __init__(self) -> None:
         self._seen: set[tuple[str, str, int]] = set()
+        self._last: dict[tuple[str, str, int], int] = {}
         self._full = False
 
     def __len__(self) -> int:
@@ -129,9 +135,25 @@ class SkippedVersions:
         if key in self._seen:
             return False
         if len(self._seen) >= MAX_SKIPPED_VERSIONS:
-            if not self._full:
-                self._full = True
-                _log.info("too many distinct skipped event versions; further first skips are not reported")
+            self._announce_full()
             return False
         self._seen.add(key)
         return True
+
+    def due(self, scope: str, type_: str, version: int, now_ms: int) -> bool:
+        """True when (scope, type, version) was not reported within the last interval before ``now_ms`` (it then counts
+        as reported now); false for a new one once the table is full."""
+        key = (scope, type_, version)
+        before = self._last.get(key)
+        if before is None and len(self._last) >= MAX_SKIPPED_VERSIONS:
+            self._announce_full()
+            return False
+        if before is None or now_ms - before >= SKIPPED_VERSION_INTERVAL_MS:
+            self._last[key] = now_ms
+            return True
+        return False
+
+    def _announce_full(self) -> None:
+        if not self._full:
+            self._full = True
+            _log.info("too many distinct skipped event versions; further first skips are not reported")

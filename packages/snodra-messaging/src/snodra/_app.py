@@ -30,6 +30,7 @@ from snodra._external import IdempotentAdapter
 from snodra._gather import Gathered, gather
 from snodra._hubpb import hub_pb2
 from snodra._identity import Guard, IdentityResolver
+from snodra._ingress import ExternalEventIngress, IngressResult
 from snodra._jwt import JwksVerifier
 from snodra._local import LocalCalls
 from snodra._outbox import OutboxRelay, OutboxSettings
@@ -39,7 +40,7 @@ from snodra._registry import Kind, Registry, label_of
 from snodra._retry import RetryPolicy
 from snodra._saga import SagaModel, in_saga_handler
 from snodra._saga_dispatch import SagaDispatchRelay
-from snodra._saga_failure import NoticeDispatcher
+from snodra._saga_failure import LocalEventDispatcher, NoticeDispatcher
 from snodra._saga_runtime import SagaRuntime
 from snodra._send import Sender
 from snodra._settings import Settings, hub_targets
@@ -93,6 +94,8 @@ class App:
         self._saga_dispatch: SagaDispatchRelay | None = None
         self._deadlines: DeadlineScheduler | None = None
         self._notice_dispatcher: NoticeDispatcher | None = None
+        self._local_events: LocalEventDispatcher | None = None
+        self._ingress: ExternalEventIngress | None = None
         self._clock: Callable[[], int] = now_ms if _clock is None else _clock
         self._outbox_seq = itertools.count((self._clock() << 20) + 1)
         self._event_tasks: list[asyncio.Task[None]] = []
@@ -487,6 +490,50 @@ class App:
         )
         await self._store.outbox.append(entry)
 
+    async def accept_external(
+        self,
+        source: str,
+        dedupe_key: str,
+        event: object,
+        *,
+        headers: Mapping[str, str] | None = None,
+    ) -> IngressResult:
+        """Applies ``event``, which came from outside (a partner's webhook), once for ``source`` and ``dedupe_key``:
+        this service's event handlers of every processor, then its sagas, **before it returns**. It never goes to the
+        event store.
+
+        ``source`` names the partner and ``dedupe_key`` is the partner's own delivery or event id, stable across its
+        retries; the dedupe id ``<source>:<dedupe_key>`` is the id the handlers see (:func:`snodra.current_message`,
+        and the ``id`` header), with the ``source``, ``type`` and ``snodra-schema-version`` headers, and the
+        ``correlationId`` header of ``headers`` or else the dedupe id as the correlation id. ``headers`` are extra
+        headers for the handlers (a saga's ``header=`` association reads them).
+
+        The dedupe id keys the markers of the handlers and the sagas, so a delivery the partner sends again is applied
+        once. After a dispatch that succeeded, the marker ``ingress:<dedupe id>`` is recorded in the processed events;
+        a later call finds it and answers :attr:`IngressResult.DUPLICATE` without dispatching. Two simultaneous
+        deliveries of one dedupe id in one instance run one after the other; across instances the markers make the
+        second a no-op, and only one caller is told :attr:`IngressResult.ACCEPTED`.
+
+        An event nobody here handles is :attr:`~IngressResult.ACCEPTED` with a warning and no marker: the partner must
+        not retry what this service never uses. An event of another version of its type than the handlers and the
+        sagas consume is skipped and :attr:`~IngressResult.ACCEPTED` (logged at most once a minute per source, type and
+        version). A handler failure is raised after the other processors and the sagas ran, and leaves no
+        ``ingress:`` marker: answer 5xx, the partner retries and the retry is applied where it was not yet.
+
+        Call it outside a transaction of the message store, on a started app with a message store (``store=``).
+        Raises ``ValueError`` for a blank ``source`` or ``dedupe_key`` and for the reserved sources ``processor``,
+        ``saga``, ``ingress`` and ``failed``, ``TypeError`` for an event that is not a ``@message_type`` instance,
+        ``RuntimeError`` before :meth:`start` and :class:`ConfigurationError` without a message store.
+        """
+        if not self._started:
+            raise RuntimeError("accept_external needs a started app: call it after App.start")
+        if self._ingress is None:
+            raise ConfigurationError(
+                "accepting an event from outside needs a message store: pass store= to App "
+                "(snodra.MemoryStore runs the in-memory one, not durable: tests and local runs)"
+            )
+        return await self._ingress.accept(source, dedupe_key, event, headers)
+
     @overload
     async def send(
         self,
@@ -739,6 +786,7 @@ class App:
         await self._prepare_store()
         await self._check_external_startup()
         self._saga_runtime = self._build_saga_runtime()
+        self._build_local_dispatch()
         self._processors = self._build_processors()
         self._control.attach(self._processors)
         if self._processors is not None:
@@ -891,6 +939,19 @@ class App:
             command_response=(lambda type_: None) if local is None else local.command_response_version,
         )
 
+    def _build_local_dispatch(self) -> None:
+        """The local dispatch and the ingress of events from outside, when the app has a message store."""
+        if self._store is None:
+            return
+        self._local_events = LocalEventDispatcher(
+            store=self._store,
+            registry=self._events,
+            codec=self._codec,
+            sagas=self._saga_runtime,
+            clock=self._clock,
+        )
+        self._ingress = ExternalEventIngress(self._local_events, self._store.processed, self._codec, clock=self._clock)
+
     def _processor_statuses(self) -> list[hub_pb2.ProcessorStatus]:
         """One status per started processor (none when this instance runs none), never blocking."""
         return [] if self._processors is None else self._processors.statuses()
@@ -916,13 +977,8 @@ class App:
             self._event_tasks.append(relay.start())
         if self._saga_runtime is not None:
             assert self._store is not None
-            self._notice_dispatcher = NoticeDispatcher(
-                store=self._store,
-                registry=self._events,
-                codec=self._codec,
-                sagas=self._saga_runtime,
-                clock=self._clock,
-            )
+            assert self._local_events is not None
+            self._notice_dispatcher = NoticeDispatcher(local=self._local_events, codec=self._codec)
             self._saga_dispatch = SagaDispatchRelay(
                 store=self._store,
                 sender=self._sender,

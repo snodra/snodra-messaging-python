@@ -100,6 +100,13 @@ PUBLIC_NAMES = (
     "letter_id",
     "now_ms",
     "unbind_transaction",
+    # Events from outside.
+    "INGRESS_MARKER_PREFIX",
+    "IngressResult",
+    "WEBHOOK_SECRET_HEADER",
+    "WEBHOOK_SIGNATURE_HEADER",
+    "verify_webhook",
+    "webhook_hmac_hex",
 )
 
 

@@ -207,6 +207,21 @@ def test_the_skipped_version_log_is_bounded(caplog: pytest.LogCaptureFixture) ->
     assert len(skipped) == MAX_SKIPPED_VERSIONS
 
 
+def test_a_skipped_version_is_due_once_a_minute_and_the_table_is_bounded(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO, logger="snodra")
+    skipped = SkippedVersions()
+    assert skipped.due("printer", "v.Fact", 2, 1_000) is True
+    assert skipped.due("printer", "v.Fact", 2, 60_999) is False, "within the minute"
+    assert skipped.due("partner", "v.Fact", 2, 60_999) is True, "per scope"
+    assert skipped.due("printer", "v.Fact", 2, 61_000) is True, "a minute later"
+    for version in range(3, MAX_SKIPPED_VERSIONS + 100):
+        skipped.due("other", "v.Fact", version, 0)
+    assert skipped.due("other", "v.New", 1, 0) is False, "a new one is dropped when the table is full"
+    assert skipped.due("printer", "v.Fact", 2, 121_000) is True, "a known one is still due"
+    notices = [r for r in caplog.records if "too many distinct skipped event versions" in r.getMessage()]
+    assert len(notices) == 1
+
+
 async def test_a_consumer_given_endless_versions_keeps_a_bounded_memory(hub: FakeHub) -> None:
     app, _store, events, _seen = _fact_app(hub)
     sub = await _started(app, events)
