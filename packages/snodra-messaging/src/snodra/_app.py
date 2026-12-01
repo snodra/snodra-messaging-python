@@ -509,10 +509,15 @@ class App:
 
         The body runs inside the processor's transaction (with the event's stage-1 marker); the record's writes are
         their own, so a rolled-back attempt never forgets a call that happened, and each of them takes a second store
-        connection while the transaction holds the first. A second event whose key is still in flight, or a
-        redelivery within the lease after a hard stop, fails as "in progress": the processor retries it and then
-        parks it as a dead letter. A body cancelled with its caller (a webhook client that went away from
-        :meth:`accept_external`, a shutdown) leaves the record ``IN_PROGRESS`` until its lease lapses.
+        connection while the transaction holds the first. A body cancelled with its caller (a webhook client that
+        went away from :meth:`accept_external`, a shutdown past its budget, a reset past the handler drain) leaves the
+        record ``IN_PROGRESS`` until its lease lapses. A second event whose key is still in flight, or one that comes
+        again within the lease after a body was cancelled or the instance stopped, fails as "in progress", as does a
+        stored failure or unknown outcome; what happens next depends on where the event came from: a processor retries
+        it and then parks it as a dead letter, :meth:`accept_external` raises it to its caller, and a partner's source
+        (:meth:`external_source`) retries it its attempts and then logs it, skips it and commits its offset. A known
+        limit of the last: a partner's record read again while an earlier, cancelled body's record is still
+        ``IN_PROGRESS`` within its lease is skipped for good, and whether its external call happened stays unknown.
 
         Raises ``TypeError`` for a function that cannot be an event handler or a ``key`` that is not a plain function,
         ``ValueError`` for a processor name outside ``[a-z0-9][a-z0-9-]{0,47}`` and :class:`RegistrationClosed` after
