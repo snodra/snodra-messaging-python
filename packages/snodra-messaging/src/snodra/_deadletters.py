@@ -168,6 +168,10 @@ class AdminCalls:
         """The app started: calls run."""
         self._open = True
 
+    def refuse(self) -> None:
+        """The app's shutdown began: no new call runs (the calls in flight go on until :meth:`close`)."""
+        self._closed = True
+
     def close(self) -> list[asyncio.Task[Any]]:
         """The app shuts down: no new call runs; the calls in flight, for the shutdown to cancel and await."""
         self._closed = True
@@ -277,6 +281,11 @@ class DeadLetters:
         if processor not in self._processors:
             raise NotRunHere(f"processor {processor} does not run on this instance: use an instance that runs it")
 
+    def _check(self, what: str) -> None:
+        """Refuses a call before the app started and once its shutdown began (after the mode and store checks)."""
+        if self._calls is not None:
+            self._calls.check(what)
+
     async def _call[T](self, what: str, call: Callable[[], Coroutine[Any, Any, T]]) -> T:
         if self._calls is None:
             return await call()
@@ -288,6 +297,7 @@ class DeadLetters:
         """The letters of ``processor`` (every processor's when ``None``), oldest ``parked_at_ms`` first, then by id,
         at most ``limit`` (at least 1)."""
         store = self._available()
+        self._check("DeadLetters.list")
         if limit < 1:
             raise ValueError(f"limit must be at least 1, was {limit}")
         if processor is not None:
@@ -297,6 +307,7 @@ class DeadLetters:
     async def get(self, id: str) -> DeadLetter | None:
         """The letter ``id``, or ``None``; a letter of a processor that does not run here is refused."""
         store = self._available()
+        self._check("DeadLetters.get")
         found = await self._call("DeadLetters.get", lambda: bounded(store.dead_letters.get(id)))
         if found is None:
             return None
@@ -306,6 +317,7 @@ class DeadLetters:
     async def count(self, processor: str | None = None) -> int:
         """How many letters ``processor`` (every processor when ``None``) has, over all instances."""
         store = self._available()
+        self._check("DeadLetters.count")
         if processor is not None:
             self._require_runs(processor)
         return await self._call("DeadLetters.count", lambda: bounded(store.dead_letters.count(processor)))
@@ -313,6 +325,7 @@ class DeadLetters:
     async def retry(self, id: str) -> RetryOutcome:
         """Retries the letter ``id`` once; see :class:`RetryOutcome`."""
         store = self._available()
+        self._check("DeadLetters.retry")
         return await self._call("DeadLetters.retry", lambda: self._retry_one(store, id, None, None))
 
     async def retry_all(self, processor: str) -> RetryAllOutcome:
@@ -321,6 +334,7 @@ class DeadLetters:
         letters by ``parked_at_ms`` then id. ``INVALID`` letters, letters gone meanwhile and letters of another version
         are skipped."""
         store = self._available()
+        self._check("DeadLetters.retry_all")
         self._require_runs(processor)
         return await self._call("DeadLetters.retry_all", lambda: self._retry_all(store, processor, None))
 
@@ -328,6 +342,7 @@ class DeadLetters:
         """Deletes the letter ``id`` without handling it; false when there was none. Discarding a key's head lets its
         next letter be retried."""
         store = self._available()
+        self._check("DeadLetters.discard")
         return await self._call("DeadLetters.discard", lambda: self._discard_one(store, id, None, None))
 
     # ---- the hub's control actions -----------------------------------------------------------------
@@ -384,6 +399,9 @@ class DeadLetters:
         return deleted
 
     async def _retry_all(self, store: MessageStore, processor: str, wait: float | None) -> RetryAllOutcome:
+        """``wait`` given (the hub's), it bounds the waits for letters held here all together, not each one."""
+        loop = asyncio.get_running_loop()
+        deadline = None if wait is None else loop.time() + wait
         summaries = await bounded(store.dead_letters.summaries(processor))
         retried = failed = blocked = 0
         skipped = sum(1 for summary in summaries if summary.reason is DeadLetterReason.INVALID)
@@ -401,8 +419,9 @@ class DeadLetters:
                 if stopped:
                     blocked += 1
                     continue
+                left = None if deadline is None else max(0.0, deadline - loop.time())
                 try:
-                    outcome = await self._retry_one(store, summary.id, processor, wait)
+                    outcome = await self._retry_one(store, summary.id, processor, left)
                 except Busy:
                     raise Busy(
                         f"dead letter {summary.id} of processor {processor} is being retried on this instance; try "

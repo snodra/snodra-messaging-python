@@ -15,7 +15,7 @@ from collections.abc import Awaitable, Callable
 import pytest
 from eventhelpers import OrderPlaced, ScriptedEventStore, dead_letter
 from fakehub import FakeHub
-from helpers import acknowledged, new_app
+from helpers import acknowledged, eventually, new_app
 from snodra import (
     App,
     Capability,
@@ -32,6 +32,7 @@ from snodra import (
 from snodra._events import processor_marker
 from snodra._eventstore import ProcessedMarker
 from snodra._hubpb import hub_pb2
+from telemetryhelpers import TelemetryRecorder
 
 CLOCK = 1_793_700_000_000
 
@@ -500,15 +501,47 @@ async def test_a_call_before_start_or_after_shutdown_is_refused(hub: FakeHub) ->
     async def on_placed(event: OrderPlaced) -> None:
         pass
 
-    with pytest.raises(RuntimeError, match="started app"):
-        await app.dead_letters.retry("default:snodra.events:0:1")
-    with pytest.raises(RuntimeError, match="started app"):
-        await app.dead_letters.list()
+    before: list[Awaitable[object]] = [
+        app.dead_letters.retry("default:snodra.events:0:1"),
+        app.dead_letters.list(),
+        app.dead_letters.list("default"),
+        app.dead_letters.list(limit=0),
+        app.dead_letters.get("default:snodra.events:0:1"),
+        app.dead_letters.count("default"),
+        app.dead_letters.retry_all("default"),
+        app.dead_letters.discard("default:snodra.events:0:1"),
+    ]
+    for call in before:
+        # Not NotRunHere and not the limit's ValueError: the app has not started.
+        with pytest.raises(RuntimeError, match="started app"):
+            await call
     await app.start()
     assert await app.dead_letters.list() == []
     await app.shutdown()
     with pytest.raises(RuntimeError, match="shut down"):
         await app.dead_letters.list()
+    with pytest.raises(RuntimeError, match="shut down"):
+        await app.dead_letters.retry_all("default")
+
+
+async def test_a_call_is_refused_from_the_moment_the_shutdown_begins(hub: FakeHub) -> None:
+    store = MemoryStore()
+
+    async def on_placed(event: OrderPlaced) -> None:
+        pass
+
+    app = await _started_app(hub, store, on_placed)
+    await acknowledged(hub)
+    stopping = asyncio.create_task(app.shutdown(timeout=2.0))
+    await asyncio.sleep(0)  # the shutdown begins: it leaves the hub before it stops the event tasks
+    assert not stopping.done()
+    with pytest.raises(RuntimeError, match="shut down"):
+        await app.dead_letters.list()
+    with pytest.raises(RuntimeError, match="shut down"):
+        await app.saga_failures.list()
+    with pytest.raises(RuntimeError, match="shut down"):
+        await app.pause_processor("default")
+    await stopping
 
 
 async def test_a_local_retry_racing_the_hubs_retry_applies_the_letter_once(hub: FakeHub) -> None:
@@ -593,6 +626,48 @@ async def test_the_hubs_action_on_a_letter_held_locally_is_locked(hub: FakeHub) 
     assert (await local).result == "Retried"
 
 
+async def test_the_hubs_retry_all_waits_once_for_all_the_letters_held_locally(hub: FakeHub) -> None:
+    store = MemoryStore()
+    gates = {"o-a": asyncio.Event(), "o-b": asyncio.Event()}
+    entered: set[str] = set()
+
+    async def on_placed(event: OrderPlaced) -> None:
+        if event.order_id in gates:
+            entered.add(event.order_id)
+            await gates[event.order_id].wait()
+
+    app = await _started_app(hub, store, on_placed)
+    app.dead_letters._hub_wait = 0.5
+    s = await acknowledged(hub)
+    first = dead_letter("1", key="ka", payload=b'{"orderId":"o-a"}', parked_at_ms=CLOCK - 2)
+    second = dead_letter("2", key="kb", payload=b'{"orderId":"o-b"}', parked_at_ms=CLOCK - 1)
+    for letter in (first, second):
+        await store.dead_letters.park(letter)
+    local = [asyncio.create_task(app.dead_letters.retry(letter.id)) for letter in (first, second)]
+    await eventually(lambda: entered == {"o-a", "o-b"})
+
+    started = time.monotonic()
+    await s.send(
+        hub_pb2.ServerMessage(
+            control=hub_pb2.ControlRequest(
+                control_id="a-1", processor="default", dead_letter_retry_all=hub_pb2.DeadLetterRetryAll()
+            )
+        )
+    )
+    # The first letter is let go within the wait, the second after the wait's end but before a fresh wait of its own
+    # would have ended: one deadline for the whole retry-all refuses it.
+    await asyncio.sleep(0.3)
+    gates["o-a"].set()
+    await asyncio.sleep(0.35)
+    gates["o-b"].set()
+    reply = await s.recv_control_reply(within=3.0)
+    waited = time.monotonic() - started
+    assert reply.refused.code == hub_pb2.CONTROL_REFUSAL_LOCKED, reply
+    assert f"dead letter {second.id} of processor default" in reply.refused.message
+    assert waited < 1.0
+    assert [(await task).result for task in local] == ["Retried", "Retried"]
+
+
 async def test_two_instances_retrying_one_letter_apply_it_once(hub: FakeHub) -> None:
     store = MemoryStore()
     apps: list[App] = []
@@ -668,8 +743,6 @@ async def test_a_cancelled_local_retry_rolls_back_and_records_no_failure(hub: Fa
 
 
 async def test_a_local_retry_records_no_consumed_event(hub: FakeHub) -> None:
-    from test_telemetry import TelemetryRecorder
-
     store = MemoryStore()
     rec = TelemetryRecorder()
     app = new_app(hub, store=store, event_store=MemoryEventStore(), outbox_enabled=False, telemetry=rec)

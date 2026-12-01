@@ -45,14 +45,15 @@ retries and timeouts.
   skipped and one processor's failure does not hold another's. Every started processor reports its state, segments,
   counters and dead-letter count to the hub.
 - **Processor control**: the dashboard, or `app.pause_processor` and `app.resume_processor` from code, pauses and
-  resumes a processor persistently on every instance; a leased reset stops its
-  subscription, runs the `@app.reset_handler` handlers before anything is deleted or replayed, deletes the replayed
-  range's markers, and replays from earliest, latest, timestamp or explicit positions. A handler declared with
-  `replay=False` stays out of a replay, and control runs off the hub read loop.
+  resumes a processor persistently on every instance; a leased reset stops its subscription, runs the
+  `@app.reset_handler` handlers before anything is deleted or replayed, deletes the replayed range's markers, and
+  replays from earliest, latest, timestamp or explicit positions. A handler declared with `replay=False` stays out of a
+  replay, and control runs off the hub read loop.
 - **Dead letters**: `Settings.dead_letter_mode` (`SNODRA_EVENTS_DEAD_LETTER_MODE`) parks a record that exhausts its
   attempts in `collection` (the message store's dead letters, with list, retry, retry-all and discard from the
-  dashboard or from code through `app.dead_letters`), publishes it to the `<source>.dlt` source with the `snodra-dlt-*` headers in `event-store` (when the
-  store declares `native-dead-letter`), or logs it and moves on in `log`.
+  dashboard or from code through `app.dead_letters`), publishes it to the `<source>.dlt` source with the
+  `snodra-dlt-*` headers in `event-store` (when the store declares `native-dead-letter`), or logs it and moves on in
+  `log`.
   `Settings.dead_letter_retention` (`SNODRA_EVENTS_DEAD_LETTER_RETENTION_MS`, 30 days by default) is how long a
   collected letter is kept.
 - **Sagas**: `@app.saga("payment")` classes with `@saga_start`, `@saga_event` and `@saga_command_failed` handlers,

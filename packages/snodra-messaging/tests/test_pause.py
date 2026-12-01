@@ -214,3 +214,43 @@ async def test_a_processor_paused_locally_stops_and_resumes(hub: FakeHub) -> Non
     await app.shutdown()
     with pytest.raises(RuntimeError, match="shut down"):
         await app.pause_processor("default")
+
+
+async def test_a_pause_from_code_and_one_from_the_hub_follow_the_last_writer(hub: FakeHub) -> None:
+    store = MemoryStore()
+    events = ScriptedEventStore()
+    app = new_app(hub, store=store, event_store=events, outbox_enabled=False, _timings=_timings(), _clock=lambda: NOW)
+
+    @app.event_handler
+    async def on_placed(event: OrderPlaced) -> None:
+        pass
+
+    await _started(hub, app, events)
+    s = await acknowledged(hub)
+
+    async def hub_says(action: str, control_id: str) -> None:
+        request = hub_pb2.ControlRequest(control_id=control_id, processor="default", **{action: {}})
+        await s.send(hub_pb2.ServerMessage(control=request))
+        reply = await s.recv_control_reply()
+        assert (reply.control_id, reply.WhichOneof("result")) == (control_id, "ok")
+
+    async def state() -> tuple[bool, str | None, int]:
+        doc = await store.control.get("default")
+        return doc.paused, doc.paused_by, processors_of(app).statuses()[0].state
+
+    # The hub pauses, the code resumes.
+    await hub_says("pause", "p-1")
+    assert await state() == (True, "p-1", hub_pb2.PROCESSOR_PAUSED)
+    await app.resume_processor("default")
+    assert await state() == (False, None, hub_pb2.PROCESSOR_RUNNING)
+
+    # The code pauses, the hub resumes, and pauses again.
+    await app.pause_processor("default")
+    assert await state() == (True, "local", hub_pb2.PROCESSOR_PAUSED)
+    await hub_says("resume", "r-1")
+    assert await state() == (False, None, hub_pb2.PROCESSOR_RUNNING)
+    await hub_says("pause", "p-2")
+    await app.pause_processor("default")
+    assert await state() == (True, "local", hub_pb2.PROCESSOR_PAUSED), "the last writer is the author"
+    await asyncio.sleep(0.15)  # a few control polls change nothing
+    assert await state() == (True, "local", hub_pb2.PROCESSOR_PAUSED)

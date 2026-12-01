@@ -32,9 +32,11 @@ def _lock(failure_id: str) -> str:
 class SagaFailures:
     """The parked saga events, which a service exposes on its own admin endpoints (:attr:`snodra.App.saga_failures`).
 
-    Every call needs a started app with a message store (:class:`~snodra.ConfigurationError` without one). A retry of a
-    parked event whose saga type this instance does not run raises :class:`~snodra.NotRunHere` (a ``ValueError``) and
-    writes nothing: the event keeps its error. A store call outside a retry's transaction is bounded at 5 seconds
+    Every call needs a started app with a message store (:class:`~snodra.ConfigurationError` without one, the
+    library's usual answer for a missing store; the dead letters answer :class:`~snodra.DeadLettersNotKept` there
+    instead, their one error for every call with no letters to work on). A retry of a parked event whose saga type this
+    instance does not run raises :class:`~snodra.NotRunHere` (a ``ValueError``) and writes nothing: the event keeps its
+    error. A store call outside a retry's transaction is bounded at 5 seconds
     (``TimeoutError``).
 
     The retries and discards of one parked event on this instance take turns, each waiting until it is cancelled; the
@@ -60,6 +62,7 @@ class SagaFailures:
         return self._store
 
     async def _call[T](self, what: str, call: Callable[[], Coroutine[Any, Any, T]]) -> T:
+        self._calls.check(what)
         return await self._calls.run(what, call)
 
     async def list(self, type_: str | None = None) -> builtins.list[SagaFailureDocument]:

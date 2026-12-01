@@ -25,7 +25,7 @@ from snodra import (
     saga_start,
 )
 from snodra._timings import Timings
-from test_telemetry import TelemetryRecorder
+from telemetryhelpers import TelemetryRecorder
 
 NOW = 1_793_700_000_000
 ORDER = "sf.OrderSaga"
@@ -361,6 +361,26 @@ async def test_the_shutdown_ends_a_saga_retry_and_records_nothing(hub: FakeHub) 
     assert await _live(app, "o-1") == []
 
 
+async def test_a_failure_that_cannot_be_recorded_again_in_time_is_left_as_it_was(
+    hub: FakeHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = await _app(hub)
+    FAIL_ORDER.add("o-1")
+    failure_id = await _park(app, Placed("o-1"), "d-1")
+    (before,) = await app.saga_failures.list()
+    failures = _store(app).sagas.failures
+
+    async def stuck(*args: object, **kwargs: object) -> bool:
+        await asyncio.Event().wait()
+        return True
+
+    monkeypatch.setattr("snodra._saga_runtime.STORE_BOUND", 0.05)
+    monkeypatch.setattr(failures, "failed_again", stuck)
+    assert await app.saga_failures.retry(failure_id) is False
+    monkeypatch.undo()
+    assert await app.saga_failures.list() == [before], "the bound rolled the write back"
+
+
 async def test_a_call_needs_a_started_app_with_a_message_store(hub: FakeHub) -> None:
     app = new_app(hub, store=MemoryStore(), event_store=MemoryEventStore(), outbox_enabled=False)
     app.saga(ORDER)(OrderSaga)
@@ -368,6 +388,10 @@ async def test_a_call_needs_a_started_app_with_a_message_store(hub: FakeHub) -> 
         await app.saga_failures.list()
     with pytest.raises(RuntimeError, match="started app"):
         await app.saga_failures.retry("x")
+    with pytest.raises(RuntimeError, match="started app"):
+        await app.saga_failures.retry_all("sf.Other")
+    with pytest.raises(RuntimeError, match="started app"):
+        await app.saga_failures.discard("x")
     bare = new_app(hub)
     await bare.start()
     for call in (

@@ -562,6 +562,16 @@ class SagaRuntime:
                 error,
             )
             return
+        except TimeoutError:
+            # The bound ended the transaction: it rolled back, and the failure is left as it was.
+            log.warning(
+                "Saga type %s failed again on parked event %s and could not record it within %.0f s: %s",
+                failure.saga_type,
+                failure.event_id,
+                STORE_BOUND,
+                error,
+            )
+            return
         if still_parked:
             log.error("Saga type %s failed again on parked event %s: %s", failure.saga_type, failure.event_id, error)
         else:

@@ -279,13 +279,16 @@ class App:
         delivering; the status reads paused. Idempotent.
 
         Raises ``RuntimeError`` before :meth:`start` and after :meth:`shutdown`, and :class:`~snodra.NotRunHere` for
-        a processor this instance does not run. The store write is bounded at 5 seconds (``TimeoutError``)."""
-        await self._running_processors(processor, "pause_processor").pause(processor)
+        a processor this instance does not run. The store write is bounded at 5 seconds (``TimeoutError``); the app's
+        shutdown waits for a pause in flight or cancels it."""
+        processors = self._running_processors(processor, "pause_processor")
+        await self._admin_calls.run("pause_processor", lambda: processors.pause(processor))
 
     async def resume_processor(self, processor: str) -> None:
         """Resumes ``processor`` on every instance: the stored pause is cleared, then this instance delivers again
         from where it stopped. Idempotent; refused as :meth:`pause_processor` is."""
-        await self._running_processors(processor, "resume_processor").resume(processor)
+        processors = self._running_processors(processor, "resume_processor")
+        await self._admin_calls.run("resume_processor", lambda: processors.resume(processor))
 
     def _running_processors(self, processor: str, what: str) -> Processors:
         self._admin_calls.check(what)
@@ -1411,6 +1414,7 @@ class App:
         if self._shutting_down:
             return
         self._shutting_down = True
+        self._admin_calls.refuse()  # no new administration call; the ones in flight are cancelled with the event tasks
         self._stop.set()
         propagating = False
         try:
