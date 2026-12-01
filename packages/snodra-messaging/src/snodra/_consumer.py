@@ -26,6 +26,12 @@ record to the next subscription of the same name, whose marker skips what was ha
 is closed and joined again after a backoff (1 s doubling to 30 s), which starts over after a subscription delivered a
 record or lived 30 s before it failed.
 
+Every record's final outcome in the processor goes to the telemetry once (``handled``, ``duplicate``, ``skipped``,
+``failed`` or ``parked``), under its type when the processor handles it, else ``other``: a record handed to the dead
+letters counts when the sink took it (so a redelivery after a sink failure counts once), and a record left for its
+redelivery, or cut by a stop, counts nothing. Each attempt of stage 1 is timed, whether the handlers ran, failed or
+found the marker.
+
 Pause, reset and status are driven from :mod:`snodra._processors`: a pause pauses the subscription without leaving it,
 a reset prepare finishes the record in hand (up to the handler drain) before leaving the subscription, and the status
 is built from the counters and the subscription's own non-blocking reads.
@@ -93,6 +99,7 @@ from snodra._store import (
     letter_id,
     now_ms,
 )
+from snodra._telemetry import OTHER_TYPE, NoTelemetry, Telemetry
 from snodra._versions import SkippedVersions, header_version, malformed
 
 log = logging.getLogger(__name__)
@@ -151,6 +158,7 @@ class EventConsumer:
         clock: Callable[[], int] | None = None,
         saga_runtime: SagaRuntime | None = None,
         extra_event_types: Sequence[str] = (),
+        telemetry: Telemetry | None = None,
     ) -> None:
         if max_attempts < 1:
             raise ValueError(f"the event handler attempts must be at least 1, got {max_attempts}")
@@ -171,6 +179,7 @@ class EventConsumer:
         self._clock: Callable[[], int] = now_ms if clock is None else clock
         self._saga_runtime = saga_runtime
         self._extra_event_types = tuple(extra_event_types)
+        self._telemetry: Telemetry = NoTelemetry() if telemetry is None else telemetry
         self._spec = SubscriptionSpec(
             name=processor_subscription(service, processor),
             source=source,
@@ -422,6 +431,7 @@ class EventConsumer:
         # The order is the type, the interest, the version, then the payload: a type nobody here handles is acknowledged
         # whatever it holds, and a record of another version is skipped before its payload is read.
         if not handlers and not saga:
+            self._consumed(OTHER_TYPE, "skipped")
             await self._ack(subscription, delivery)
             return
         version = header_version(delivery.headers)
@@ -452,6 +462,7 @@ class EventConsumer:
                 await self._redeliver(subscription, delivery)
                 await asyncio.sleep(self._backoff)
                 return
+            self._consumed(type_, "handled")
             await self._ack(subscription, delivery)
             return
         if await self._sequenced(subscription, delivery, type_, replay):
@@ -496,6 +507,7 @@ class EventConsumer:
                 delivery.segment,
                 delivery.position,
             )
+        self._consumed(type_, "skipped")
         await self._ack(subscription, delivery)
 
     async def _attempt(
@@ -516,7 +528,11 @@ class EventConsumer:
         for attempt in range(1, self._max_attempts + 1):
             try:
                 with event_handling(info, user_id):
-                    duplicate = await self._stage_one(delivery, type_, event_id, handlers, replay)
+                    started = time.perf_counter()
+                    try:
+                        duplicate = await self._stage_one(delivery, type_, event_id, handlers, replay)
+                    finally:
+                        self._telemetry.event_handled(self._processor, type_, time.perf_counter() - started)
             except asyncio.CancelledError as error:
                 if _cancelling():
                     raise
@@ -539,6 +555,9 @@ class EventConsumer:
                     self._processed_total += 1
                     if duplicate:
                         log.debug("skipping the duplicate %s event %s", type_, event_id)
+                    # A duplicate the sagas still saw was handled by them.
+                    seen_before = duplicate and not self._sagas_see(type_, replay)
+                    self._consumed(type_, "duplicate" if seen_before else "handled")
                     await self._ack(subscription, delivery)
                     return
             if attempt < self._max_attempts:
@@ -589,7 +608,7 @@ class EventConsumer:
                 error.type_name,
                 error.message,
             )
-            await self._deliver(subscription, delivery, self._park_work(letter))
+            await self._to_sink(subscription, delivery, type_, self._park_work(letter))
         elif self._mode == EVENT_STORE:
             log.error(
                 "Event type=%s id=%s at %s-%s@%s failed %d attempt(s) in processor %s, sending it to %s: %s: %s",
@@ -604,9 +623,10 @@ class EventConsumer:
                 error.type_name,
                 error.message,
             )
-            await self._deliver(
+            await self._to_sink(
                 subscription,
                 delivery,
+                type_,
                 self._publish_work(delivery, DeadLetterReason.HANDLER_FAILED, error),
             )
         else:
@@ -622,6 +642,7 @@ class EventConsumer:
                 error.type_name,
                 error.message,
             )
+            self._consumed(type_, "failed")
             await self._ack(subscription, delivery)
 
     async def _invalid(
@@ -635,6 +656,7 @@ class EventConsumer:
         """A record that cannot be handled: an INVALID letter (which blocks nothing), a publish, or a log and skip."""
         error = DeadLetterError.invalid(why)
         label = "?" if type_ is None else type_
+        counted = OTHER_TYPE if type_ is None else type_
         if self._mode == COLLECTION:
             letter = self._letter(delivery, DeadLetterReason.INVALID, error, 0, replay=replay)
             log.warning(
@@ -646,7 +668,7 @@ class EventConsumer:
                 why,
                 letter.id,
             )
-            await self._deliver(subscription, delivery, self._park_work(letter))
+            await self._to_sink(subscription, delivery, counted, self._park_work(letter))
         elif self._mode == EVENT_STORE:
             log.warning(
                 "Record at %s-%s@%s of type %s is invalid (%s), sending it to %s",
@@ -657,7 +679,9 @@ class EventConsumer:
                 why,
                 dead_letter_source(self._source),
             )
-            await self._deliver(subscription, delivery, self._publish_work(delivery, DeadLetterReason.INVALID, error))
+            await self._to_sink(
+                subscription, delivery, counted, self._publish_work(delivery, DeadLetterReason.INVALID, error)
+            )
         else:
             log.warning(
                 "Skipping record at %s-%s@%s of type %s: %s",
@@ -667,6 +691,7 @@ class EventConsumer:
                 label,
                 why,
             )
+            self._consumed(counted, "failed")
             await self._ack(subscription, delivery)
 
     async def _sequenced(
@@ -733,6 +758,7 @@ class EventConsumer:
                 delivery.position,
                 self._processor,
             )
+            self._consumed(type_, "duplicate")
             await self._ack(subscription, delivery)
             return True
         # Kotlin's order: a duplicate is acknowledged first; stage 2 then runs before the record is parked behind
@@ -751,13 +777,15 @@ class EventConsumer:
             self._processor,
             head,
         )
-        await self._deliver(subscription, delivery, self._park_work(letter))
+        await self._to_sink(subscription, delivery, type_, self._park_work(letter))
         return True
 
-    def _park_work(self, letter: DeadLetter) -> Callable[[], Awaitable[None]]:
-        """What writes ``letter`` and keeps what the status and the sequencing need when it succeeded."""
+    def _park_work(self, letter: DeadLetter) -> Callable[[], Awaitable[str]]:
+        """What writes ``letter`` and keeps what the status and the sequencing need when it succeeded; its outcome:
+        ``parked``, ``duplicate`` when the letter was parked already (before a crash), or ``failed`` when the store
+        keeps no dead letters and the record is acknowledged as lost."""
 
-        async def work() -> None:
+        async def work() -> str:
             letters = self._letters
             assert letters is not None
             try:
@@ -776,11 +804,13 @@ class EventConsumer:
                     letter.id,
                     self._processor,
                 )
-                return
+                return "failed"
             if letter.key is not None and letter.reason is not DeadLetterReason.INVALID:
                 self._parked_keys.add(letter.key)
-            if result is Parked.NEW:
-                self._parked_since_sample = True
+            if result is not Parked.NEW:
+                return "duplicate"
+            self._parked_since_sample = True
+            return "parked"
 
         return work
 
@@ -789,10 +819,11 @@ class EventConsumer:
         delivery: Delivery,
         reason: DeadLetterReason,
         error: DeadLetterError,
-    ) -> Callable[[], Awaitable[None]]:
-        """What publishes ``delivery`` to ``<source>.dlt`` with its six ``snodra-dlt-*`` headers."""
+    ) -> Callable[[], Awaitable[str]]:
+        """What publishes ``delivery`` to ``<source>.dlt`` with its six ``snodra-dlt-*`` headers; its outcome is
+        ``parked``."""
 
-        async def work() -> None:
+        async def work() -> str:
             headers = {name: value for name, value in delivery.headers.items() if name not in _DLT_HEADERS}
             headers[DLT_PROCESSOR] = self._processor
             headers[DLT_REASON] = reason.value
@@ -812,8 +843,33 @@ class EventConsumer:
                         payload=delivery.payload,
                     )
                 )
+            return "parked"
 
         return work
+
+    async def _to_sink(
+        self,
+        subscription: EventStoreSubscription,
+        delivery: Delivery,
+        type_: str,
+        work: Callable[[], Awaitable[str]],
+    ) -> None:
+        """Hands the record to the dead letters (:meth:`_deliver`), counting it under ``type_`` with the outcome the
+        work returns once the work succeeded: a redelivery after a failed work counts it then, once."""
+
+        async def counted() -> None:
+            self._consumed(type_, await work())
+
+        await self._deliver(subscription, delivery, counted)
+
+    def _consumed(self, type_: str, outcome: str) -> None:
+        """Counts one record's final outcome in this processor."""
+        self._telemetry.event_consumed(self._processor, type_, outcome)
+
+    def _sagas_see(self, type_: str, replay: bool) -> bool:
+        """Whether the saga stage applies a record of ``type_`` in this processor (``default``, never in a replay)."""
+        stage = self._saga_runtime
+        return not replay and stage is not None and self._processor == "default" and stage.interested(type_)
 
     async def _deliver(
         self,
@@ -871,7 +927,7 @@ class EventConsumer:
     async def _saga_stage(self, delivery: Delivery, type_: str, event_id: str, replay: bool) -> None:
         """Applies the event to the saga stage of the ``default`` processor, unless it is a replay."""
         stage = self._saga_runtime
-        if replay or stage is None or self._processor != "default" or not stage.interested(type_):
+        if stage is None or not self._sagas_see(type_, replay):
             return
         await stage.process(type_, bytes(delivery.payload), delivery.headers, event_id)
 

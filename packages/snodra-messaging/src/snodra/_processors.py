@@ -33,6 +33,7 @@ from snodra._reset import ResetMachine
 from snodra._saga_runtime import SagaRuntime
 from snodra._settings import Settings
 from snodra._store import MessageStore, ProcessorControlState, Unsupported
+from snodra._telemetry import Telemetry
 from snodra._timings import Timings
 
 log = logging.getLogger(__name__)
@@ -56,6 +57,7 @@ class Processors:
         timings: Timings,
         clock: Callable[[], int],
         sagas: SagaRuntime | None = None,
+        telemetry: Telemetry | None = None,
     ) -> None:
         self._store = store
         self._clock = clock
@@ -100,6 +102,7 @@ class Processors:
                 clock=clock,
                 saga_runtime=sagas if name == "default" else None,
                 extra_event_types=tuple(sagas.event_types) if name == "default" and sagas is not None else (),
+                telemetry=telemetry,
             )
             for name in self._names
         }

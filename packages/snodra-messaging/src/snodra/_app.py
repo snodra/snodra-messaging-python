@@ -47,12 +47,13 @@ from snodra._saga_runtime import SagaRuntime
 from snodra._send import Sender
 from snodra._settings import Settings, hub_targets
 from snodra._sources import ExternalSource, ExternalSourceProvider, ExternalSources, ExternalTranslator
+from snodra._status import processor_gauges
 from snodra._store import MessageStore, StoreLifecycle, now_ms
 from snodra._store import Unsupported as StoreUnsupported
 from snodra._stream_client import Stream, stream
 from snodra._subscribe import Subscription, subscribe
 from snodra._subscription_handler import Updates
-from snodra._telemetry import Gauges, NoTelemetry, Telemetry, _GuardedTelemetry
+from snodra._telemetry import Gauges, NoTelemetry, ProcessorGauges, Telemetry, _GuardedTelemetry
 from snodra._timings import DEFAULT_TIMINGS, Timings
 
 log = logging.getLogger(__name__)
@@ -106,6 +107,10 @@ class App:
         self._outbox_seq = itertools.count((self._clock() << 20) + 1)
         self._event_tasks: list[asyncio.Task[None]] = []
         self._telemetry: Telemetry = NoTelemetry() if telemetry is None else _GuardedTelemetry(telemetry)
+        self._telemetry_given = telemetry is not None
+        self._relay: OutboxRelay | None = None
+        # The processors' gauges as last sampled on the event loop: the export thread reads this tuple, nothing else.
+        self._processor_gauges: tuple[ProcessorGauges, ...] = ()
         # The status period is the app's own setting: the shipped timings as given, with it applied.
         self._timings = (
             replace(DEFAULT_TIMINGS, status_interval=settings.status_interval) if _timings is None else _timings
@@ -193,12 +198,32 @@ class App:
             self._telemetry.certificate_rotated()
 
     def _read_gauges(self) -> Gauges:
+        """The gauges from memory: the outbox as the relay last counted it, the processors as last sampled. Called by
+        the telemetry's export, possibly on another thread: it touches no store and takes no lock."""
         if self._shutting_down:
             return Gauges(handlers_in_flight=0, connected_hubs=0)
+        relay = self._relay
+        count = None if relay is None else relay.outbox_count
+        oldest_age = 0.0
+        if count is not None and count.oldest_ms is not None:
+            oldest_age = max(0, self._clock() - count.oldest_ms) / 1000
         return Gauges(
             handlers_in_flight=self._dispatcher.handlers_in_flight,
             connected_hubs=len(self._pool._live()),
+            outbox_counted=count is not None,
+            outbox_pending=0 if count is None else count.pending,
+            outbox_oldest_age=oldest_age,
+            processors=self._processor_gauges,
         )
+
+    async def _sample_processor_gauges(self, processors: Processors) -> None:
+        """Samples the processors' gauges from their status every ``gauge_sample`` seconds (at once first)."""
+        while True:
+            try:
+                self._processor_gauges = tuple(processor_gauges(status) for status in processors.statuses())
+            except Exception as error:
+                log.warning("sampling the processor gauges failed, keeping the last values: %s", error)
+            await asyncio.sleep(self._timings.gauge_sample)
 
     @property
     def instance_id(self) -> str:
@@ -1110,6 +1135,7 @@ class App:
             timings=self._timings,
             clock=self._clock,
             sagas=self._saga_runtime,
+            telemetry=self._telemetry,
         )
 
     def _build_saga_runtime(self) -> SagaRuntime | None:
@@ -1171,9 +1197,14 @@ class App:
         return [] if self._processors is None else self._processors.statuses()
 
     def _start_events(self) -> None:
-        """Starts the outbox relay, when its stores are there (the processors started in :meth:`start`)."""
+        """Starts the outbox relay, when its stores are there (the processors started in :meth:`start`), and the
+        sampling of the processors' gauges for a telemetry the app was given."""
         if self._store is None or self._event_store is None:
             return
+        if self._processors is not None and self._telemetry_given:
+            self._event_tasks.append(
+                asyncio.create_task(self._sample_processor_gauges(self._processors), name="snodra:processors:gauges")
+            )
         if self._settings.outbox_enabled:
             relay = OutboxRelay(
                 self._store.outbox,
@@ -1187,7 +1218,10 @@ class App:
                     lease=self._settings.outbox_lease,
                 ),
                 clock=self._clock,
+                telemetry=self._telemetry,
+                count_interval=self._timings.gauge_sample,
             )
+            self._relay = relay
             self._event_tasks.append(relay.start())
         if self._saga_runtime is not None:
             assert self._store is not None

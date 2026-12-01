@@ -1,7 +1,13 @@
-"""OpenTelemetry instrumentation for the Snodra messaging suite."""
+"""OpenTelemetry instrumentation for the Snodra messaging suite.
+
+Every instrument is created on the meter of scope ``snodra``. The counters and the histograms are recorded where the
+library reports them; the gauges are observed at each collection from what the app last sampled in memory (the outbox
+as the relay last counted it, the processors as their status last said), so an export never touches a store.
+"""
 
 from __future__ import annotations
 
+import threading
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Final
 
@@ -9,7 +15,7 @@ from opentelemetry import metrics, propagate, trace
 from opentelemetry.metrics import CallbackOptions, MeterProvider, Observation
 from opentelemetry.trace import SpanKind, TracerProvider
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
-from snodra import Gauges, Handling, NoTelemetry
+from snodra import Gauges, Handling, NoTelemetry, ProcessorGauges
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
@@ -26,6 +32,14 @@ _CONNECTED_HUBS: Final = "snodra.hub.client.connected.hubs"
 _TOKEN_FETCHES: Final = "snodra.hub.client.token.fetches"
 _CERTIFICATE_ROTATIONS: Final = "snodra.hub.client.certificate.rotations"
 _CREDENTIALS_REFRESHES: Final = "snodra.hub.client.credentials.refreshes.sent"
+_OUTBOX_PUBLISHED: Final = "snodra.outbox.published"
+_OUTBOX_PENDING: Final = "snodra.outbox.pending"
+_OUTBOX_OLDEST_AGE: Final = "snodra.outbox.oldest.age"
+_EVENTS_CONSUMED: Final = "snodra.events.consumed"
+_EVENT_HANDLER_DURATION: Final = "snodra.event.handler.duration"
+_PROCESSOR_STATE: Final = "snodra.processor.state"
+_PROCESSOR_LAG: Final = "snodra.processor.lag"
+_DEAD_LETTERS: Final = "snodra.dead.letters"
 
 _DURATION_BOUNDARIES: Final = (
     0.001,
@@ -46,10 +60,21 @@ _DURATION_BOUNDARIES: Final = (
 )
 
 _TOKEN_RESULTS: Final = ("ok", "http_error", "oauth_error", "io_error", "bad_response")
+_SEND_OUTCOMES: Final = ("ok", "failed")
+_PROCESSOR_STATES: Final = ("starting", "running", "paused", "failing", "stopped")
 
 
 class Observability(NoTelemetry):
-    """The :class:`snodra.Telemetry` on OpenTelemetry: metrics and traces with the standard Snodra instrument names."""
+    """The :class:`snodra.Telemetry` on OpenTelemetry: metrics and traces with the standard Snodra instrument names.
+
+    It asks for the outbox gauges (:attr:`counts_outbox`): the outbox relay then counts the outbox in the message store
+    at most every 5 seconds. A segment that leaves a processor's assignment reads 0 at the next collection, then its
+    lag series ends; that 0 is observed once per ``Observability``, so with several metric readers on one meter provider
+    only the reader that collects first sees it.
+    """
+
+    counts_outbox = True
+    """The outbox gauges are wanted: the relay counts the outbox for them."""
 
     def __init__(
         self,
@@ -84,12 +109,30 @@ class Observability(NoTelemetry):
             description="ClientMessage.credentials written to the hubs",
         )
 
+        self._published = self._meter.create_counter(
+            _OUTBOX_PUBLISHED,
+            description="Outbox send attempts by outcome",
+        )
+        self._consumed = self._meter.create_counter(
+            _EVENTS_CONSUMED,
+            description="Records consumed per event processor, by final outcome",
+        )
+        self._handled = self._meter.create_histogram(
+            _EVENT_HANDLER_DURATION,
+            unit="s",
+            description="Stage-1 handling time of a consumed record",
+            explicit_bucket_boundaries_advisory=_DURATION_BOUNDARIES,
+        )
+
         for result in _TOKEN_RESULTS:
             self._tokens.add(0, {"result": result})
         self._rotations.add(0)
         self._refreshes.add(0)
 
         self._read: Callable[[], Gauges] | None = None
+        self._lock = threading.Lock()
+        self._outbox_zeroed = False
+        self._assigned: set[tuple[str, str]] = set()
 
     def _resolved_propagator(self) -> TextMapPropagator:
         if self._propagator is not None:
@@ -113,6 +156,15 @@ class Observability(NoTelemetry):
 
     def credentials_refresh_sent(self) -> None:
         self._refreshes.add(1)
+
+    def outbox_published(self, outcome: str) -> None:
+        self._published.add(1, attributes={"outcome": outcome})
+
+    def event_consumed(self, processor: str, type_: str, outcome: str) -> None:
+        self._consumed.add(1, attributes={"processor": processor, "type": type_, "outcome": outcome})
+
+    def event_handled(self, processor: str, type_: str, seconds: float) -> None:
+        self._handled.record(seconds, attributes={"processor": processor, "type": type_})
 
     def observe_gauges(self, read: Callable[[], Gauges]) -> None:
         self._read = read
@@ -141,6 +193,87 @@ class Observability(NoTelemetry):
             callbacks=[observe_hubs],
             description="Hubs with an acknowledged stream",
         )
+        self._meter.create_observable_gauge(
+            _OUTBOX_PENDING,
+            callbacks=[self._observe_pending],
+            description="Outbox documents not yet published (and not given up on)",
+        )
+        self._meter.create_observable_gauge(
+            _OUTBOX_OLDEST_AGE,
+            callbacks=[self._observe_oldest_age],
+            unit="s",
+            description="Age of the oldest unpublished outbox document, 0 when none",
+        )
+        self._meter.create_observable_gauge(
+            _PROCESSOR_STATE,
+            callbacks=[self._observe_state],
+            description="1 for the processor's current state",
+        )
+        self._meter.create_observable_gauge(
+            _PROCESSOR_LAG,
+            callbacks=[self._observe_lag],
+            description="Records behind the head per assigned segment",
+        )
+        self._meter.create_observable_gauge(
+            _DEAD_LETTERS,
+            callbacks=[self._observe_dead_letters],
+            description="Dead letters of the processor (mode collection)",
+        )
+
+    def _gauges(self) -> Gauges | None:
+        read = self._read
+        if read is None:
+            return None
+        try:
+            return read()
+        except Exception:
+            return None
+
+    def _observe_pending(self, options: CallbackOptions) -> Iterable[Observation]:
+        gauges = self._gauges()
+        if gauges is None or not gauges.outbox_counted:
+            return
+        with self._lock:
+            zero = not self._outbox_zeroed
+            self._outbox_zeroed = True
+        if zero:
+            # Both send outcomes exist from the relay's first count, at 0 until a send.
+            for outcome in _SEND_OUTCOMES:
+                self._published.add(0, {"outcome": outcome})
+        yield Observation(gauges.outbox_pending)
+
+    def _observe_oldest_age(self, options: CallbackOptions) -> Iterable[Observation]:
+        gauges = self._gauges()
+        if gauges is not None and gauges.outbox_counted:
+            yield Observation(max(0.0, gauges.outbox_oldest_age))
+
+    def _observe_state(self, options: CallbackOptions) -> Iterable[Observation]:
+        gauges = self._gauges()
+        for processor in () if gauges is None else gauges.processors:
+            for state in _PROCESSOR_STATES:
+                value = 1 if processor.state == state else 0
+                yield Observation(value, {"processor": processor.processor, "state": state})
+
+    def _observe_lag(self, options: CallbackOptions) -> Iterable[Observation]:
+        gauges = self._gauges()
+        processors: tuple[ProcessorGauges, ...] = () if gauges is None else gauges.processors
+        assigned: set[tuple[str, str]] = set()
+        for processor in processors:
+            for segment, lag in processor.lag.items():
+                assigned.add((processor.processor, segment))
+                if lag >= 0:
+                    yield Observation(lag, {"processor": processor.processor, "segment": segment})
+        with self._lock:
+            departed = self._assigned - assigned
+            self._assigned = assigned
+        # A series that stopped at its last value would read, next to the new owner's, as a lag nobody has.
+        for processor_name, segment in sorted(departed):
+            yield Observation(0, {"processor": processor_name, "segment": segment})
+
+    def _observe_dead_letters(self, options: CallbackOptions) -> Iterable[Observation]:
+        gauges = self._gauges()
+        for processor in () if gauges is None else gauges.processors:
+            yield Observation(processor.dead_letters, {"processor": processor.processor})
 
     @contextmanager
     def handling(self, h: Handling) -> Iterator[None]:

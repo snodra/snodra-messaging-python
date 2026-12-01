@@ -38,6 +38,7 @@ SCALED: Final = replace(
     status_interval=300.0,
     processor_control_poll=0.05,
     dead_letter_sample=0.1,
+    gauge_sample=0.05,
     dns_refresh=300.0,
 )
 """The shipped timings, shortened for the tests. The status reports and a DNS re-resolution are pushed far away: a test

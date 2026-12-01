@@ -18,6 +18,7 @@ from typing import Final
 
 from snodra._eventstore import MAX_POSITION_BYTES, MAX_SEGMENT_BYTES, SegmentStatus
 from snodra._hubpb import hub_pb2
+from snodra._telemetry import ProcessorGauges
 
 FAILING_WINDOW_MS: Final = 60_000
 """A processor reports ``PROCESSOR_FAILING`` this long after a record exhausted its attempts or its reader reported an
@@ -81,6 +82,26 @@ def bounded_position(position: str | None) -> str:
     if len(position.encode()) > MAX_POSITION_BYTES:
         return ""
     return position
+
+
+_STATE_LABELS: Final = {
+    hub_pb2.PROCESSOR_STARTING: "starting",
+    hub_pb2.PROCESSOR_RUNNING: "running",
+    hub_pb2.PROCESSOR_PAUSED: "paused",
+    hub_pb2.PROCESSOR_FAILING: "failing",
+    hub_pb2.PROCESSOR_STOPPED: "stopped",
+}
+
+
+def processor_gauges(status: hub_pb2.ProcessorStatus) -> ProcessorGauges:
+    """The gauges of one processor from the status this instance reports for it: its state as the hub names it, every
+    assigned segment's lag (``-1`` when unknown) and its dead letters."""
+    return ProcessorGauges(
+        processor=status.name,
+        state=_STATE_LABELS.get(status.state, "starting"),
+        lag={segment.segment: segment.lag for segment in status.segments},
+        dead_letters=status.dead_letters,
+    )
 
 
 def state_of(

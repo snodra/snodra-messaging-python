@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import (
@@ -17,7 +19,7 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import SpanKind, StatusCode
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
-from snodra import Gauges, Handling
+from snodra import Gauges, Handling, ProcessorGauges
 from snodra_observability import SCOPE_NAME, Observability
 
 
@@ -197,3 +199,155 @@ def test_a_failed_handling_marks_its_span() -> None:
     assert span.name == "orders.GetOrder"
     assert span.status.status_code == StatusCode.ERROR
     assert "TimeoutError" in (span.status.description or "")
+
+
+_BOUNDS = (0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0)
+_STATES = ("starting", "running", "paused", "failing", "stopped")
+
+
+def _collect(reader: InMemoryMetricReader) -> dict[str, Any]:
+    data = reader.get_metrics_data()
+    assert data is not None
+    return {m.name: m for rm in data.resource_metrics for sm in rm.scope_metrics for m in sm.metrics}
+
+
+def _points(metric: Any) -> dict[tuple[tuple[str, Any], ...], Any]:
+    return {tuple(sorted((dp.attributes or {}).items())): dp for dp in metric.data.data_points}
+
+
+def _values(metric: Any) -> dict[tuple[tuple[str, Any], ...], Any]:
+    return {key: dp.value for key, dp in _points(metric).items()}
+
+
+def test_event_instruments_have_the_documented_names_units_and_attributes() -> None:
+    reader = InMemoryMetricReader()
+    obs = Observability(meter_provider=MeterProvider(metric_readers=[reader]))
+    assert obs.counts_outbox is True, "the observability package asks the relay for the outbox gauges"
+
+    obs.outbox_published("ok")
+    obs.outbox_published("ok")
+    obs.outbox_published("failed")
+    obs.event_consumed("default", "orders.OrderPlaced", "handled")
+    obs.event_consumed("billing", "other", "skipped")
+    obs.event_handled("default", "orders.OrderPlaced", 0.03)
+    obs.observe_gauges(
+        lambda: Gauges(
+            handlers_in_flight=0,
+            connected_hubs=1,
+            outbox_counted=True,
+            outbox_pending=4,
+            outbox_oldest_age=2.5,
+            processors=(ProcessorGauges(processor="default", state="running", lag={"0": 7, "1": -1}, dead_letters=2),),
+        )
+    )
+    metrics = _collect(reader)
+
+    published = metrics["snodra.outbox.published"]
+    assert isinstance(published.data, Sum)
+    assert published.description == "Outbox send attempts by outcome"
+    assert published.unit == ""
+    assert _values(published) == {(("outcome", "ok"),): 2, (("outcome", "failed"),): 1}
+
+    consumed = metrics["snodra.events.consumed"]
+    assert isinstance(consumed.data, Sum)
+    assert consumed.description == "Records consumed per event processor, by final outcome"
+    assert _values(consumed) == {
+        (("outcome", "handled"), ("processor", "default"), ("type", "orders.OrderPlaced")): 1,
+        (("outcome", "skipped"), ("processor", "billing"), ("type", "other")): 1,
+    }
+
+    duration = metrics["snodra.event.handler.duration"]
+    assert isinstance(duration.data, Histogram)
+    assert duration.unit == "s"
+    assert duration.description == "Stage-1 handling time of a consumed record"
+    ((key, point),) = _points(duration).items()
+    assert key == (("processor", "default"), ("type", "orders.OrderPlaced"))
+    assert isinstance(point, HistogramDataPoint)
+    assert tuple(point.explicit_bounds) == _BOUNDS
+    assert point.count == 1
+    assert abs(point.sum - 0.03) < 1e-9
+
+    pending = metrics["snodra.outbox.pending"]
+    assert isinstance(pending.data, Gauge)
+    assert pending.description == "Outbox documents not yet published (and not given up on)"
+    assert pending.unit == ""
+    assert _values(pending) == {(): 4}
+
+    age = metrics["snodra.outbox.oldest.age"]
+    assert isinstance(age.data, Gauge)
+    assert age.description == "Age of the oldest unpublished outbox document, 0 when none"
+    assert age.unit == "s"
+    assert _values(age) == {(): 2.5}
+
+    state = metrics["snodra.processor.state"]
+    assert isinstance(state.data, Gauge)
+    assert state.description == "1 for the processor's current state"
+    assert {key for key in _values(state)} == {(("processor", "default"), ("state", s)) for s in _STATES}
+
+    lag = metrics["snodra.processor.lag"]
+    assert isinstance(lag.data, Gauge)
+    assert lag.description == "Records behind the head per assigned segment"
+    assert _values(lag) == {(("processor", "default"), ("segment", "0")): 7}, "an unknown lag has no series"
+
+    letters = metrics["snodra.dead.letters"]
+    assert isinstance(letters.data, Gauge)
+    assert letters.description == "Dead letters of the processor (mode collection)"
+    assert _values(letters) == {(("processor", "default"),): 2}
+
+
+def test_processor_state_is_one_for_the_current_state_only() -> None:
+    for current in _STATES:
+        reader = InMemoryMetricReader()
+        obs = Observability(meter_provider=MeterProvider(metric_readers=[reader]))
+        obs.observe_gauges(
+            lambda current=current: Gauges(  # type: ignore[misc]
+                handlers_in_flight=0,
+                connected_hubs=0,
+                processors=(ProcessorGauges(processor="mail", state=current, lag={}, dead_letters=0),),
+            )
+        )
+        values = _values(_collect(reader)["snodra.processor.state"])
+        assert values == {(("processor", "mail"), ("state", s)): (1 if s == current else 0) for s in _STATES}, current
+
+
+def test_the_outbox_series_exist_once_the_relay_counted() -> None:
+    reader = InMemoryMetricReader()
+    obs = Observability(meter_provider=MeterProvider(metric_readers=[reader]))
+    counted = False
+    obs.observe_gauges(lambda: Gauges(handlers_in_flight=0, connected_hubs=0, outbox_counted=counted))
+    metrics = _collect(reader)
+    assert "snodra.outbox.published" not in metrics
+    assert "snodra.outbox.pending" not in metrics
+    assert "snodra.outbox.oldest.age" not in metrics
+
+    counted = True
+    metrics = _collect(reader)
+    assert _values(metrics["snodra.outbox.published"]) == {(("outcome", "ok"),): 0, (("outcome", "failed"),): 0}
+    assert _values(metrics["snodra.outbox.pending"]) == {(): 0}
+    assert _values(metrics["snodra.outbox.oldest.age"]) == {(): 0.0}
+
+
+def test_a_departed_segment_reads_zero_once_then_ends() -> None:
+    reader = InMemoryMetricReader()
+    obs = Observability(meter_provider=MeterProvider(metric_readers=[reader]))
+    lag: dict[str, int] = {"0": 5, "1": -1, "2": 3}
+    obs.observe_gauges(
+        lambda: Gauges(
+            handlers_in_flight=0,
+            connected_hubs=0,
+            processors=(ProcessorGauges(processor="default", state="running", lag=dict(lag), dead_letters=0),),
+        )
+    )
+    first = _values(_collect(reader)["snodra.processor.lag"])
+    assert first == {(("processor", "default"), ("segment", "0")): 5, (("processor", "default"), ("segment", "2")): 3}
+
+    lag = {"0": 4}
+    second = _values(_collect(reader)["snodra.processor.lag"])
+    assert second == {
+        (("processor", "default"), ("segment", "0")): 4,
+        (("processor", "default"), ("segment", "1")): 0,
+        (("processor", "default"), ("segment", "2")): 0,
+    }, "a segment that left reads 0 once"
+
+    third = _values(_collect(reader)["snodra.processor.lag"])
+    assert third == {(("processor", "default"), ("segment", "0")): 4}, "then its series ends"

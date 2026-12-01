@@ -152,7 +152,7 @@ from snodra._store_memory import MemoryStore
 from snodra._stream_client import Stream
 from snodra._subscribe import Subscription
 from snodra._subscription_handler import Updates
-from snodra._telemetry import Gauges, Handling, NoTelemetry, Telemetry
+from snodra._telemetry import Gauges, Handling, NoTelemetry, ProcessorGauges, Telemetry
 from snodra._tls import ClientCertificate, TLSConfig
 from snodra._webhook import WEBHOOK_SECRET_HEADER, WEBHOOK_SIGNATURE_HEADER, verify_webhook, webhook_hmac_hex
 
@@ -247,6 +247,7 @@ __all__ = [
     "ProcessedStore",
     "ProcessorControlState",
     "ProcessorControlStore",
+    "ProcessorGauges",
     "RawJson",
     "RegistrationClosed",
     "Rejected",

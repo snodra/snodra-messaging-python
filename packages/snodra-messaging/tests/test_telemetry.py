@@ -3,19 +3,45 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 import snodra
+from eventhelpers import (
+    Clock,
+    RecordingEventStore,
+    ScriptedEventStore,
+    ScriptedSubscription,
+    assigned,
+    delivery,
+    outbox_entry,
+)
+from eventhelpers import OrderPlaced as Placed
 from fakehub import FakeHub, ack, hub_error
-from helpers import TokenAnswer, eventually, new_app, next_reply, start_app
-from snodra import JsonCodec, NoTelemetry, RetryPolicy, TokenFile, message_type
+from helpers import SCALED, TokenAnswer, eventually, new_app, next_reply, processors_of, start_app
+from snodra import (
+    Capability,
+    Gauges,
+    JsonCodec,
+    MemoryStore,
+    NoTelemetry,
+    ProcessorGauges,
+    RetryPolicy,
+    TokenFile,
+    message_type,
+)
 from snodra._credentials import ClientCredentialsSource, TokenError
 from snodra._errors import HubError, error_from_wire
+from snodra._eventstore import EventHeaders, Failed, OutgoingEvent, Rejected, SegmentStatus
 from snodra._hubpb import hub_pb2
+from snodra._outbox import OutboxCount, OutboxRelay, OutboxSettings
+from snodra._status import processor_gauges
+from snodra._store import AppendListener, OutboxEntry, OutboxStore, Tx
 from snodra._telemetry import request_outcome
+from snodra._timings import Timings
 
 
 def coded(code: int) -> HubError:
@@ -78,6 +104,18 @@ class TelemetryRecorder(NoTelemetry):
         self.gauge_reader: Any = None
         self.injected: list[dict[str, str]] = []
         self.inject_callback: Any = None
+        self.published: list[str] = []
+        self.consumed: list[tuple[str, str, str]] = []
+        self.handled: list[tuple[str, str, float]] = []
+
+    def outbox_published(self, outcome: str) -> None:
+        self.published.append(outcome)
+
+    def event_consumed(self, processor: str, type_: str, outcome: str) -> None:
+        self.consumed.append((processor, type_, outcome))
+
+    def event_handled(self, processor: str, type_: str, seconds: float) -> None:
+        self.handled.append((processor, type_, seconds))
 
     def request_done(self, kind: str, type_: str, outcome: str, seconds: float) -> None:
         self.requests.append(RequestRecord(kind, type_, outcome, seconds))
@@ -466,3 +504,431 @@ async def test_buggy_telemetry_does_not_crash(hub: FakeHub, token_endpoint: Any)
     reply = await next_reply(s)
     assert reply.request_id == "req-buggy"
     assert JsonCodec().decode(reply.payload, OrderPlaced) == OrderPlaced("o-1")
+
+
+# ---- outbox, event and processor metrics ---------------------------------------------------------------------------
+
+
+def _relay_settings(*, max_attempts: int = 5) -> OutboxSettings:
+    return OutboxSettings(
+        source="snodra.events",
+        service="orders-service",
+        poll_interval=0.01,
+        batch_size=10,
+        max_attempts=max_attempts,
+        lease=60.0,
+    )
+
+
+def _event_timings(**changes: object) -> Timings:
+    values: dict[str, object] = {
+        "event_handler_backoff": 0.01,
+        "event_resubscribe_min": 0.01,
+        "event_resubscribe_max": 0.02,
+        "event_resubscribe_stable": 0.05,
+        "gauge_sample": 0.02,
+    }
+    values.update(changes)
+    return replace(SCALED, **values)  # type: ignore[arg-type]
+
+
+class CountingOutbox:
+    """An outbox that counts the queries of the outbox gauges (``pending`` and ``oldest_pending``)."""
+
+    def __init__(self, inner: OutboxStore) -> None:
+        self._inner = inner
+        self.counts = 0
+
+    async def append(self, entry: OutboxEntry, *, tx: Tx | None = None) -> None:
+        await self._inner.append(entry, tx=tx)
+
+    async def append_now(self, entry: OutboxEntry) -> None:
+        await self._inner.append_now(entry)
+
+    async def claim(self, owner: str, lease: float, limit: int) -> list[OutboxEntry]:
+        return await self._inner.claim(owner, lease, limit)
+
+    async def mark_sent(self, ids: Sequence[str]) -> None:
+        await self._inner.mark_sent(ids)
+
+    async def mark_attempt_failed(self, entry_id: str, error: str) -> None:
+        await self._inner.mark_attempt_failed(entry_id, error)
+
+    async def mark_failed(self, entry_id: str, error: str) -> None:
+        await self._inner.mark_failed(entry_id, error)
+
+    async def purge(self, sent_before_ms: int) -> int:
+        return await self._inner.purge(sent_before_ms)
+
+    async def pending(self) -> int:
+        self.counts += 1
+        return await self._inner.pending()
+
+    def on_append(self, wake: Callable[[], None]) -> AppendListener:
+        return self._inner.on_append(wake)
+
+    async def oldest_pending(self) -> int | None:
+        self.counts += 1
+        return await self._inner.oldest_pending()
+
+
+def _refuse(event: OutgoingEvent) -> None:
+    raise Failed("the broker is down")
+
+
+async def _refuse_async(event: OutgoingEvent) -> None:
+    raise Failed("the broker is down")
+
+
+async def _subscribed(app: snodra.App, events: ScriptedEventStore, count: int = 1) -> list[ScriptedSubscription]:
+    await app.start()
+    await eventually(lambda: len(events.subscriptions) >= count)
+    return events.subscriptions
+
+
+async def _acked(sub: ScriptedSubscription, count: int = 1) -> None:
+    await eventually(lambda: len(sub.acks) >= count)
+
+
+def _event_app(
+    hub: FakeHub, rec: TelemetryRecorder, **settings: Any
+) -> tuple[snodra.App, MemoryStore, ScriptedEventStore]:
+    store = MemoryStore()
+    events = ScriptedEventStore()
+    values: dict[str, Any] = {"outbox_enabled": False, "consumer_max_attempts": 1, "_timings": _event_timings()}
+    values.update(settings)
+    app = new_app(hub, store=store, event_store=events, telemetry=rec, **values)
+    return app, store, events
+
+
+async def test_a_published_entry_is_counted_ok_and_a_failed_send_failed() -> None:
+    store = MemoryStore()
+    events = RecordingEventStore()
+    events.failures.extend([None, Failed("the broker is down"), Rejected("too large")])
+    rec = TelemetryRecorder()
+    relay = OutboxRelay(store.outbox, events, _relay_settings(), telemetry=rec)
+    for number in (1, 2):
+        await store.outbox.append(outbox_entry(number))
+
+    assert await relay.relay_once() == 1
+    assert rec.published == ["ok", "failed"], "one count per send attempt; the failure ends the batch"
+    assert await relay.relay_once() == 0
+    assert rec.published == ["ok", "failed", "failed"], "a rejected send is a failed attempt too"
+    assert await store.outbox.pending() == 0
+
+
+async def test_a_send_without_an_answer_and_a_send_cut_by_shutdown_count_failed() -> None:
+    store = MemoryStore()
+    events = RecordingEventStore()
+    events.block = asyncio.Event()
+    rec = TelemetryRecorder()
+    relay = OutboxRelay(store.outbox, events, _relay_settings(), telemetry=rec, send_timeout=0.05)
+    await store.outbox.append(outbox_entry(1))
+    assert await relay.relay_once() == 0
+    assert rec.published == ["failed"]
+
+    store = MemoryStore()
+    await store.outbox.append(outbox_entry(2))
+    relay = OutboxRelay(store.outbox, events, _relay_settings(), telemetry=rec)
+    events.published.clear()
+    task = relay.start()
+    await asyncio.wait_for(events.published.wait(), 1.0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert rec.published == ["failed", "failed"]
+
+
+async def _relay_counting(asks: bool, clock: Clock) -> tuple[OutboxRelay, CountingOutbox]:
+    """Runs a relay whose sends all fail (the two entries stay pending) for a telemetry that asks or not."""
+    store = MemoryStore()
+    outbox = CountingOutbox(store.outbox)
+    events = RecordingEventStore()
+    events.on_publish = _refuse
+    rec = TelemetryRecorder()
+    rec.counts_outbox = asks
+    relay = OutboxRelay(
+        outbox, events, _relay_settings(max_attempts=1000), telemetry=rec, clock=clock, count_interval=0.01
+    )
+    await outbox.append(outbox_entry(1, created_at_ms=clock.now_ms - 3000))
+    await outbox.append(outbox_entry(2, created_at_ms=clock.now_ms - 1000))
+    task = relay.start()
+    try:
+        await eventually(lambda: events.attempts >= 3)
+        if asks:
+            await eventually(lambda: relay.outbox_count is not None)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    return relay, outbox
+
+
+async def test_the_relay_counts_the_outbox_only_for_a_telemetry_that_asks() -> None:
+    clock = Clock()
+    relay, outbox = await _relay_counting(False, clock)
+    assert relay.outbox_count is None
+    assert outbox.counts == 0, "a telemetry that does not ask never makes the relay query the outbox"
+
+    relay, outbox = await _relay_counting(True, clock)
+    assert relay.outbox_count == OutboxCount(pending=2, oldest_ms=clock.now_ms - 3000)
+    assert outbox.counts >= 2
+
+
+async def test_gauges_carry_the_outbox_and_every_processor(hub: FakeHub) -> None:
+    clock = Clock()
+    store = MemoryStore()
+    outbox = CountingOutbox(store.outbox)
+    store.outbox = outbox
+    events = ScriptedEventStore()
+    rec = TelemetryRecorder()
+    rec.counts_outbox = True
+    app = new_app(hub, store=store, event_store=events, telemetry=rec, _clock=clock, _timings=_event_timings())
+
+    @app.event_handler
+    async def on_placed(event: Placed) -> None:
+        pass
+
+    @app.event_handler(processor="billing")
+    async def bill(event: Placed) -> None:
+        pass
+
+    await outbox.append(outbox_entry(1, created_at_ms=clock.now_ms - 3000))
+    await outbox.append(outbox_entry(2, created_at_ms=clock.now_ms - 1000))
+    subs = await _subscribed(app, events, 2)
+    by_processor = {spec.name.rsplit(".", 1)[-1]: sub for spec, sub in zip(events.specs, subs, strict=True)}
+    default = by_processor["default"]
+    default.segments = lambda: [SegmentStatus("0", lag=4), SegmentStatus("1")]  # type: ignore[method-assign]
+    default.queue.put_nowait(assigned("0", "1"))
+
+    def ready() -> bool:
+        g: Gauges = rec.gauge_reader()
+        return g.outbox_counted and any(p.state == "running" for p in g.processors)
+
+    await eventually(ready)
+    g: Gauges = rec.gauge_reader()
+    assert (g.outbox_pending, g.outbox_oldest_age) == (2, 3.0)
+    assert sorted(g.processors, key=lambda p: p.processor) == [
+        ProcessorGauges(processor="billing", state="starting", lag={}, dead_letters=0),
+        ProcessorGauges(processor="default", state="running", lag={"0": 4, "1": -1}, dead_letters=0),
+    ]
+
+    counted = outbox.counts
+    for _ in range(20):
+        rec.gauge_reader()
+    assert outbox.counts == counted, "reading the gauges never queries a store"
+
+
+async def test_an_app_whose_telemetry_does_not_ask_never_counts_the_outbox(hub: FakeHub) -> None:
+    store = MemoryStore()
+    outbox = CountingOutbox(store.outbox)
+    store.outbox = outbox
+    events = ScriptedEventStore()
+    events.publish = _refuse_async  # type: ignore[method-assign]
+    rec = TelemetryRecorder()
+    app = new_app(
+        hub, store=store, event_store=events, telemetry=rec, outbox_poll_interval=0.01, _timings=_event_timings()
+    )
+
+    @app.event_handler
+    async def on_placed(event: Placed) -> None:
+        pass
+
+    await outbox.append(outbox_entry(1))
+    await _subscribed(app, events)
+    await eventually(lambda: len(rec.published) >= 3)
+    assert outbox.counts == 0
+    assert rec.gauge_reader().outbox_counted is False
+
+
+async def test_a_handled_event_is_counted_and_timed(hub: FakeHub) -> None:
+    rec = TelemetryRecorder()
+    app, _, events = _event_app(hub, rec)
+
+    @app.event_handler
+    async def on_placed(event: Placed) -> None:
+        await asyncio.sleep(0.02)
+
+    (sub,) = await _subscribed(app, events)
+    sub.deliver(delivery())
+    await _acked(sub)
+    assert rec.consumed == [("default", "orders.OrderPlaced", "handled")]
+    ((processor, type_, seconds),) = rec.handled
+    assert (processor, type_) == ("default", "orders.OrderPlaced")
+    assert 0.02 <= seconds < 5.0
+
+
+async def test_a_duplicate_a_skipped_version_a_failure_and_a_parked_record_are_counted(hub: FakeHub) -> None:
+    rec = TelemetryRecorder()
+    app, _, events = _event_app(hub, rec)
+
+    @app.event_handler
+    async def on_placed(event: Placed) -> None:
+        if event.order_id == "bad":
+            raise RuntimeError("boom")
+
+    (sub,) = await _subscribed(app, events)
+    sub.deliver(delivery(event_id="e-1", position="0"))
+    sub.deliver(delivery(event_id="e-1", position="1"))  # the marker exists
+    sub.deliver(delivery(event_id="e-2", position="2", headers={EventHeaders.SCHEMA_VERSION: "2"}))
+    sub.deliver(delivery(event_id="e-3", position="3", payload=b'{"orderId":"bad"}'))
+    sub.deliver(delivery(event_id="e-4", position="4", payload=b"[]"))  # invalid: not a JSON object
+    sub.deliver(delivery(event_id="e-3", position="3", payload=b'{"orderId":"bad"}'))  # its letter exists
+    await _acked(sub, 6)
+    placed = "orders.OrderPlaced"
+    assert rec.consumed == [
+        ("default", placed, "handled"),
+        ("default", placed, "duplicate"),
+        ("default", placed, "skipped"),
+        ("default", placed, "parked"),
+        ("default", placed, "parked"),
+        ("default", placed, "duplicate"),
+    ]
+    assert [(p, t) for p, t, _ in rec.handled] == [("default", placed)] * 4, (
+        "every attempt of stage 1 is timed, the one that found the marker too; a skipped or invalid record is not"
+    )
+
+    logged = TelemetryRecorder()
+    app_log, _, events_log = _event_app(hub, logged, dead_letter_mode="log", consumer_max_attempts=2)
+
+    @app_log.event_handler
+    async def failing(event: Placed) -> None:
+        raise RuntimeError("boom")
+
+    (sub_log,) = await _subscribed(app_log, events_log)
+    sub_log.deliver(delivery(event_id="e-5", position="0"))
+    sub_log.deliver(delivery(event_id="e-6", position="1", payload=b"[]"))
+    await _acked(sub_log, 2)
+    assert logged.consumed == [("default", placed, "failed"), ("default", placed, "failed")]
+    assert len(logged.handled) == 2, "both attempts are timed"
+
+
+async def test_an_unhandled_type_is_counted_as_other(hub: FakeHub) -> None:
+    rec = TelemetryRecorder()
+    app, _, events = _event_app(hub, rec)
+
+    @app.event_handler
+    async def on_placed(event: Placed) -> None:
+        pass
+
+    (sub,) = await _subscribed(app, events)
+    sub.deliver(delivery(type_="orders.SomethingElse", event_id="e-1", position="0"))
+    sub.deliver(delivery(type_=None, event_id="e-2", position="1"))
+    sub.deliver(delivery(type_="  ", event_id="e-3", position="2"))
+    await _acked(sub, 3)
+    assert rec.consumed == [
+        ("default", "other", "skipped"),
+        ("default", "other", "parked"),
+        ("default", "other", "parked"),
+    ]
+    assert rec.handled == []
+
+
+async def test_a_record_whose_dead_letter_failed_counts_once_on_its_redelivery(hub: FakeHub) -> None:
+    rec = TelemetryRecorder()
+    app, _, events = _event_app(hub, rec, dead_letter_mode="event-store")
+    events.capabilities = frozenset({Capability.REPLAY, Capability.NATIVE_DEAD_LETTER})
+    publishes: list[OutgoingEvent] = []
+
+    async def publish(event: OutgoingEvent) -> None:
+        publishes.append(event)
+        if len(publishes) == 1:
+            raise Failed("the dead-letter source is down")
+
+    events.publish = publish  # type: ignore[method-assign]
+
+    @app.event_handler
+    async def on_placed(event: Placed) -> None:
+        raise RuntimeError("boom")
+
+    (sub,) = await _subscribed(app, events)
+    sub.deliver(delivery())
+    await eventually(lambda: len(sub.redeliveries) == 1)
+    assert rec.consumed == [], "a record left for its redelivery counts nothing yet"
+    sub.deliver(delivery())
+    await _acked(sub)
+    assert rec.consumed == [("default", "orders.OrderPlaced", "parked")]
+    assert len(rec.handled) == 1, "the redelivery runs the dead-letter work, not the handlers"
+
+
+async def test_every_processor_state_reaches_the_gauges(hub: FakeHub) -> None:
+    rec = TelemetryRecorder()
+    app, _, events = _event_app(hub, rec, dead_letter_mode="log")
+
+    @app.event_handler
+    async def on_placed(event: Placed) -> None:
+        raise RuntimeError("boom")
+
+    def state() -> str | None:
+        processors = rec.gauge_reader().processors
+        return processors[0].state if processors else None
+
+    (sub,) = await _subscribed(app, events)
+    await eventually(lambda: state() == "starting")
+    sub.queue.put_nowait(assigned("0"))
+    await eventually(lambda: state() == "running")
+    await processors_of(app).pause("default")
+    await eventually(lambda: state() == "paused")
+    await processors_of(app).resume("default")
+    await eventually(lambda: state() == "running")
+    sub.deliver(delivery())
+    await _acked(sub)
+    await eventually(lambda: state() == "failing")
+    await processors_of(app).stop()  # no control poll starts it again
+    await processors_of(app).set_running("default", False)
+    await eventually(lambda: state() == "stopped")
+
+
+async def test_a_raising_telemetry_does_not_stop_the_events(hub: FakeHub) -> None:
+    class Raising(NoTelemetry):
+        @property
+        def counts_outbox(self) -> bool:  # type: ignore[override]
+            raise RuntimeError("boom: counts_outbox")
+
+        def outbox_published(self, outcome: str) -> None:
+            raise RuntimeError("boom: outbox_published")
+
+        def event_consumed(self, processor: str, type_: str, outcome: str) -> None:
+            raise RuntimeError("boom: event_consumed")
+
+        def event_handled(self, processor: str, type_: str, seconds: float) -> None:
+            raise RuntimeError("boom: event_handled")
+
+    store = MemoryStore()
+    events = ScriptedEventStore()
+    sent: list[OutgoingEvent] = []
+
+    async def publish(event: OutgoingEvent) -> None:
+        sent.append(event)
+
+    events.publish = publish  # type: ignore[method-assign]
+    app = new_app(hub, store=store, event_store=events, telemetry=Raising(), _timings=_event_timings())
+
+    @app.event_handler
+    async def on_placed(event: Placed) -> None:
+        pass
+
+    await store.outbox.append(outbox_entry(1))
+    (sub,) = await _subscribed(app, events)
+    sub.deliver(delivery())
+    await _acked(sub)
+    await eventually(lambda: len(sent) == 1)
+
+
+def test_the_processor_gauges_name_each_state() -> None:
+    states = {
+        hub_pb2.PROCESSOR_STARTING: "starting",
+        hub_pb2.PROCESSOR_RUNNING: "running",
+        hub_pb2.PROCESSOR_PAUSED: "paused",
+        hub_pb2.PROCESSOR_FAILING: "failing",
+        hub_pb2.PROCESSOR_STOPPED: "stopped",
+    }
+    for value, label in states.items():
+        status = hub_pb2.ProcessorStatus(
+            name="default",
+            state=value,
+            dead_letters=3,
+            segments=[hub_pb2.SegmentStatus(segment="0", lag=7), hub_pb2.SegmentStatus(segment="1", lag=-1)],
+        )
+        assert processor_gauges(status) == ProcessorGauges(
+            processor="default", state=label, lag={"0": 7, "1": -1}, dead_letters=3
+        )

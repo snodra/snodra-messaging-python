@@ -15,6 +15,10 @@ relay, sends them one after the other, and marks each sent once the event store 
   marker. Nothing is lost.
 - **Woken or polling.** A committed append may wake the relay through :meth:`OutboxStore.on_append`; otherwise it polls
   every ``poll_interval``. A full batch is followed by the next poll at once.
+- **Metrics.** Every send attempt goes to the telemetry (``ok`` or ``failed``). When the telemetry asks for the outbox
+  gauges (``counts_outbox``), the relay counts the outbox after a poll, at most every ``count_interval``: the pending
+  entries, whichever instance holds them, and the oldest one's creation time (:attr:`OutboxRelay.outbox_count`). The
+  gauges read that count, so an export never touches the store.
 
 See https://snodra.damoreira.com/docs/library-authors/writing-a-library/#level-2-events (Relay) and
 https://snodra.damoreira.com/docs/library-authors/message-store-add-ons/#the-rule.
@@ -24,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final
@@ -32,6 +37,7 @@ from snodra._events import outgoing_event
 from snodra._eventstore import EventStore, Failed, Invalid, Rejected
 from snodra._ids import new_id
 from snodra._store import OutboxStore, now_ms
+from snodra._telemetry import NoTelemetry, Telemetry
 
 log = logging.getLogger(__name__)
 
@@ -50,6 +56,19 @@ lease no longer than it.
 """
 
 # TODO(spec-gap): SG-19
+
+OUTBOX_COUNT_INTERVAL: Final = 5.0
+"""The relay counts the outbox for its gauges at most this often (seconds)."""
+
+
+@dataclass(frozen=True, slots=True)
+class OutboxCount:
+    """The outbox as the relay last counted it."""
+
+    pending: int
+    """The entries neither sent nor given up, whichever instance holds them."""
+    oldest_ms: int | None
+    """``created_at_ms`` of the oldest of them; ``None`` when none is pending."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,6 +101,8 @@ class OutboxRelay:
         send_timeout: float = OUTBOX_SEND_TIMEOUT,
         clock: Callable[[], int] | None = None,
         owner: str | None = None,
+        telemetry: Telemetry | None = None,
+        count_interval: float = OUTBOX_COUNT_INTERVAL,
     ) -> None:
         if settings.batch_size < 1:
             raise ValueError(f"the outbox batch size must be at least 1, got {settings.batch_size}")
@@ -91,6 +112,8 @@ class OutboxRelay:
             raise ValueError(f"the outbox poll interval must be positive, got {settings.poll_interval}")
         if send_timeout <= 0:
             raise ValueError(f"the outbox send timeout must be positive, got {send_timeout}")
+        if count_interval <= 0:
+            raise ValueError(f"the outbox count interval must be positive, got {count_interval}")
         if settings.lease <= send_timeout:
             raise ValueError(f"the outbox lease ({settings.lease:g} s) must be longer than a send ({send_timeout:g} s)")
         self._outbox = outbox
@@ -99,11 +122,26 @@ class OutboxRelay:
         self._send_timeout = send_timeout
         self._clock = now_ms if clock is None else clock
         self._owner = new_id() if owner is None else owner
+        self._telemetry: Telemetry = NoTelemetry() if telemetry is None else telemetry
+        self._count_interval = count_interval
+        self._count: OutboxCount | None = None
 
     @property
     def owner(self) -> str:
         """This relay's claim id."""
         return self._owner
+
+    @property
+    def outbox_count(self) -> OutboxCount | None:
+        """The outbox as last counted for the gauges; ``None`` before the first count (and always when the telemetry
+        does not ask for it)."""
+        return self._count
+
+    async def count(self) -> None:
+        """Counts the pending entries and reads the oldest one's creation time, for the gauges."""
+        pending = await self._outbox.pending()
+        oldest = await self._outbox.oldest_pending()
+        self._count = OutboxCount(pending=pending, oldest_ms=oldest)
 
     def start(self) -> asyncio.Task[None]:
         """Runs the relay until the task is cancelled."""
@@ -119,6 +157,8 @@ class OutboxRelay:
             loop.call_soon_threadsafe(wake.set)
 
         listener = None
+        counts = self._telemetry.counts_outbox
+        next_count = time.monotonic()
         try:
             try:
                 listener = self._outbox.on_append(woken)
@@ -135,6 +175,16 @@ class OutboxRelay:
                 except Exception as error:
                     log.warning("the outbox relay poll failed: %s", error)
                     sent = 0
+                if counts and time.monotonic() >= next_count:
+                    next_count = time.monotonic() + self._count_interval
+                    try:
+                        await self.count()
+                    except asyncio.CancelledError as error:
+                        if _cancelling():
+                            raise
+                        log.debug("counting the pending outbox entries failed, keeping the last count: %s", error)
+                    except Exception as error:
+                        log.debug("counting the pending outbox entries failed, keeping the last count: %s", error)
                 if sent >= self._settings.batch_size:
                     continue
                 try:
@@ -170,12 +220,14 @@ class OutboxRelay:
                     await self._events.publish(event)
             except asyncio.CancelledError as error:
                 if _cancelling():
+                    self._telemetry.outbox_published("failed")
                     raise
                 failure = error
             except TimeoutError:
                 failure = Failed(f"no answer from the event store within {self._send_timeout:g} s")
             except Exception as error:
                 failure = error
+            self._telemetry.outbox_published("ok" if failure is None else "failed")
             if failure is None:
                 await self._outbox.mark_sent([entry.id])
                 sent += 1

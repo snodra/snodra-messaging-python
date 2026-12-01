@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
-from dataclasses import dataclass
-from typing import Protocol
+from dataclasses import dataclass, field
+from typing import Final, Protocol
 
 from snodra._errors import (
     DecodeError,
@@ -21,16 +21,56 @@ from snodra._errors import (
 
 _log = logging.getLogger("snodra.telemetry")
 
+OTHER_TYPE: Final = "other"
+"""The ``type`` of a consumed record whose type the processor does not handle (or that has none): it keeps the label
+set bounded."""
+
+CONSUMED_OUTCOMES: Final = ("handled", "duplicate", "skipped", "failed", "parked")
+"""The final outcomes of a record in one event processor (:meth:`Telemetry.event_consumed`)."""
+
+PROCESSOR_STATES: Final = ("starting", "running", "paused", "failing", "stopped")
+"""The states of an event processor (:attr:`ProcessorGauges.state`), as the hub names them."""
+
+
+@dataclass(frozen=True)
+class ProcessorGauges:
+    """One started event processor's gauges, as its status last reported them."""
+
+    processor: str
+    """The processor's name."""
+
+    state: str
+    """Its state, one of :data:`PROCESSOR_STATES`."""
+
+    lag: Mapping[str, int]
+    """Every segment assigned to this instance with its lag: the records not acknowledged yet, ``-1`` when unknown."""
+
+    dead_letters: int
+    """Its dead letters in mode ``collection`` as last counted, 0 in the other modes."""
+
 
 @dataclass(frozen=True)
 class Gauges:
-    """The gauges of an app at one moment."""
+    """The gauges of an app at one moment, read from memory only."""
 
     handlers_in_flight: int
     """Incoming requests from the hubs currently being handled or waiting for a handler permit."""
 
     connected_hubs: int
     """Hubs with an acknowledged stream."""
+
+    outbox_counted: bool = False
+    """Whether the outbox relay has counted the outbox (only for a telemetry whose ``counts_outbox`` is true, and only
+    while the relay runs): the two outbox gauges mean nothing before."""
+
+    outbox_pending: int = 0
+    """The outbox entries neither sent nor given up, whichever instance holds them, as the relay last counted them."""
+
+    outbox_oldest_age: float = 0.0
+    """The age in seconds of the oldest of them now, from its creation time as the relay last read it; 0 when none."""
+
+    processors: tuple[ProcessorGauges, ...] = field(default=())
+    """Every processor this instance started, as last sampled."""
 
 
 @dataclass(frozen=True)
@@ -79,6 +119,24 @@ class Telemetry(Protocol):
     def inject(self, headers: dict[str, str]) -> None:
         """Injects trace context into headers about to be sent (may set ``traceparent`` and ``tracestate``)."""
 
+    def outbox_published(self, outcome: str) -> None:
+        """One send attempt of the outbox relay: ``ok`` when the event store took the event, else ``failed`` (a
+        refusal, a failure, no answer in time, or a send cut by the shutdown)."""
+
+    def event_consumed(self, processor: str, type_: str, outcome: str) -> None:
+        """One record's final outcome in one event processor, once per record: ``handled``, ``duplicate``,
+        ``skipped``, ``failed`` or ``parked`` (:data:`CONSUMED_OUTCOMES`). ``type_`` is the record's type when the
+        processor handles it, else :data:`OTHER_TYPE`."""
+
+    def event_handled(self, processor: str, type_: str, seconds: float) -> None:
+        """One attempt of a processor's handlers for a delivered record (its transaction, marker and handlers),
+        whether the handlers ran, failed or found the marker."""
+
+    @property
+    def counts_outbox(self) -> bool:
+        """Whether the outbox gauges are wanted: the relay then counts the outbox in the message store, at most every
+        5 seconds (two queries). Read once, when the relay starts."""
+
 
 class NoTelemetry:
     """The default :class:`Telemetry`: reports nothing, allocates nothing and reads no clock.
@@ -106,6 +164,18 @@ class NoTelemetry:
 
     def inject(self, headers: dict[str, str]) -> None:
         pass
+
+    def outbox_published(self, outcome: str) -> None:
+        pass
+
+    def event_consumed(self, processor: str, type_: str, outcome: str) -> None:
+        pass
+
+    def event_handled(self, processor: str, type_: str, seconds: float) -> None:
+        pass
+
+    counts_outbox: bool = False
+    """No outbox gauges: the relay never counts the outbox."""
 
 
 class _GuardedTelemetry:
@@ -157,6 +227,32 @@ class _GuardedTelemetry:
             self._inner.inject(headers)
         except Exception:
             _log.warning("telemetry.inject failed", exc_info=True)
+
+    def outbox_published(self, outcome: str) -> None:
+        try:
+            self._inner.outbox_published(outcome)
+        except Exception:
+            _log.warning("telemetry.outbox_published failed", exc_info=True)
+
+    def event_consumed(self, processor: str, type_: str, outcome: str) -> None:
+        try:
+            self._inner.event_consumed(processor, type_, outcome)
+        except Exception:
+            _log.warning("telemetry.event_consumed failed", exc_info=True)
+
+    def event_handled(self, processor: str, type_: str, seconds: float) -> None:
+        try:
+            self._inner.event_handled(processor, type_, seconds)
+        except Exception:
+            _log.warning("telemetry.event_handled failed", exc_info=True)
+
+    @property
+    def counts_outbox(self) -> bool:
+        try:
+            return bool(self._inner.counts_outbox)
+        except Exception:
+            _log.warning("telemetry.counts_outbox failed", exc_info=True)
+            return False
 
     @contextmanager
     def handling(self, h: Handling) -> Iterator[None]:

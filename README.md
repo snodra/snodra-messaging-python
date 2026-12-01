@@ -86,7 +86,10 @@ retries and timeouts.
 - **Credentials and identity**: a token (static, or a file read again), an OAuth2 JWT (renewed) or a client
   certificate (rolled over to a renewed pair); the caller's token verified against the issuer's keys, and guards on
   handlers.
-- **Telemetry** behind an interface, with an OpenTelemetry implementation in the separate `snodra-messaging-observability` package.
+- **Telemetry** behind an interface, with an OpenTelemetry implementation in the separate `snodra-messaging-observability` package:
+  the hub client's calls, connections and credentials; every outbox send attempt and the outbox's backlog; each
+  consumed record's final outcome per processor and its handlers' time; each processor's state, lag per segment and
+  dead letters. Every label comes from a bounded set (an event type a processor does not handle is `other`).
 - **Checked by tests anyone can run**: the 39 checks of the conformance runner, the event-store and message-store
   kits on every add-on, and an interop run in which one saga continues across services on shared stores.
 
