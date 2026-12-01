@@ -1493,3 +1493,60 @@ async def test_an_idempotent_event_handler_needs_the_external_calls_port_at_star
 
     with pytest.raises(ConfigurationError, match=r"idempotent event handler.*external calls"):
         await app.start()
+
+
+async def test_a_dead_letter_retry_does_not_run_a_succeeded_body_again(hub: FakeHub) -> None:
+    from snodra import DeadLetter, DeadLetterError, DeadLetterReason
+    from snodra._deadletters import DeadLetters
+
+    store = MemoryStore()
+    now = now_ms()
+    # The body ran and its record says so; the processor's transaction then failed and the event was parked.
+    assert await store.external.insert(
+        ExternalCall(
+            key="stamp:j1",
+            status=ExternalCallStatus.IN_PROGRESS,
+            attempts=1,
+            updated_at_ms=now,
+            lease_until_ms=now + 600_000,
+            owner="first-call",
+        )
+    )
+    assert await store.external.succeed("stamp:j1", "first-call", "{}", now)
+    app = new_app(hub, store=store, event_store=MemoryEventStore(), outbox_enabled=False)
+    bodies = 0
+
+    @app.idempotent_event_handler(key=_stamp_key)
+    async def stamp(event: Stamp) -> None:
+        nonlocal bodies
+        bodies += 1
+
+    letter = DeadLetter(
+        id="default:snodra.events:0:7",
+        processor="default",
+        source="snodra.events",
+        segment="0",
+        position="7",
+        key="j1",
+        event_id="e-7",
+        event_type="test.Stamp",
+        headers={"type": "test.Stamp", "id": "e-7", "correlationId": "c-1", "userId": ""},
+        payload=b'{"jobId":"j1"}',
+        reason=DeadLetterReason.HANDLER_FAILED,
+        error=DeadLetterError.new("RuntimeError", "the other handler failed"),
+        blocked_by=None,
+        attempts=5,
+        parked_at_ms=now,
+        last_attempt_at_ms=now,
+        expire_at_ms=now + 86_400_000,
+        replay=False,
+    )
+    await store.dead_letters.park(letter)
+    admin = DeadLetters("collection", store, app._events, app._codec, {"default"}, lambda: now)
+
+    outcome = await admin.retry(letter.id)
+
+    assert outcome.result == "Retried"
+    assert bodies == 0, "the record answered: the body did not run again"
+    assert await store.dead_letters.get(letter.id) is None
+    assert await store.processed.exists("processor:default:e-7")

@@ -560,3 +560,70 @@ def test_the_names_are_public() -> None:
     assert "secret" not in repr(record), "a record's repr names the payload's size, never its bytes"
     assert hash(record) == hash(ExternalRecord(TOPIC, None, MappingProxyType({"a": "b"}), b'{"secret":1}', "0", "5"))
     assert TranslatedEvent(Replied("j", "s")).dedupe_key is None
+
+
+async def _idempotent_app(hub: Any, store: MemoryStore) -> tuple[App, PartnerTopic, list[str]]:
+    """A source whose records reach an idempotent event handler keyed by the job."""
+    app = new_app(
+        hub,
+        store=store,
+        event_store=MemoryEventStore(),
+        outbox_enabled=False,
+        consumer_enabled=False,
+        consumer_max_attempts=2,
+        _timings=FAST,
+    )
+    partner = PartnerTopic(MemoryEventStore(segments=1))
+    bodies: list[str] = []
+
+    @app.idempotent_event_handler(key=lambda event, info: f"reply:{event.job_id}")
+    async def print_reply(event: Replied) -> None:
+        bodies.append(event.job_id)
+
+    app.external_source("printer", partner)(Translator())
+    await app.start()
+    return app, partner, bodies
+
+
+async def test_a_partner_record_reaches_an_idempotent_handler_once_per_key(hub: Any) -> None:
+    store = MemoryStore()
+    _application, partner, bodies = await _idempotent_app(hub, store)
+
+    await partner.produce({"jobId": "j1", "status": "done"})
+    await partner.produce({"jobId": "j1", "status": "done"})  # another record, the same key
+    await eventually(lambda: partner.acked == ["0@0", "0@1"], within=5.0)
+
+    assert bodies == ["j1"], "the second record found the record of the first"
+    record = await store.external.find("reply:j1")
+    assert record is not None
+    assert record.status.value == "SUCCEEDED"
+
+
+async def test_a_partner_record_whose_call_is_in_progress_is_skipped(hub: Any) -> None:
+    """The documented limit: a record read again while an earlier, cancelled body's record is still in progress within
+    its lease fails as in progress on every attempt and is skipped, its offset committed."""
+    from snodra import ExternalCall, ExternalCallStatus
+    from snodra._store import now_ms
+
+    store = MemoryStore()
+    now = now_ms()
+    await store.external.insert(
+        ExternalCall(
+            key="reply:j1",
+            status=ExternalCallStatus.IN_PROGRESS,
+            attempts=1,
+            updated_at_ms=now,
+            lease_until_ms=now + 600_000,
+            owner="a-cancelled-body",
+        )
+    )
+    _application, partner, bodies = await _idempotent_app(hub, store)
+
+    await partner.produce({"jobId": "j1", "status": "done"})
+    await eventually(lambda: partner.acked == ["0@0"], within=5.0)
+
+    assert bodies == [], "the body never ran"
+    record = await store.external.find("reply:j1")
+    assert record is not None
+    assert record.status is ExternalCallStatus.IN_PROGRESS, "the outcome stays unknown"
+    assert not await store.processed.exists("processor:default:printer:0:0")
