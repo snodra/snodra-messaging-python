@@ -33,6 +33,7 @@ from snodra._events import EventHeaders
 from snodra._local_dispatch import LocalEventDispatcher, LocalOutcome
 from snodra._messages import type_version
 from snodra._saga import COMMAND_FAILED_TYPE, SagaCommandFailed
+from snodra._telemetry import NoTelemetry, Telemetry
 
 log = logging.getLogger(__name__)
 
@@ -98,18 +99,19 @@ class NoticeDispatcher:
     """Runs a failure notice through the local dispatch (the ordinary handlers, then the saga runtime), once per notice
     id."""
 
-    def __init__(self, *, local: LocalEventDispatcher, codec: Codec) -> None:
+    def __init__(self, *, local: LocalEventDispatcher, codec: Codec, telemetry: Telemetry | None = None) -> None:
         self._local = local
         self._codec = codec
+        self._telemetry: Telemetry = NoTelemetry() if telemetry is None else telemetry
 
     async def dispatch(self, notice: SagaCommandFailed, command_headers: Mapping[str, str]) -> bool:
         """Delivers the notice; true when it is settled (the relay clears it), and a raise when it could not be
         delivered (the relay retries it). Duplicate delivery is harmless.
 
         A notice that nothing in this service handles (no ordinary handler and no saga type with a handler for it), or
-        that no live saga instance took and no ordinary handler handles, is logged at error and settled at once: a
-        retry would find nothing either. The ordinary handlers' markers are
-        ``processor:<processor>:failed:<sagaId>:<seq>``."""
+        that no live saga instance took and no ordinary handler handles, is logged at error, counted
+        (``Telemetry.saga_command_failure``) and settled at once: a retry would find nothing either. The ordinary
+        handlers' markers are ``processor:<processor>:failed:<sagaId>:<seq>``."""
         headers = dict(command_headers)
         headers[EventHeaders.ID] = notice.notice_id
         headers[EventHeaders.TYPE] = COMMAND_FAILED_TYPE
@@ -124,6 +126,8 @@ class NoticeDispatcher:
         except Exception:
             log.exception("the saga failure notice %s of the saga %s failed", notice.notice_id, notice.saga_id)
             raise
+        if outcome in (LocalOutcome.NO_INTEREST, LocalOutcome.UNCLAIMED):
+            self._telemetry.saga_command_failure(notice.command_type, notice.reason)
         if outcome is LocalOutcome.NO_INTEREST:
             log.error(
                 "Saga %s command %s (%s) failed with %s and nothing in this service handles SagaCommandFailed (no saga "

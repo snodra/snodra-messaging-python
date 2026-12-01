@@ -2,7 +2,8 @@
 
 Every instrument is created on the meter of scope ``snodra``. The counters and the histograms are recorded where the
 library reports them; the gauges are observed at each collection from what the app last sampled in memory (the outbox
-as the relay last counted it, the processors as their status last said), so an export never touches a store.
+as the relay last counted it, the processors as their status last said, the sagas and the overdue deadlines as last
+counted), so an export never touches a store.
 """
 
 from __future__ import annotations
@@ -40,6 +41,15 @@ _EVENT_HANDLER_DURATION: Final = "snodra.event.handler.duration"
 _PROCESSOR_STATE: Final = "snodra.processor.state"
 _PROCESSOR_LAG: Final = "snodra.processor.lag"
 _DEAD_LETTERS: Final = "snodra.dead.letters"
+_SAGAS_STARTED: Final = "snodra.sagas.started"
+_SAGAS_ENDED: Final = "snodra.sagas.ended"
+_SAGA_EVENTS: Final = "snodra.saga.events"
+_SAGAS_ACTIVE: Final = "snodra.sagas.active"
+_SAGA_DISPATCH_PENDING: Final = "snodra.saga.dispatch.pending"
+_SAGA_COMMAND_FAILURES: Final = "snodra.saga.command.failures"
+_DEADLINES_FIRED: Final = "snodra.deadlines.fired"
+_DEADLINES_DUE: Final = "snodra.deadlines.due"
+_EXTERNAL_CALLS: Final = "snodra.external.calls"
 
 _DURATION_BOUNDARIES: Final = (
     0.001,
@@ -68,13 +78,20 @@ class Observability(NoTelemetry):
     """The :class:`snodra.Telemetry` on OpenTelemetry: metrics and traces with the standard Snodra instrument names.
 
     It asks for the outbox gauges (:attr:`counts_outbox`): the outbox relay then counts the outbox in the message store
-    at most every 5 seconds. A segment that leaves a processor's assignment reads 0 at the next collection, then its
-    lag series ends; that 0 is observed once per ``Observability``, so with several metric readers on one meter provider
-    only the reader that collects first sees it.
+    at most every 5 seconds. It asks for the saga gauges (:attr:`counts_sagas`): an app with sagas then counts its live
+    instances and pending dispatch entries every 15 seconds, and the deadline scheduler the overdue deadlines after a
+    poll. The saga counters carry no description.
+
+    A segment that leaves a processor's assignment reads 0 at the next collection, then its lag series ends; that 0 is
+    observed once per ``Observability``, so with several metric readers on one meter provider only the reader that
+    collects first sees it.
     """
 
     counts_outbox = True
     """The outbox gauges are wanted: the relay counts the outbox for them."""
+
+    counts_sagas = True
+    """The saga gauges are wanted: an app with sagas counts them in the message store."""
 
     def __init__(
         self,
@@ -124,6 +141,14 @@ class Observability(NoTelemetry):
             explicit_bucket_boundaries_advisory=_DURATION_BOUNDARIES,
         )
 
+        # The saga counters carry no description.
+        self._sagas_started = self._meter.create_counter(_SAGAS_STARTED)
+        self._sagas_ended = self._meter.create_counter(_SAGAS_ENDED)
+        self._saga_events = self._meter.create_counter(_SAGA_EVENTS)
+        self._deadlines_fired = self._meter.create_counter(_DEADLINES_FIRED)
+        self._external_calls = self._meter.create_counter(_EXTERNAL_CALLS)
+        self._saga_command_failures = self._meter.create_counter(_SAGA_COMMAND_FAILURES)
+
         for result in _TOKEN_RESULTS:
             self._tokens.add(0, {"result": result})
         self._rotations.add(0)
@@ -165,6 +190,24 @@ class Observability(NoTelemetry):
 
     def event_handled(self, processor: str, type_: str, seconds: float) -> None:
         self._handled.record(seconds, attributes={"processor": processor, "type": type_})
+
+    def saga_started(self, type_: str) -> None:
+        self._sagas_started.add(1, attributes={"type": type_})
+
+    def saga_ended(self, type_: str) -> None:
+        self._sagas_ended.add(1, attributes={"type": type_})
+
+    def saga_event(self, type_: str, outcome: str) -> None:
+        self._saga_events.add(1, attributes={"type": type_, "outcome": outcome})
+
+    def deadline_fired(self, name: str) -> None:
+        self._deadlines_fired.add(1, attributes={"name": name})
+
+    def external_call(self, handler: str, outcome: str) -> None:
+        self._external_calls.add(1, attributes={"handler": handler, "outcome": outcome})
+
+    def saga_command_failure(self, command_type: str, reason: str) -> None:
+        self._saga_command_failures.add(1, attributes={"type": command_type, "reason": reason})
 
     def observe_gauges(self, read: Callable[[], Gauges]) -> None:
         self._read = read
@@ -218,6 +261,22 @@ class Observability(NoTelemetry):
             _DEAD_LETTERS,
             callbacks=[self._observe_dead_letters],
             description="Dead letters of the processor (mode collection)",
+        )
+        self._meter.create_observable_gauge(
+            _SAGAS_ACTIVE,
+            callbacks=[self._observe_sagas_active],
+            description="Live (not ended) saga instances",
+        )
+        self._meter.create_observable_gauge(
+            _SAGA_DISPATCH_PENDING,
+            callbacks=[self._observe_saga_dispatch_pending],
+            description="Commands and events saga handlers recorded that the relay has not dispatched yet "
+            "(and not given up on)",
+        )
+        self._meter.create_observable_gauge(
+            _DEADLINES_DUE,
+            callbacks=[self._observe_deadlines_due],
+            description="Scheduled deadlines past their due time",
         )
 
     def _gauges(self) -> Gauges | None:
@@ -277,6 +336,23 @@ class Observability(NoTelemetry):
         gauges = self._gauges()
         for processor in () if gauges is None else gauges.processors:
             yield Observation(processor.dead_letters, {"processor": processor.processor})
+
+    def _observe_sagas_active(self, options: CallbackOptions) -> Iterable[Observation]:
+        gauges = self._gauges()
+        if gauges is None or not gauges.sagas_counted:
+            return
+        for saga_type, count in gauges.sagas_active.items():
+            yield Observation(count, {"type": saga_type})
+
+    def _observe_saga_dispatch_pending(self, options: CallbackOptions) -> Iterable[Observation]:
+        gauges = self._gauges()
+        if gauges is not None and gauges.sagas_counted:
+            yield Observation(gauges.saga_dispatch_pending)
+
+    def _observe_deadlines_due(self, options: CallbackOptions) -> Iterable[Observation]:
+        gauges = self._gauges()
+        for name, count in {} if gauges is None else gauges.deadlines_due.items():
+            yield Observation(count, {"name": name})
 
     @contextmanager
     def handling(self, h: Handling) -> Iterator[None]:

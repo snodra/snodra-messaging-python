@@ -43,7 +43,7 @@ from snodra._retry import RetryPolicy
 from snodra._saga import SagaModel, in_saga_handler
 from snodra._saga_dispatch import SagaDispatchRelay
 from snodra._saga_failure import NoticeDispatcher
-from snodra._saga_runtime import SagaRuntime
+from snodra._saga_runtime import SagaGaugeSampler, SagaRuntime
 from snodra._send import Sender
 from snodra._settings import Settings, hub_targets
 from snodra._sources import ExternalSource, ExternalSourceProvider, ExternalSources, ExternalTranslator
@@ -97,6 +97,7 @@ class App:
         self._saga_runtime: SagaRuntime | None = None
         self._saga_dispatch: SagaDispatchRelay | None = None
         self._deadlines: DeadlineScheduler | None = None
+        self._saga_gauges: SagaGaugeSampler | None = None
         self._notice_dispatcher: NoticeDispatcher | None = None
         self._local_events: LocalEventDispatcher | None = None
         self._ingress: ExternalEventIngress | None = None
@@ -164,6 +165,7 @@ class App:
             codec=self._codec,
             timings=self._timings,
             clock=self._clock,
+            telemetry=self._telemetry,
         )
         self._dispatcher.external = self._external
         self._cert_seen: set[str] = set()
@@ -198,8 +200,9 @@ class App:
             self._telemetry.certificate_rotated()
 
     def _read_gauges(self) -> Gauges:
-        """The gauges from memory: the outbox as the relay last counted it, the processors as last sampled. Called by
-        the telemetry's export, possibly on another thread: it touches no store and takes no lock."""
+        """The gauges from memory: the outbox as the relay last counted it, the processors as last sampled, the sagas
+        and the overdue deadlines as last counted. Called by the telemetry's export, possibly on another thread: it
+        touches no store and takes no lock."""
         if self._shutting_down:
             return Gauges(handlers_in_flight=0, connected_hubs=0)
         relay = self._relay
@@ -207,6 +210,9 @@ class App:
         oldest_age = 0.0
         if count is not None and count.oldest_ms is not None:
             oldest_age = max(0, self._clock() - count.oldest_ms) / 1000
+        sampler = self._saga_gauges
+        sagas = None if sampler is None else sampler.count
+        deadlines = self._deadlines
         return Gauges(
             handlers_in_flight=self._dispatcher.handlers_in_flight,
             connected_hubs=len(self._pool._live()),
@@ -214,6 +220,10 @@ class App:
             outbox_pending=0 if count is None else count.pending,
             outbox_oldest_age=oldest_age,
             processors=self._processor_gauges,
+            sagas_counted=sagas is not None,
+            sagas_active={} if sagas is None else sagas.active,
+            saga_dispatch_pending=0 if sagas is None else sagas.pending,
+            deadlines_due={} if deadlines is None else deadlines.deadlines_due,
         )
 
     async def _sample_processor_gauges(self, processors: Processors) -> None:
@@ -1151,6 +1161,7 @@ class App:
             clock=self._clock,
             timings=self._timings,
             command_response=(lambda type_: None) if local is None else local.command_response_version,
+            telemetry=self._telemetry,
         )
 
     def _build_local_dispatch(self) -> None:
@@ -1226,7 +1237,11 @@ class App:
         if self._saga_runtime is not None:
             assert self._store is not None
             assert self._local_events is not None
-            self._notice_dispatcher = NoticeDispatcher(local=self._local_events, codec=self._codec)
+            # Asked once: only a telemetry that wants the saga gauges makes the library count in the store.
+            counts_sagas = self._telemetry.counts_sagas
+            self._notice_dispatcher = NoticeDispatcher(
+                local=self._local_events, codec=self._codec, telemetry=self._telemetry
+            )
             self._saga_dispatch = SagaDispatchRelay(
                 store=self._store,
                 sender=self._sender,
@@ -1234,6 +1249,7 @@ class App:
                 notice=self._notice_dispatcher.dispatch,
                 clock=self._clock,
                 timings=self._timings,
+                telemetry=self._telemetry,
             )
             self._event_tasks.append(self._saga_dispatch.start())
             self._deadlines = DeadlineScheduler(
@@ -1241,8 +1257,17 @@ class App:
                 sagas=self._saga_runtime,
                 clock=self._clock,
                 timings=self._timings,
+                counts_overdue=counts_sagas,
             )
             self._event_tasks.append(self._deadlines.start())
+            if counts_sagas:
+                sampler = SagaGaugeSampler(
+                    self._store,
+                    [definition.name for definition in self._sagas.definitions()],
+                    self._timings.saga_gauge_sample,
+                )
+                self._saga_gauges = sampler
+                self._event_tasks.append(asyncio.create_task(sampler.run(), name="snodra:saga-gauges"))
 
     async def _stop_events(self, budget: float) -> None:
         """Cancels the outbox relay, the processors, the external sources, their control workers and the store's work,

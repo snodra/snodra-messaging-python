@@ -35,6 +35,13 @@ handler error, retried by a processor); a settlement that runs out of it is logg
 The records never join the caller's transaction. The port's operations take no transaction and the official add-ons
 commit each write on its own.
 
+Each call is counted once (``Telemetry.external_call``) under the handler's registered name (its function's qualified
+name, or the handled message's type for a callable that has none): ``replayed`` for a stored reply, ``succeeded`` once
+the success is recorded, ``failed`` for a body's failure stored ``FAILED`` or a stored failure replayed, ``retryable``
+for a body that asked for a later attempt, a call in flight, or a success a partner that de-duplicates may repeat, and
+``unknown`` for a stored or given-up unknown outcome, a success that could not be recorded, or a panic. A body cancelled
+with its caller, a store failure before the body and a record that kept changing count nothing.
+
 See https://snodra.damoreira.com/docs/library-authors/writing-a-library/#external-calls.
 """
 
@@ -52,6 +59,7 @@ from typing import TYPE_CHECKING, Any, Final
 from snodra._context import MessageInfo, current_message
 from snodra._errors import HandlerError, Retryable, UnknownOutcome, is_retryable, is_unknown_outcome
 from snodra._store import ExternalCall, ExternalCallStatus, ExternalCallStore, MessageStore, now_ms
+from snodra._telemetry import NoTelemetry, Telemetry
 from snodra._timings import Timings
 
 if TYPE_CHECKING:
@@ -104,6 +112,8 @@ class _Call:
     label: str
     key: str
     partner: bool
+    handler: str
+    """The handler's name on the metrics."""
     owner: str = ""
     cancelled: bool = False
     """The caller was cancelled while a record write after the body ran: raised once the bookkeeping is done."""
@@ -119,11 +129,13 @@ class IdempotentAdapter:
         codec: Codec,
         timings: Timings,
         clock: Callable[[], int] = now_ms,
+        telemetry: Telemetry | None = None,
     ) -> None:
         self._store = store
         self._codec = codec
         self._clock = clock
         self._timings = timings
+        self._telemetry: Telemetry = NoTelemetry() if telemetry is None else telemetry
 
     async def call(self, handler: Handler, message: object) -> bytes:
         """The command handler's reply payload, from the body or from the record; raises its failure (markers
@@ -131,6 +143,7 @@ class IdempotentAdapter:
         return await self._run(
             what="command",
             label=handler.label,
+            handler=_metric_name(handler.fn, handler.label, handler.type),
             key_function=handler.key,
             partner=handler.partner_idempotent,
             message=message,
@@ -147,6 +160,7 @@ class IdempotentAdapter:
         await self._run(
             what="event handler",
             label=handler.label,
+            handler=_metric_name(handler.fn, handler.label, handler.type),
             key_function=idempotency.key,
             partner=idempotency.external_idempotent,
             message=message,
@@ -159,6 +173,7 @@ class IdempotentAdapter:
         *,
         what: str,
         label: str,
+        handler: str,
         key_function: IdempotencyKey | None,
         partner: bool,
         message: object,
@@ -169,9 +184,10 @@ class IdempotentAdapter:
         if port is None:
             raise HandlerError(f"the idempotent {what} {label} needs the message store's external calls port")
         key = _key_of(what, label, key_function, message)
-        call = _Call(port, what, label, key, partner)
+        call = _Call(port, what, label, key, partner, handler)
         replay = await self._begin(call)
         if replay is not None:
+            self._count(call, "replayed")
             return replay
         try:
             result = await body()
@@ -185,6 +201,7 @@ class IdempotentAdapter:
                 # TODO(spec-gap): SG-48
                 # A panic: the external system may have acted before the body died, so this is not a known FAILED.
                 await self._mark_unknown(call)
+                self._count(call, "unknown")
                 raise UnknownOutcome(f"the idempotent {what} {label} panicked: {error}") from error
             finally:
                 _raise_if_cancelled(call)
@@ -206,7 +223,11 @@ class IdempotentAdapter:
             raise await self._unrecorded(call, error) from error
         if not recorded:
             raise await self._lost(call)
+        self._count(call, "succeeded")
         return reply
+
+    def _count(self, call: _Call, outcome: str) -> None:
+        self._telemetry.external_call(call.handler, outcome)
 
     def _now(self) -> int:
         return int(self._clock())
@@ -262,12 +283,15 @@ class IdempotentAdapter:
             if record.status is ExternalCallStatus.SUCCEEDED:
                 return b"{}" if not record.reply else record.reply.encode()
             if record.status is ExternalCallStatus.FAILED:
+                self._count(call, "failed")
                 raise HandlerError(_stored_message(record))
             if record.status is ExternalCallStatus.UNKNOWN:
+                self._count(call, "unknown")
                 raise UnknownOutcome(_unknown_message(call))
             if record.status is not ExternalCallStatus.IN_PROGRESS:
                 raise HandlerError(f"the external call record {key} has status {record.status}")
             if record.lease_until_ms is not None and record.lease_until_ms > now:
+                self._count(call, "retryable")
                 raise Retryable(f"the call with key {key!r} is already in progress ({call.what} {call.label})")
             if call.partner:
                 taken = await calls.take_over(record, owner, now + lease_ms, now)
@@ -276,6 +300,7 @@ class IdempotentAdapter:
                     return None
                 continue  # another call changed the record: read it again
             if await calls.expire(record, now):
+                self._count(call, "unknown")
                 raise UnknownOutcome(_unknown_message(call))
             # The record changed since it was read: read it again rather than report an unknown outcome over it.
         raise Retryable(f"the call with key {key!r} kept changing under this call ({call.what} {call.label})")
@@ -296,19 +321,26 @@ class IdempotentAdapter:
                     return task.result()
 
     async def _settle_failure(self, call: _Call, error: Exception) -> None:
-        """Stores the body's failure; its own errors are logged and never mask the body's."""
+        """Stores the body's failure; its own errors are logged and never mask the body's. A reset or ``FAILED`` that
+        could not be written is not counted; an unknown outcome always is (its record's lease settles it)."""
         if is_retryable(error):
-            await self._best_effort(call, lambda: call.calls.reset(call.key, call.owner), "reset")
+            if await self._best_effort(call, lambda: call.calls.reset(call.key, call.owner), "reset"):
+                self._count(call, "retryable")
         elif is_unknown_outcome(error):
             await self._mark_unknown(call)
+            self._count(call, "unknown")
         else:
             stored = json.dumps({"code": "HANDLER_ERROR", "message": _describe(error)}, separators=(",", ":"))
-            await self._best_effort(call, lambda: call.calls.fail(call.key, call.owner, stored, self._now()), "FAILED")
+            if await self._best_effort(
+                call, lambda: call.calls.fail(call.key, call.owner, stored, self._now()), "FAILED"
+            ):
+                self._count(call, "failed")
 
     async def _mark_unknown(self, call: _Call) -> None:
         await self._best_effort(call, lambda: call.calls.mark_unknown(call.key, call.owner, self._now()), "UNKNOWN")
 
-    async def _best_effort(self, call: _Call, write: Callable[[], Awaitable[bool]], what: str) -> None:
+    async def _best_effort(self, call: _Call, write: Callable[[], Awaitable[bool]], what: str) -> bool:
+        """``write``, logged when it matched nothing or failed; whether it ran without an error."""
         try:
             written = await self._settled(call, write)
             if not written:
@@ -330,6 +362,8 @@ class IdempotentAdapter:
                 call.label,
                 exc_info=True,
             )
+            return False
+        return True
 
     async def _unrecorded(self, call: _Call, cause: BaseException) -> BaseException:
         """The body returned but its SUCCEEDED write cannot say so: unknown, or retryable for a partner."""
@@ -341,11 +375,13 @@ class IdempotentAdapter:
             _text(cause),
         )
         if call.partner:
+            self._count(call, "retryable")
             return Retryable(
                 f"the call with key {call.key!r} ({call.what} {call.label}) ran but its outcome could not be "
                 "recorded; a repeat is safe because the partner de-duplicates by the key"
             )
         await self._mark_unknown(call)
+        self._count(call, "unknown")
         return UnknownOutcome(
             f"the call with key {call.key!r} ({call.what} {call.label}) ran but its outcome could not be recorded"
         )
@@ -359,11 +395,13 @@ class IdempotentAdapter:
             call.label,
         )
         if call.partner:
+            self._count(call, "retryable")
             return Retryable(
                 f"the call with key {call.key!r} ({call.what} {call.label}) ran after its lease ran out and another "
                 "call owns its record now; a repeat is safe because the partner de-duplicates by the key"
             )
         await self._mark_unknown(call)
+        self._count(call, "unknown")
         return UnknownOutcome(
             f"the call with key {call.key!r} ({call.what} {call.label}) ran after its lease ran out and another call "
             "owns its record now"
@@ -417,6 +455,12 @@ def _key_of(what: str, label: str, key_function: IdempotencyKey | None, message:
     if not value.strip():
         raise HandlerError(f"the idempotent {what} {label}: its key is blank for this message")
     return value
+
+
+def _metric_name(fn: object, label: str, message_type: str) -> str:
+    """The handler's name on the metrics: its registered name when its function has a qualified name, else the handled
+    message's type (a name made from the object's ``repr`` could change with every start)."""
+    return label if isinstance(getattr(fn, "__qualname__", None), str) else message_type
 
 
 def _no_reply(result: object) -> bytes:

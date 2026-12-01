@@ -92,6 +92,9 @@ class Timings:
     gauge_sample: float
     """How often the outbox relay counts the outbox (for a telemetry that asks) and the processors' gauges are sampled
     from their status."""
+    saga_gauge_sample: float
+    """How often an app with sagas counts its live saga instances and pending dispatch entries (for a telemetry that
+    asks)."""
     reset_execute_limit: float
     """A reset's execute stops its own lease after this long without a renewal (the hub's reset timeout)."""
     reset_lease_extension: float
@@ -174,6 +177,7 @@ DEFAULT_TIMINGS: Final = Timings(
     dead_letter_sample=30.0,
     dead_letter_publish_timeout=30.0,
     gauge_sample=5.0,
+    saga_gauge_sample=15.0,
     reset_execute_limit=120.0,
     reset_lease_extension=10.0,
     reset_finished_kept=60.0,

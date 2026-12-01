@@ -41,6 +41,7 @@ from snodra._store import (
     SagaFailureDocument,
     now_ms,
 )
+from snodra._telemetry import NoTelemetry, Telemetry
 from snodra._timings import Timings
 
 log = logging.getLogger(__name__)
@@ -60,6 +61,24 @@ class _GaveUp(Exception):
         super().__init__(str(last))
         self.last = last
         self.attempts = attempts
+
+
+@dataclass(frozen=True, slots=True)
+class _Applied:
+    """What one attempt of an event did for one saga type, once its transaction committed."""
+
+    kind: str
+    """``handled``, ``no_match`` or ``duplicate``."""
+    started: int = 0
+    ended: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class _Fired:
+    """What firing a claimed deadline did, once its transaction committed."""
+
+    fired: bool
+    ended: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,8 +104,10 @@ class SagaRuntime:
         clock: Callable[[], int] = now_ms,
         timings: Timings,
         command_response: Callable[[str], int | None] = lambda _: None,
+        telemetry: Telemetry | None = None,
     ) -> None:
         self._command_response = command_response
+        self._telemetry: Telemetry = NoTelemetry() if telemetry is None else telemetry
         self._model = model
         self._store = store
         self._codec = codec
@@ -144,13 +165,19 @@ class SagaRuntime:
                 f"deadline {deadline.id} belongs to saga type {deadline.saga_type!r}, which this service does not have"
             )
         try:
-            return await self._with_retries(
+            fired = await self._with_retries(
                 f"deadline {deadline.id} of saga {deadline.saga_id}",
                 lambda: self._fire(definition, deadline),
                 park=False,
             )
         except _GaveUp as error:
             raise error.last from error
+        # Counted after the commit: an attempt that is retried counts nothing.
+        if fired.fired:
+            self._telemetry.deadline_fired(deadline.name)
+        if fired.ended:
+            self._telemetry.saga_ended(definition.name)
+        return fired.fired
 
     # ---- delivery -------------------------------------------------------------------------------
 
@@ -162,15 +189,28 @@ class SagaRuntime:
         headers: Mapping[str, str],
         event_id: str,
     ) -> str:
+        telemetry = self._telemetry
         try:
-            return await self._with_retries(
+            applied = await self._with_retries(
                 f"saga type {definition.name} event {event_id}",
                 lambda: self._attempt(definition, event_type, payload, headers, event_id),
                 park=True,
+                on_conflict=lambda: telemetry.saga_event(definition.name, "conflict"),
             )
         except _GaveUp as failure:
-            await self._park(definition, event_type, payload, headers, event_id, failure)
+            if await self._park(definition, event_type, payload, headers, event_id, failure):
+                telemetry.saga_event(definition.name, "parked")
             return "parked"
+        # Counted after the commit; a duplicate counts nothing.
+        if applied.kind == "handled":
+            for _ in range(applied.started):
+                telemetry.saga_started(definition.name)
+            for _ in range(applied.ended):
+                telemetry.saga_ended(definition.name)
+            telemetry.saga_event(definition.name, "handled")
+        elif applied.kind == "no_match":
+            telemetry.saga_event(definition.name, "no_match")
+        return applied.kind
 
     async def _with_retries[T](
         self,
@@ -178,7 +218,10 @@ class SagaRuntime:
         attempt: Callable[[], Awaitable[T]],
         *,
         park: bool,
+        on_conflict: Callable[[], None] | None = None,
     ) -> T:
+        """Runs ``attempt`` until it returns: a conflict is retried up to the stage's attempts, any other failure twice;
+        ``on_conflict`` is called for every conflict, the last one included."""
         conflicts = 0
         failures = 0
         max_attempts = self._timings.saga_stage_max_attempts
@@ -188,6 +231,8 @@ class SagaRuntime:
             except asyncio.CancelledError:
                 raise
             except (Conflict, _VersionConflict) as error:
+                if on_conflict is not None:
+                    on_conflict()
                 conflicts += 1
                 if conflicts >= max_attempts:
                     raise _GaveUp(error, conflicts + failures) from error
@@ -214,16 +259,16 @@ class SagaRuntime:
         payload: bytes,
         headers: Mapping[str, str],
         event_id: str,
-    ) -> str:
+    ) -> _Applied:
         now = self._clock()
         marker_id = f"saga:{definition.name}:{event_id}"
         async with self._store.transaction():
             if await self._store.sagas.markers.exists(marker_id):
-                return "duplicate"
+                return _Applied("duplicate")
             await self._store.sagas.markers.insert(marker_id, event_type, now)
             handlers = [binding for binding in definition.events if binding.event_type == event_type]
             if not handlers:
-                return "no_match"
+                return _Applied("no_match")
             event = self._decode_event(handlers[0], payload)
             values = {binding: binding.association_value(event, headers) for binding in handlers}
             matched: dict[str, SagaDocument] = {}
@@ -306,10 +351,14 @@ class SagaRuntime:
                         )
                     )
             if not planned:
-                return "no_match"
+                return _Applied("no_match")
             for item in planned:
                 await self._write(item, now)
-            return "handled"
+            return _Applied(
+                "handled",
+                started=sum(1 for item in planned if item.created),
+                ended=sum(1 for item in planned if item.document.ended),
+            )
 
     def _decode_event(self, binding: SagaEventBinding, payload: bytes) -> object:
         try:
@@ -410,7 +459,9 @@ class SagaRuntime:
         headers: Mapping[str, str],
         event_id: str,
         failure: _GaveUp,
-    ) -> None:
+    ) -> bool:
+        """Parks the event with its marker; whether it was parked (not when the marker exists: another instance
+        finished it)."""
         marker_id = f"saga:{definition.name}:{event_id}"
         now = self._clock()
         conservation = dict(headers)
@@ -419,7 +470,7 @@ class SagaRuntime:
         try:
             async with self._store.transaction():
                 if await self._store.sagas.markers.exists(marker_id):
-                    return
+                    return False
                 await self._store.sagas.markers.insert(marker_id, event_type, now)
                 await self._store.sagas.failures.save(
                     SagaFailureDocument(
@@ -436,7 +487,7 @@ class SagaRuntime:
                     )
                 )
         except Conflict:
-            return
+            return False
         log.error(
             "Saga type %s parked event %s of type %s after %d attempts: %s",
             definition.name,
@@ -445,18 +496,19 @@ class SagaRuntime:
             failure.attempts,
             error,
         )
+        return True
 
     # ---- deadlines ------------------------------------------------------------------------------
 
-    async def _fire(self, definition: SagaDefinition, claimed: DeadlineDocument) -> bool:
+    async def _fire(self, definition: SagaDefinition, claimed: DeadlineDocument) -> _Fired:
         now = self._clock()
         async with self._store.transaction():
             if await self._store.sagas.deadlines.find_scheduled(claimed.id) is None:
-                return False
+                return _Fired(False)
             document = await self._store.sagas.sagas.find_by_id(claimed.saga_id)
             if document is None or document.ended:
                 await self._store.sagas.deadlines.cancel(claimed.saga_id, claimed.id, now)
-                return False
+                return _Fired(False)
             handler = next((binding for binding in definition.deadlines if binding.name == claimed.name), None)
             if handler is None:
                 log.error(
@@ -466,7 +518,7 @@ class SagaRuntime:
                     claimed.id,
                 )
                 await self._store.sagas.deadlines.cancel(claimed.saga_id, claimed.id, now)
-                return False
+                return _Fired(False)
             instance = self._model.decode_state(definition, document.state)
             correlation = claimed.correlation_id or claimed.id
             context = SagaContext(
@@ -493,7 +545,7 @@ class SagaRuntime:
             if not await self._store.sagas.deadlines.mark_fired(claimed.id, now):
                 raise _VersionConflict(f"deadline {claimed.id} changed while firing")
             await self._write(planned, now)
-            return True
+            return _Fired(True, ended=planned.document.ended)
 
     async def _plan(
         self,
@@ -524,6 +576,50 @@ class SagaRuntime:
             deadline_ops=context.deadline_ops,
             created=False,
         )
+
+
+@dataclass(frozen=True, slots=True)
+class SagaCount:
+    """The saga gauges as last counted in the message store."""
+
+    active: Mapping[str, int]
+    """The live (not ended) instances per saga type: every saga type of the app, and every type seen once, 0 when
+    none."""
+    pending: int
+    """The dispatch entries neither dispatched nor given up."""
+
+
+class SagaGaugeSampler:
+    """Counts what the store knows and no hook reports: the live instances per saga type and the pending dispatch
+    entries, at once and then every ``interval`` seconds. A failed count is logged and keeps the last values; the
+    gauges read :attr:`count` from memory only."""
+
+    def __init__(self, store: MessageStore, saga_types: Sequence[str], interval: float) -> None:
+        self._store = store
+        self._seen: tuple[str, ...] = tuple(saga_types)
+        self._interval = interval
+        self.count: SagaCount | None = None
+        """None until the first full count."""
+
+    async def sample_once(self) -> None:
+        """One count of both gauges."""
+        live = await self._store.sagas.sagas.count_live_by_type()
+        active = dict.fromkeys(self._seen, 0) | live
+        self._seen = tuple(active)
+        if self.count is not None:
+            self.count = SagaCount(active=active, pending=self.count.pending)
+        pending = await self._store.sagas.dispatch.pending()
+        self.count = SagaCount(active=active, pending=pending)
+
+    async def run(self) -> None:
+        while True:
+            try:
+                await self.sample_once()
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                log.warning("Sampling the saga gauges failed, keeping the last values: %s", error)
+            await asyncio.sleep(self._interval)
 
 
 def _keeps_start_key(definition: SagaDefinition, key: str, associations: Sequence[Association]) -> bool:
@@ -583,4 +679,4 @@ def _describe(error: BaseException) -> str:
     return text[:MAX_ERROR_CHARS]
 
 
-__all__ = ["SagaRuntime"]
+__all__ = ["SagaCount", "SagaGaugeSampler", "SagaRuntime"]

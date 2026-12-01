@@ -5,6 +5,9 @@ moves to the next. A command is marked sent after its reply; an event is appende
 sent in one transaction. A transient failure delays that saga only; a permanent one records the failure and a pending
 notice, and the later entries are still sent. The relay also delivers those notices locally.
 
+An event the outbox cannot take is given up as ``INVALID`` and counted (``Telemetry.saga_command_failure``), as is a
+failure notice whose delivery is given up after its attempts.
+
 See https://snodra.damoreira.com/docs/library-authors/writing-a-library/#dispatching-what-a-saga-sends.
 """
 
@@ -36,6 +39,7 @@ from snodra._store import (
     SagaDispatchDocument,
     now_ms,
 )
+from snodra._telemetry import NoTelemetry, Telemetry
 from snodra._timings import Timings
 from snodra._versions import MalformedRecordedVersion, RequestVersions, recorded_version, recorded_versions
 
@@ -60,8 +64,10 @@ class SagaDispatchRelay:
         clock: Callable[[], int] = now_ms,
         timings: Timings,
         owner: str | None = None,
+        telemetry: Telemetry | None = None,
     ) -> None:
         self._store = store
+        self._telemetry: Telemetry = NoTelemetry() if telemetry is None else telemetry
         self._sender = sender
         self._codec = codec
         self._notice = notice
@@ -169,6 +175,7 @@ class SagaDispatchRelay:
                     notice_at_ms=None,
                 ),
             )
+            self._telemetry.saga_command_failure(entry.type_name, FailureReason.INVALID.value)
             log.error("Saga event %s of type %s is not a JSON object: given up as INVALID", entry.id, entry.type_name)
             return "permanent"
         try:
@@ -184,6 +191,7 @@ class SagaDispatchRelay:
                     notice_at_ms=None,
                 ),
             )
+            self._telemetry.saga_command_failure(entry.type_name, FailureReason.INVALID.value)
             log.error(
                 "Saga event %s of type %s has a malformed recorded version: given up as INVALID: %s",
                 entry.id,
@@ -219,6 +227,7 @@ class SagaDispatchRelay:
                         notice_at_ms=None,
                     ),
                 )
+                self._telemetry.saga_command_failure(entry.type_name, FailureReason.INVALID.value)
                 log.error("Saga event %s was refused by the outbox: given up as INVALID: %s", entry.id, error)
                 return "permanent"
             classification = classify(error)
@@ -351,6 +360,7 @@ class SagaDispatchRelay:
                 notice_at_ms=None,
             ),
         )
+        self._telemetry.saga_command_failure(entry.type_name, reason)
         log.error("Saga event %s given up as %s: %s", entry.id, reason, message)
 
     async def _permanent(
@@ -400,6 +410,7 @@ class SagaDispatchRelay:
                 continue
             attempts = (claimed.notice_attempts or 0) + 1
             if attempts >= self._timings.saga_notice_max_attempts:
+                self._telemetry.saga_command_failure(notice.command_type, notice.reason)
                 await self._store.sagas.dispatch.clear_notice(claimed.id)
                 log.error("Saga failure notice %s was given up after %d attempts", notice.notice_id, attempts)
                 continue

@@ -328,6 +328,108 @@ def test_the_outbox_series_exist_once_the_relay_counted() -> None:
     assert _values(metrics["snodra.outbox.oldest.age"]) == {(): 0.0}
 
 
+def test_saga_instruments_have_the_documented_names_and_attributes() -> None:
+    reader = InMemoryMetricReader()
+    obs = Observability(meter_provider=MeterProvider(metric_readers=[reader]))
+    assert obs.counts_sagas is True, "the observability package asks the library for the saga gauges"
+    counted = False
+    obs.observe_gauges(
+        lambda: Gauges(
+            handlers_in_flight=0,
+            connected_hubs=0,
+            sagas_counted=counted,
+            sagas_active={"orders": 2, "billing": 0} if counted else {},
+            saga_dispatch_pending=3 if counted else 0,
+            deadlines_due={"timeout": 1, "reminder": 0} if counted else {},
+        )
+    )
+    saga_names = (
+        "snodra.sagas.started",
+        "snodra.sagas.ended",
+        "snodra.saga.events",
+        "snodra.deadlines.fired",
+        "snodra.external.calls",
+        "snodra.saga.command.failures",
+        "snodra.sagas.active",
+        "snodra.saga.dispatch.pending",
+        "snodra.deadlines.due",
+    )
+    before = _collect(reader)
+    assert [name for name in saga_names if name in before] == [], "no saga series before a saga or a count"
+
+    obs.saga_started("orders")
+    obs.saga_started("orders")
+    obs.saga_ended("orders")
+    for outcome in ("handled", "no_match", "conflict", "parked"):
+        obs.saga_event("orders", outcome)
+    obs.deadline_fired("timeout")
+    for outcome in ("succeeded", "replayed", "failed", "retryable", "unknown"):
+        obs.external_call("Payments.charge", outcome)
+    obs.saga_command_failure("orders.ChargeCard", "NO_HANDLER")
+    obs.saga_command_failure("orders.OrderShipped", "INVALID")
+    counted = True
+    metrics = _collect(reader)
+
+    counters = {
+        "snodra.sagas.started": {(("type", "orders"),): 2},
+        "snodra.sagas.ended": {(("type", "orders"),): 1},
+        "snodra.saga.events": {
+            (("outcome", o), ("type", "orders")): 1 for o in ("handled", "no_match", "conflict", "parked")
+        },
+        "snodra.deadlines.fired": {(("name", "timeout"),): 1},
+        "snodra.external.calls": {
+            (("handler", "Payments.charge"), ("outcome", o)): 1
+            for o in ("succeeded", "replayed", "failed", "retryable", "unknown")
+        },
+        "snodra.saga.command.failures": {
+            (("reason", "NO_HANDLER"), ("type", "orders.ChargeCard")): 1,
+            (("reason", "INVALID"), ("type", "orders.OrderShipped")): 1,
+        },
+    }
+    for name, values in counters.items():
+        metric = metrics[name]
+        assert isinstance(metric.data, Sum), name
+        assert metric.data.is_monotonic, name
+        assert (metric.description, metric.unit) == ("", ""), f"{name} has no description, as the reference"
+        assert _values(metric) == values, name
+
+    gauges = {
+        "snodra.sagas.active": (
+            "Live (not ended) saga instances",
+            {(("type", "orders"),): 2, (("type", "billing"),): 0},
+        ),
+        "snodra.saga.dispatch.pending": (
+            "Commands and events saga handlers recorded that the relay has not dispatched yet (and not given up on)",
+            {(): 3},
+        ),
+        "snodra.deadlines.due": (
+            "Scheduled deadlines past their due time",
+            {(("name", "timeout"),): 1, (("name", "reminder"),): 0},
+        ),
+    }
+    for name, (description, values) in gauges.items():
+        metric = metrics[name]
+        assert isinstance(metric.data, Gauge), name
+        assert (metric.description, metric.unit) == (description, ""), name
+        assert _values(metric) == values, name
+
+
+def test_the_saga_gauges_appear_with_the_first_count() -> None:
+    reader = InMemoryMetricReader()
+    obs = Observability(meter_provider=MeterProvider(metric_readers=[reader]))
+    gauges = Gauges(handlers_in_flight=0, connected_hubs=0, sagas_active={"orders": 0})
+    obs.observe_gauges(lambda: gauges)
+    metrics = _collect(reader)
+    assert "snodra.sagas.active" not in metrics, "nothing before the library's first count"
+    assert "snodra.saga.dispatch.pending" not in metrics
+
+    gauges = Gauges(handlers_in_flight=0, connected_hubs=0, sagas_counted=True, sagas_active={"orders": 0})
+    metrics = _collect(reader)
+    assert _values(metrics["snodra.sagas.active"]) == {(("type", "orders"),): 0}
+    assert _values(metrics["snodra.saga.dispatch.pending"]) == {(): 0}
+    assert "snodra.deadlines.due" not in metrics, "no deadline name counted yet"
+
+
 def test_a_departed_segment_reads_zero_once_then_ends() -> None:
     reader = InMemoryMetricReader()
     obs = Observability(meter_provider=MeterProvider(metric_readers=[reader]))

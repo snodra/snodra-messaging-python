@@ -32,17 +32,37 @@ from snodra import (
     NoTelemetry,
     ProcessorGauges,
     RetryPolicy,
+    SagaCommandFailed,
+    SagaContext,
     TokenFile,
     message_type,
+    saga_command_failed,
+    saga_deadline,
+    saga_event,
+    saga_start,
 )
 from snodra._credentials import ClientCredentialsSource, TokenError
 from snodra._errors import HubError, error_from_wire
 from snodra._eventstore import EventHeaders, Failed, OutgoingEvent, Rejected, SegmentStatus
 from snodra._hubpb import hub_pb2
 from snodra._outbox import OutboxCount, OutboxRelay, OutboxSettings
+from snodra._saga import SagaModel
+from snodra._saga_dispatch import SagaDispatchRelay
+from snodra._saga_runtime import SagaRuntime
 from snodra._status import processor_gauges
-from snodra._store import AppendListener, OutboxEntry, OutboxStore, Tx
-from snodra._telemetry import request_outcome
+from snodra._store import (
+    AppendListener,
+    DispatchKind,
+    ExternalCall,
+    ExternalCallStatus,
+    InvalidMessage,
+    OutboxEntry,
+    OutboxStore,
+    SagaDispatchDocument,
+    Tx,
+    now_ms,
+)
+from snodra._telemetry import _GuardedTelemetry, request_outcome
 from snodra._timings import Timings
 
 
@@ -109,6 +129,30 @@ class TelemetryRecorder(NoTelemetry):
         self.published: list[str] = []
         self.consumed: list[tuple[str, str, str]] = []
         self.handled: list[tuple[str, str, float]] = []
+        self.sagas_started: list[str] = []
+        self.sagas_ended: list[str] = []
+        self.saga_events: list[tuple[str, str]] = []
+        self.deadlines_fired: list[str] = []
+        self.external_calls: list[tuple[str, str]] = []
+        self.command_failures: list[tuple[str, str]] = []
+
+    def saga_started(self, type_: str) -> None:
+        self.sagas_started.append(type_)
+
+    def saga_ended(self, type_: str) -> None:
+        self.sagas_ended.append(type_)
+
+    def saga_event(self, type_: str, outcome: str) -> None:
+        self.saga_events.append((type_, outcome))
+
+    def deadline_fired(self, name: str) -> None:
+        self.deadlines_fired.append(name)
+
+    def external_call(self, handler: str, outcome: str) -> None:
+        self.external_calls.append((handler, outcome))
+
+    def saga_command_failure(self, command_type: str, reason: str) -> None:
+        self.command_failures.append((command_type, reason))
 
     def outbox_published(self, outcome: str) -> None:
         self.published.append(outcome)
@@ -987,10 +1031,549 @@ async def test_a_telemetry_without_the_event_hooks_is_warned_about_once(
     for position in range(5):
         sub.deliver(delivery(event_id=f"e-{position}", position=str(position)))
     await _acked(sub, 5)
+    assert app._telemetry.counts_outbox is False
+    assert app._telemetry.counts_sagas is False, "a telemetry without the opt-in does not ask, silently"
     warnings = [r for r in caplog.records if r.name == "snodra.telemetry"]
     assert sorted(r.getMessage() for r in warnings) == [
-        "the telemetry OldShapeTelemetry has no event_consumed: it is not called",
-        "the telemetry OldShapeTelemetry has no event_handled: it is not called",
-        "the telemetry OldShapeTelemetry has no outbox_published: it is not called",
+        f"the telemetry OldShapeTelemetry has no {hook}: it is not called"
+        for hook in sorted(
+            (
+                "event_consumed",
+                "event_handled",
+                "outbox_published",
+                "saga_started",
+                "saga_ended",
+                "saga_event",
+                "deadline_fired",
+                "external_call",
+                "saga_command_failure",
+            )
+        )
     ]
     assert all(r.exc_info is None for r in warnings), "a missing hook is not an error with a traceback"
+
+
+# ---- saga, deadline and external-call metrics ----------------------------------------------------------------------
+
+
+@message_type("orders.OrderConfirmed")
+@dataclass
+class OrderConfirmed:
+    order_id: str
+
+
+@message_type("orders.ChargeCard")
+@dataclass
+class ChargeCard:
+    order_id: str
+
+
+@message_type("orders.CardCharged")
+@dataclass
+class CardCharged:
+    order_id: str
+
+
+class OrderSaga:
+    """Starts on an OrderPlaced, ends on an OrderConfirmed; sends a charge and schedules a deadline."""
+
+    order_id: str = ""
+
+    @saga_start("order_id")
+    async def placed(self, event: OrderPlaced, ctx: SagaContext) -> None:
+        self.order_id = event.order_id
+        ctx.send(ChargeCard(event.order_id), routing_key=event.order_id)
+        ctx.schedule(0, "timeout")
+
+    @saga_event("order_id", end=True)
+    async def confirmed(self, event: OrderConfirmed, ctx: SagaContext) -> None:
+        pass
+
+    @saga_deadline("timeout")
+    async def timed_out(self, ctx: SagaContext) -> None:
+        raise RuntimeError("the deadline stays overdue")
+
+
+class BrokenBillingSaga:
+    @saga_start("order_id")
+    async def placed(self, event: OrderPlaced, ctx: SagaContext) -> None:
+        raise RuntimeError("boom")
+
+
+class DeadlineSaga:
+    """Schedules a reminder and a timeout; the timeout ends the saga."""
+
+    order_id: str = ""
+
+    @saga_start("order_id")
+    async def placed(self, event: OrderPlaced, ctx: SagaContext) -> None:
+        self.order_id = event.order_id
+        ctx.schedule(30, "reminder")
+        ctx.schedule(60, "timeout")
+
+    @saga_event("order_id", end=True)
+    async def confirmed(self, event: OrderConfirmed, ctx: SagaContext) -> None:
+        pass
+
+    @saga_deadline("reminder")
+    async def remind(self, ctx: SagaContext) -> None:
+        pass
+
+    @saga_deadline("timeout", end=True)
+    async def timed_out(self, ctx: SagaContext) -> None:
+        pass
+
+
+def _saga_timings(**changes: object) -> Timings:
+    values: dict[str, object] = {
+        "saga_stage_max_attempts": 5,
+        "saga_stage_initial_backoff": 0.001,
+        "saga_stage_max_backoff": 0.002,
+    }
+    values.update(changes)
+    return replace(SCALED, **values)  # type: ignore[arg-type]
+
+
+def _saga_runtime(
+    rec: TelemetryRecorder,
+    store: MemoryStore,
+    sagas: dict[str, type],
+    *,
+    clock: Callable[[], int] | None = None,
+    **timings: object,
+) -> SagaRuntime:
+    model = SagaModel()
+    for name, cls in sagas.items():
+        model.add(cls, name)
+    if clock is None:
+        return SagaRuntime(model, store, JsonCodec(), timings=_saga_timings(**timings), telemetry=rec)
+    return SagaRuntime(model, store, JsonCodec(), clock=clock, timings=_saga_timings(**timings), telemetry=rec)
+
+
+def _saga_event(type_: str, event_id: str, order_id: str) -> tuple[str, bytes, dict[str, str], str]:
+    return type_, f'{{"orderId":"{order_id}"}}'.encode(), {"type": type_, "id": event_id}, event_id
+
+
+def _losing_updates(store: MemoryStore, losses: int | None) -> None:
+    """Makes the next ``losses`` saga updates (every one with None) lose their optimistic lock."""
+    sagas = store.sagas.sagas
+    original = sagas.update
+    left = [losses]
+
+    async def update(*args: Any, **kwargs: Any) -> bool:
+        if left[0] is None:
+            return False
+        if left[0] > 0:
+            left[0] -= 1
+            return False
+        return bool(await original(*args, **kwargs))
+
+    sagas.update = update  # type: ignore[method-assign]
+
+
+async def test_a_started_and_an_ended_saga_are_counted() -> None:
+    rec = TelemetryRecorder()
+    store = MemoryStore()
+    runtime = _saga_runtime(rec, store, {"orders": DeadlineSaga})
+    await runtime.process(*_saga_event("orders.OrderPlaced", "e-1", "o-1"))
+    await runtime.process(*_saga_event("orders.OrderPlaced", "e-2", "o-2"))
+    assert (rec.sagas_started, rec.sagas_ended) == (["orders", "orders"], [])
+    await runtime.process(*_saga_event("orders.OrderConfirmed", "e-3", "o-1"))
+    assert (rec.sagas_started, rec.sagas_ended) == (["orders", "orders"], ["orders"])
+    await runtime.process(*_saga_event("orders.OrderConfirmed", "e-3", "o-1"))
+    assert (rec.sagas_started, rec.sagas_ended) == (["orders", "orders"], ["orders"]), "a duplicate counts nothing"
+
+
+async def test_each_saga_event_outcome_is_counted() -> None:
+    rec = TelemetryRecorder()
+    store = MemoryStore()
+    runtime = _saga_runtime(rec, store, {"orders": DeadlineSaga})
+    await runtime.process(*_saga_event("orders.OrderPlaced", "e-1", "o-1"))
+    await runtime.process(*_saga_event("orders.OrderConfirmed", "e-2", "o-9"))  # no instance of o-9
+    _losing_updates(store, 1)
+    await runtime.process(*_saga_event("orders.OrderConfirmed", "e-3", "o-1"))  # a lost lock, then handled
+    await runtime.process(*_saga_event("orders.OrderConfirmed", "e-3", "o-1"))  # the marker exists
+    assert rec.saga_events == [
+        ("orders", "handled"),
+        ("orders", "no_match"),
+        ("orders", "conflict"),
+        ("orders", "handled"),
+    ]
+
+    parked = TelemetryRecorder()
+    billing = _saga_runtime(parked, MemoryStore(), {"billing": BrokenBillingSaga})
+    await billing.process(*_saga_event("orders.OrderPlaced", "e-4", "o-4"))
+    await billing.process(*_saga_event("orders.OrderPlaced", "e-4", "o-4"))  # parked with its marker: a duplicate
+    assert parked.saga_events == [("billing", "parked")], "a handler that keeps failing is parked once"
+    assert parked.sagas_started == []
+
+    conflicts = TelemetryRecorder()
+    store = MemoryStore()
+    locked = _saga_runtime(conflicts, store, {"orders": DeadlineSaga}, saga_stage_max_attempts=3)
+    await locked.process(*_saga_event("orders.OrderPlaced", "e-5", "o-5"))
+    _losing_updates(store, None)
+    await locked.process(*_saga_event("orders.OrderConfirmed", "e-6", "o-5"))
+    assert conflicts.saga_events == [
+        ("orders", "handled"),
+        ("orders", "conflict"),
+        ("orders", "conflict"),
+        ("orders", "conflict"),
+        ("orders", "parked"),
+    ], "each lost attempt is a conflict, the last one is then parked"
+    assert conflicts.sagas_ended == [], "the parked event ended nothing"
+
+
+async def test_a_fired_deadline_is_counted() -> None:
+    from snodra._deadline import DeadlineScheduler
+
+    rec = TelemetryRecorder()
+    clock = Clock(1_000)
+    store = MemoryStore(clock=clock)
+    runtime = _saga_runtime(rec, store, {"orders": DeadlineSaga}, clock=clock)
+    await runtime.process(*_saga_event("orders.OrderPlaced", "e-1", "o-1"))
+    await runtime.process(*_saga_event("orders.OrderPlaced", "e-2", "o-2"))
+    await runtime.process(*_saga_event("orders.OrderConfirmed", "e-3", "o-2"))  # o-2's deadlines are cancelled
+    assert rec.sagas_ended == ["orders"]
+    scheduler = DeadlineScheduler(deadlines=store.sagas.deadlines, sagas=runtime, clock=clock, timings=_saga_timings())
+    clock.advance(61)
+    while await scheduler.run_once():
+        pass
+    assert rec.deadlines_fired == ["reminder", "timeout"], "the deadlines of a saga an event ended never fire"
+    assert rec.sagas_ended == ["orders", "orders"], "the timeout ended o-1"
+    assert rec.saga_events == [("orders", "handled")] * 3, "a deadline is no saga event"
+
+
+async def test_each_external_call_outcome_is_counted(hub: FakeHub) -> None:
+    rec = TelemetryRecorder()
+    store = MemoryStore()
+    now = now_ms()
+    for key, lease in (("in-flight", now + 600_000), ("lapsed", now - 1_000)):
+        await store.external.insert(
+            ExternalCall(
+                key=key,
+                status=ExternalCallStatus.IN_PROGRESS,
+                attempts=1,
+                updated_at_ms=now - 60_000,
+                lease_until_ms=lease,
+                owner="another-call",
+            )
+        )
+    app = new_app(hub, store=store, outbox_enabled=False, telemetry=rec)
+    entered = asyncio.Event()
+
+    @app.idempotent_command_handler
+    async def charge(command: ChargeCard) -> CardCharged:
+        match command.order_id:
+            case "failed":
+                raise RuntimeError("card declined")
+            case "retryable":
+                raise snodra.Retryable("partner busy")
+            case "unknown":
+                raise snodra.UnknownOutcome("the connection broke after the request")
+            case "cancelled":
+                entered.set()
+                await asyncio.Event().wait()
+        return CardCharged(command.order_id)
+
+    async def send(key: str, order_id: str) -> None:
+        with contextlib.suppress(HubError):
+            await app.send(ChargeCard(order_id), CardCharged, headers={"idempotency-key": key})
+
+    await app.start()
+    try:
+        await send("k-1", "ok")
+        await send("k-1", "ok")
+        await send("k-2", "failed")
+        await send("k-2", "failed")
+        await send("k-3", "retryable")
+        await send("in-flight", "ok")
+        await send("k-4", "unknown")
+        await send("k-4", "unknown")
+        await send("lapsed", "ok")
+        running = asyncio.create_task(send("k-5", "cancelled"))
+        await asyncio.wait_for(entered.wait(), 2.0)
+        running.cancel()
+        await asyncio.gather(running, return_exceptions=True)
+    finally:
+        await app.shutdown()
+    handler = "test_each_external_call_outcome_is_counted.charge"
+    assert rec.external_calls == [
+        (handler, "succeeded"),
+        (handler, "replayed"),
+        (handler, "failed"),
+        (handler, "failed"),
+        (handler, "retryable"),
+        (handler, "retryable"),
+        (handler, "unknown"),
+        (handler, "unknown"),
+        (handler, "unknown"),
+    ], "the label is the handler's registered name; a cancelled body counts nothing"
+
+
+class NoticeTakingSaga:
+    @saga_start("order_id")
+    async def placed(self, event: OrderPlaced, ctx: SagaContext) -> None:
+        pass
+
+    @saga_command_failed
+    async def failed(self, event: SagaCommandFailed) -> None:
+        pass
+
+
+def _failure(saga_id: str, reason: str) -> SagaCommandFailed:
+    return SagaCommandFailed(
+        saga_id=saga_id, command_type="orders.ChargeCard", idempotency_key=f"{saga_id}:0", reason=reason, message="no"
+    )
+
+
+async def test_a_command_failure_nobody_handles_is_counted(hub: FakeHub) -> None:
+    rec = TelemetryRecorder()
+    store = MemoryStore()
+    app = new_app(
+        hub,
+        store=store,
+        event_store=snodra.MemoryEventStore(),
+        outbox_enabled=False,
+        consumer_enabled=False,
+        telemetry=rec,
+    )
+    app.saga("orders")(NoticeTakingSaga)
+    await app.start()
+    try:
+        await app.accept_external("test", "o-1", OrderPlaced("o-1"))
+        (live,) = await store.sagas.sagas.find_live("orders", "order_id", "o-1")
+        dispatcher = app._notice_dispatcher
+        assert dispatcher is not None
+        assert await dispatcher.dispatch(_failure(live.id, "DENIED"), {})
+        assert rec.command_failures == [], "the saga took it"
+        assert await dispatcher.dispatch(_failure("gone-saga", "NO_HANDLER"), {})
+        assert rec.command_failures == [("orders.ChargeCard", "NO_HANDLER")], "no live instance took it"
+    finally:
+        await app.shutdown()
+
+    nobody = TelemetryRecorder()
+    app = new_app(
+        hub,
+        store=MemoryStore(),
+        event_store=snodra.MemoryEventStore(),
+        outbox_enabled=False,
+        consumer_enabled=False,
+        telemetry=nobody,
+    )
+    app.saga("billing")(BrokenBillingSaga)  # no handler for SagaCommandFailed
+    await app.start()
+    try:
+        dispatcher = app._notice_dispatcher
+        assert dispatcher is not None
+        assert await dispatcher.dispatch(_failure("saga-1", "FAILED"), {})
+        assert nobody.command_failures == [("orders.ChargeCard", "FAILED")], "nothing in the service handles it"
+    finally:
+        await app.shutdown()
+
+    # The relay: a saga's event that cannot be published is INVALID; a notice that keeps failing is given up.
+    relayed = TelemetryRecorder()
+    clock = Clock(1_000)
+    store = MemoryStore(clock=clock)
+
+    async def refuse(notice: SagaCommandFailed, headers: Any) -> bool:
+        raise RuntimeError("the notice handler is down")
+
+    relay = SagaDispatchRelay(
+        store=store,
+        sender=_NoSender(),  # type: ignore[arg-type]
+        codec=JsonCodec(),
+        notice=refuse,
+        clock=clock,
+        timings=replace(_saga_timings(), saga_notice_max_attempts=2, saga_dispatch_max_backoff=0.01),
+        owner="relay-a",
+        telemetry=relayed,
+    )
+    entries = [
+        _dispatch_entry("saga-1", 0, DispatchKind.EVENT, "orders.OrderShipped", "{}"),
+        _dispatch_entry("saga-1", 1, DispatchKind.EVENT, "orders.OrderShipped", "{}", version="0"),
+        _dispatch_entry("saga-2", 0, DispatchKind.COMMAND, "orders.ChargeCard", "{}", version="bad"),
+    ]
+    async with store.transaction():
+        await store.sagas.dispatch.record(entries)
+
+    async def refuse_entry(entry: OutboxEntry, *, tx: Tx | None = None) -> None:
+        raise InvalidMessage("the outbox refuses this event")
+
+    store.outbox.append = refuse_entry  # type: ignore[method-assign]
+    for _ in range(5):
+        await relay.run_once()
+        clock.advance(1)
+    assert relayed.command_failures == [
+        ("orders.OrderShipped", "INVALID"),
+        ("orders.OrderShipped", "INVALID"),
+        ("orders.ChargeCard", "INVALID"),
+    ], "two events the outbox cannot take, then the command's notice given up after its attempts"
+
+
+class _NoSender:
+    local = None
+    has_configured_hubs = True
+
+    async def call_payload(self, *args: Any, **kwargs: Any) -> None:
+        raise AssertionError("nothing is sent")
+
+
+def _dispatch_entry(
+    saga_id: str, seq: int, kind: DispatchKind, type_name: str, payload: str, *, version: str | None = None
+) -> SagaDispatchDocument:
+    headers = {"correlation-id": "c-1"}
+    if version is not None:
+        headers["snodra-schema-version"] = version
+    return SagaDispatchDocument(
+        id=f"{saga_id}:{seq}",
+        saga_id=saga_id,
+        seq=seq,
+        kind=kind,
+        type_name=type_name,
+        payload=payload,
+        headers=headers,
+        routing_key="o-1" if kind is DispatchKind.COMMAND else None,
+        created_at_ms=1_000,
+    )
+
+
+class _CountingSagaStores:
+    """Counts the queries of the saga gauges and the scheduler's polls on a memory store."""
+
+    def __init__(self, store: MemoryStore) -> None:
+        self.queries = 0
+        self.polls = 0
+        sagas, dispatch, deadlines = store.sagas.sagas, store.sagas.dispatch, store.sagas.deadlines
+        live, pending, overdue, claim = (
+            sagas.count_live_by_type,
+            dispatch.pending,
+            deadlines.count_overdue_by_name,
+            deadlines.claim_due,
+        )
+
+        async def count_live_by_type() -> dict[str, int]:
+            self.queries += 1
+            return await live()
+
+        async def count_pending() -> int:
+            self.queries += 1
+            return await pending()
+
+        async def count_overdue(now: int) -> dict[str, int]:
+            self.queries += 1
+            return await overdue(now)
+
+        async def claim_due(*args: Any) -> Any:
+            self.polls += 1
+            return await claim(*args)
+
+        sagas.count_live_by_type = count_live_by_type  # type: ignore[method-assign]
+        dispatch.pending = count_pending  # type: ignore[method-assign]
+        deadlines.count_overdue_by_name = count_overdue  # type: ignore[method-assign,assignment]
+        deadlines.claim_due = claim_due  # type: ignore[method-assign,assignment]
+
+
+async def _saga_gauges_app(hub: FakeHub, asks: bool) -> tuple[snodra.App, TelemetryRecorder, _CountingSagaStores]:
+    rec = TelemetryRecorder()
+    rec.counts_sagas = asks
+    store = MemoryStore()
+    counting = _CountingSagaStores(store)
+    app = new_app(
+        hub,
+        store=store,
+        event_store=snodra.MemoryEventStore(),
+        outbox_enabled=False,
+        consumer_enabled=False,
+        telemetry=rec,
+        _timings=_event_timings(saga_gauge_sample=0.01, deadline_poll=0.01, saga_dispatch_poll=0.01),
+    )
+    app.saga("orders")(OrderSaga)
+    app.saga("billing")(BrokenBillingSaga)
+    return app, rec, counting
+
+
+async def test_saga_gauges_are_sampled(hub: FakeHub) -> None:
+    app, rec, counting = await _saga_gauges_app(hub, True)
+    await app.start()
+    try:
+        await app.accept_external("test", "o-1", OrderPlaced("o-1"))
+
+        def sampled() -> bool:
+            g: Gauges = rec.gauge_reader()
+            return g.sagas_counted and g.sagas_active.get("orders") == 1 and g.deadlines_due.get("timeout") == 1
+
+        await eventually(sampled)
+        g: Gauges = rec.gauge_reader()
+        assert dict(g.sagas_active) == {"orders": 1, "billing": 0}, "every saga type of the service from the start"
+        assert g.saga_dispatch_pending == 1, "the charge waits for a hub"
+        assert dict(g.deadlines_due) == {"timeout": 1}, "its handler failed: the deadline is still overdue"
+
+        await app.accept_external("test", "c-1", OrderConfirmed("o-1"))
+
+        def ended() -> bool:
+            g: Gauges = rec.gauge_reader()
+            return g.sagas_active.get("orders") == 0 and g.deadlines_due.get("timeout") == 0
+
+        await eventually(ended)
+        g = rec.gauge_reader()
+        assert dict(g.sagas_active) == {"orders": 0, "billing": 0}
+        assert dict(g.deadlines_due) == {"timeout": 0}, "a deadline name seen once stays, at 0"
+
+        queries = counting.queries
+        for _ in range(20):
+            rec.gauge_reader()
+        assert counting.queries == queries, "reading the gauges never queries a store"
+    finally:
+        await app.shutdown()
+
+    app, rec, counting = await _saga_gauges_app(hub, False)
+    await app.start()
+    try:
+        await app.accept_external("test", "o-1", OrderPlaced("o-1"))
+        await eventually(lambda: counting.polls >= 5)
+        assert counting.queries == 0, "a telemetry that does not ask never makes the library count the sagas"
+        g = rec.gauge_reader()
+        assert (g.sagas_counted, dict(g.sagas_active), g.saga_dispatch_pending, dict(g.deadlines_due)) == (
+            False,
+            {},
+            0,
+            {},
+        )
+    finally:
+        await app.shutdown()
+
+
+def test_a_raising_telemetry_does_not_stop_the_sagas(caplog: pytest.LogCaptureFixture) -> None:
+    class Raising(NoTelemetry):
+        @property
+        def counts_sagas(self) -> bool:  # type: ignore[override]
+            raise RuntimeError("boom: counts_sagas")
+
+        def saga_started(self, type_: str) -> None:
+            raise RuntimeError("boom")
+
+        def saga_ended(self, type_: str) -> None:
+            raise RuntimeError("boom")
+
+        def saga_event(self, type_: str, outcome: str) -> None:
+            raise RuntimeError("boom")
+
+        def deadline_fired(self, name: str) -> None:
+            raise RuntimeError("boom")
+
+        def external_call(self, handler: str, outcome: str) -> None:
+            raise RuntimeError("boom")
+
+        def saga_command_failure(self, command_type: str, reason: str) -> None:
+            raise RuntimeError("boom")
+
+    guarded = _GuardedTelemetry(Raising())
+    with caplog.at_level(logging.WARNING, logger="snodra.telemetry"):
+        assert guarded.counts_sagas is False
+        guarded.saga_started("orders")
+        guarded.saga_ended("orders")
+        guarded.saga_event("orders", "handled")
+        guarded.deadline_fired("timeout")
+        guarded.external_call("charge", "succeeded")
+        guarded.saga_command_failure("orders.ChargeCard", "FAILED")
+    assert len([r for r in caplog.records if r.name == "snodra.telemetry"]) == 7

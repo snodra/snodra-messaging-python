@@ -31,6 +31,12 @@ CONSUMED_OUTCOMES: Final = ("handled", "duplicate", "skipped", "failed", "parked
 PROCESSOR_STATES: Final = ("starting", "running", "paused", "failing", "stopped")
 """The states of an event processor (:attr:`ProcessorGauges.state`), as the hub names them."""
 
+SAGA_EVENT_OUTCOMES: Final = ("handled", "no_match", "conflict", "parked")
+"""The outcomes of one event for one saga type (:meth:`Telemetry.saga_event`)."""
+
+EXTERNAL_CALL_OUTCOMES: Final = ("succeeded", "replayed", "failed", "retryable", "unknown")
+"""How one call of an idempotent handler ended (:meth:`Telemetry.external_call`)."""
+
 
 @dataclass(frozen=True)
 class ProcessorGauges:
@@ -71,6 +77,21 @@ class Gauges:
 
     processors: tuple[ProcessorGauges, ...] = field(default=())
     """Every processor this instance started, as last sampled."""
+
+    sagas_counted: bool = False
+    """Whether the saga gauges were counted (only in an app with sagas and for a telemetry whose ``counts_sagas`` is
+    true): :attr:`sagas_active` and :attr:`saga_dispatch_pending` mean nothing before."""
+
+    sagas_active: Mapping[str, int] = field(default_factory=dict)
+    """The live (not ended) saga instances per saga type, whichever instance runs them, as last counted: every saga type
+    of the app, 0 when none."""
+
+    saga_dispatch_pending: int = 0
+    """The commands and events saga handlers recorded that are neither dispatched nor given up, as last counted."""
+
+    deadlines_due: Mapping[str, int] = field(default_factory=dict)
+    """The scheduled deadlines past their due time per deadline name, as the scheduler last counted them (only for a
+    telemetry whose ``counts_sagas`` is true); a name counted once stays, at 0 when none is overdue."""
 
 
 @dataclass(frozen=True)
@@ -137,6 +158,36 @@ class Telemetry(Protocol):
         """Whether the outbox gauges are wanted: the relay then counts the outbox in the message store, at most every
         5 seconds (two queries). Read once, when the relay starts."""
 
+    def saga_started(self, type_: str) -> None:
+        """A saga instance of ``type_`` was created, once its event's transaction committed."""
+
+    def saga_ended(self, type_: str) -> None:
+        """A saga instance of ``type_`` ended (by an event or a deadline), once its transaction committed."""
+
+    def saga_event(self, type_: str, outcome: str) -> None:
+        """One event for one saga type: ``handled`` or ``no_match`` once committed, ``conflict`` for each attempt that
+        lost the instance's optimistic lock (the last one is then parked), ``parked`` once the event is parked
+        (:data:`SAGA_EVENT_OUTCOMES`). A duplicate counts nothing."""
+
+    def deadline_fired(self, name: str) -> None:
+        """A deadline named ``name`` ran its handler, once its transaction committed."""
+
+    def external_call(self, handler: str, outcome: str) -> None:
+        """How one call of an idempotent handler ended: ``succeeded``, ``replayed``, ``failed``, ``retryable`` or
+        ``unknown`` (:data:`EXTERNAL_CALL_OUTCOMES`). ``handler`` is the handler's registered name. A body cancelled
+        with its caller counts nothing."""
+
+    def saga_command_failure(self, command_type: str, reason: str) -> None:
+        """A ``SagaCommandFailed`` for ``command_type`` that nothing in the service handled or whose delivery was given
+        up, with its reason's wire value; or a saga's event the outbox cannot take, ``command_type`` the event's type
+        and ``reason`` ``INVALID``."""
+
+    @property
+    def counts_sagas(self) -> bool:
+        """Whether the saga gauges are wanted: an app with sagas then counts the live instances and the pending dispatch
+        entries every 15 seconds (two queries), and the deadline scheduler counts the overdue deadlines after a poll
+        (one query). Read once, when the app starts its sagas."""
+
 
 class NoTelemetry:
     """The default :class:`Telemetry`: reports nothing, allocates nothing and reads no clock.
@@ -177,6 +228,27 @@ class NoTelemetry:
     counts_outbox: bool = False
     """No outbox gauges: the relay never counts the outbox."""
 
+    def saga_started(self, type_: str) -> None:
+        pass
+
+    def saga_ended(self, type_: str) -> None:
+        pass
+
+    def saga_event(self, type_: str, outcome: str) -> None:
+        pass
+
+    def deadline_fired(self, name: str) -> None:
+        pass
+
+    def external_call(self, handler: str, outcome: str) -> None:
+        pass
+
+    def saga_command_failure(self, command_type: str, reason: str) -> None:
+        pass
+
+    counts_sagas: bool = False
+    """No saga gauges: nothing counts the sagas, the dispatch entries or the overdue deadlines."""
+
 
 def _ignore(*args: object) -> None:
     """The stand-in for a hook the telemetry does not implement."""
@@ -192,7 +264,7 @@ class _GuardedTelemetry:
 
     Each hook is looked up once: a telemetry written against an older interface (one that does not subclass
     :class:`NoTelemetry`) gets one warning per hook it lacks, and the hook is not called. A missing ``counts_outbox``
-    reads as false, silently: the outbox is then not counted."""
+    or ``counts_sagas`` reads as false, silently: the outbox or the sagas are then not counted."""
 
     def __init__(self, inner: Telemetry) -> None:
         self._inner = inner
@@ -206,6 +278,12 @@ class _GuardedTelemetry:
         self._outbox_published: Callable[[str], None] = self._hook("outbox_published", _ignore)
         self._event_consumed: Callable[[str, str, str], None] = self._hook("event_consumed", _ignore)
         self._event_handled: Callable[[str, str, float], None] = self._hook("event_handled", _ignore)
+        self._saga_started: Callable[[str], None] = self._hook("saga_started", _ignore)
+        self._saga_ended: Callable[[str], None] = self._hook("saga_ended", _ignore)
+        self._saga_event: Callable[[str, str], None] = self._hook("saga_event", _ignore)
+        self._deadline_fired: Callable[[str], None] = self._hook("deadline_fired", _ignore)
+        self._external_call: Callable[[str, str], None] = self._hook("external_call", _ignore)
+        self._saga_command_failure: Callable[[str, str], None] = self._hook("saga_command_failure", _ignore)
 
     def _hook(self, name: str, default: Callable[..., Any]) -> Callable[..., Any]:
         try:
@@ -280,12 +358,56 @@ class _GuardedTelemetry:
         except Exception:
             _log.warning("telemetry.event_handled failed", exc_info=True)
 
+    def saga_started(self, type_: str) -> None:
+        try:
+            self._saga_started(type_)
+        except Exception:
+            _log.warning("telemetry.saga_started failed", exc_info=True)
+
+    def saga_ended(self, type_: str) -> None:
+        try:
+            self._saga_ended(type_)
+        except Exception:
+            _log.warning("telemetry.saga_ended failed", exc_info=True)
+
+    def saga_event(self, type_: str, outcome: str) -> None:
+        try:
+            self._saga_event(type_, outcome)
+        except Exception:
+            _log.warning("telemetry.saga_event failed", exc_info=True)
+
+    def deadline_fired(self, name: str) -> None:
+        try:
+            self._deadline_fired(name)
+        except Exception:
+            _log.warning("telemetry.deadline_fired failed", exc_info=True)
+
+    def external_call(self, handler: str, outcome: str) -> None:
+        try:
+            self._external_call(handler, outcome)
+        except Exception:
+            _log.warning("telemetry.external_call failed", exc_info=True)
+
+    def saga_command_failure(self, command_type: str, reason: str) -> None:
+        try:
+            self._saga_command_failure(command_type, reason)
+        except Exception:
+            _log.warning("telemetry.saga_command_failure failed", exc_info=True)
+
     @property
     def counts_outbox(self) -> bool:
         try:
             return bool(getattr(self._inner, "counts_outbox", False))
         except Exception:
             _log.warning("telemetry.counts_outbox failed", exc_info=True)
+            return False
+
+    @property
+    def counts_sagas(self) -> bool:
+        try:
+            return bool(getattr(self._inner, "counts_sagas", False))
+        except Exception:
+            _log.warning("telemetry.counts_sagas failed", exc_info=True)
             return False
 
     @contextmanager
