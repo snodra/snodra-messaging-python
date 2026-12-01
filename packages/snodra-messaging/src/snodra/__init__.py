@@ -21,8 +21,10 @@ from snodra._codec import Codec, JsonCodec, RawJson
 from snodra._connection import Rejection
 from snodra._context import MessageInfo, current_caller, current_message
 from snodra._credentials import AccessToken, ClientCredentials, Token, TokenFile, TokenSource
+from snodra._deadletters import DeadLetters, RetryAllOutcome, RetryOutcome
 from snodra._errors import (
     ConfigurationError,
+    DeadLettersNotKept,
     DecodeError,
     ErrorCode,
     HandlerError,
@@ -31,6 +33,7 @@ from snodra._errors import (
     InvalidRequest,
     LostParts,
     NeverSent,
+    NotRunHere,
     OutcomeUnknown,
     PermissionDenied,
     RegistrationClosed,
@@ -93,6 +96,7 @@ from snodra._saga import (
     saga_event,
     saga_start,
 )
+from snodra._saga_failures import SagaFailures
 from snodra._settings import Settings
 from snodra._sources import ExternalRecord, ExternalSourceProvider, ExternalTranslator, TranslatedEvent
 from snodra._store import (
@@ -187,6 +191,8 @@ __all__ = [
     "DeadLetterReason",
     "DeadLetterStore",
     "DeadLetterSummary",
+    "DeadLetters",
+    "DeadLettersNotKept",
     "DeadlineDocument",
     "DeadlineStatus",
     "DeadlineStore",
@@ -235,6 +241,7 @@ __all__ = [
     "NeverSent",
     "NoTelemetry",
     "NotOwner",
+    "NotRunHere",
     "OutboxEntry",
     "OutboxStore",
     "OutcomeUnknown",
@@ -256,6 +263,8 @@ __all__ = [
     "ReservedHeader",
     "ResetContext",
     "ResetTarget",
+    "RetryAllOutcome",
+    "RetryOutcome",
     "RetryPolicy",
     "Retryable",
     "Revoked",
@@ -266,6 +275,7 @@ __all__ = [
     "SagaDocument",
     "SagaError",
     "SagaFailureDocument",
+    "SagaFailures",
     "SagaMarkerStore",
     "SagaRepository",
     "SagaStores",

@@ -17,9 +17,10 @@ from snodra._catalogue import declare
 from snodra._codec import Codec, JsonCodec
 from snodra._connection import HubConnection, Rejection
 from snodra._control import ControlPlane
+from snodra._deadletters import COLLECTION, AdminCalls, DeadLetters, ItemLocks
 from snodra._deadline import DeadlineScheduler
 from snodra._dispatch import Dispatcher
-from snodra._errors import ConfigurationError, RegistrationClosed, SnodraError
+from snodra._errors import ConfigurationError, NotRunHere, RegistrationClosed, SnodraError
 from snodra._events import (
     PUBLISH_NEEDS_EVENT_STORE,
     PUBLISH_NEEDS_STORE,
@@ -43,6 +44,7 @@ from snodra._retry import RetryPolicy
 from snodra._saga import SagaModel, in_saga_handler
 from snodra._saga_dispatch import SagaDispatchRelay
 from snodra._saga_failure import NoticeDispatcher
+from snodra._saga_failures import SagaFailures
 from snodra._saga_runtime import SagaGaugeSampler, SagaRuntime
 from snodra._send import Sender
 from snodra._settings import Settings, hub_targets
@@ -171,6 +173,20 @@ class App:
         self._cert_seen: set[str] = set()
         self._processors: Processors | None = None
         self._control = ControlPlane(None)
+        self._admin_calls = AdminCalls()
+        admin_locks = ItemLocks()
+        mode = settings.dead_letter_mode
+        self._dead_letters = DeadLetters(
+            mode,
+            store if mode == COLLECTION else None,
+            self._events,
+            self._codec,
+            None,
+            self._clock,
+            calls=self._admin_calls,
+            locks=admin_locks,
+        )
+        self._saga_failures = SagaFailures(store, calls=self._admin_calls, locks=admin_locks)
         self._pool = Pool(
             settings,
             self._timings,
@@ -244,6 +260,39 @@ class App:
     def rejection(self) -> Rejection | None:
         """The latest refusal of this instance's registration by any hub; never cleared."""
         return self._pool.rejection
+
+    @property
+    def dead_letters(self) -> DeadLetters:
+        """The dead letters of the processors this instance runs (mode ``collection``): list, get, count, retry, retry
+        all and discard, for the service's own admin endpoints. The hub's control actions run the same code. See
+        :class:`DeadLetters`."""
+        return self._dead_letters
+
+    @property
+    def saga_failures(self) -> SagaFailures:
+        """The parked saga events (``saga_failures``): list, retry, retry all and discard. See :class:`SagaFailures`."""
+        return self._saga_failures
+
+    async def pause_processor(self, processor: str) -> None:
+        """Pauses ``processor`` on every instance: the pause is written to the message store (paused by ``local``),
+        then applied here; the other instances follow within a control poll. The subscription is kept and stops
+        delivering; the status reads paused. Idempotent.
+
+        Raises ``RuntimeError`` before :meth:`start` and after :meth:`shutdown`, and :class:`~snodra.NotRunHere` for
+        a processor this instance does not run. The store write is bounded at 5 seconds (``TimeoutError``)."""
+        await self._running_processors(processor, "pause_processor").pause(processor)
+
+    async def resume_processor(self, processor: str) -> None:
+        """Resumes ``processor`` on every instance: the stored pause is cleared, then this instance delivers again
+        from where it stopped. Idempotent; refused as :meth:`pause_processor` is."""
+        await self._running_processors(processor, "resume_processor").resume(processor)
+
+    def _running_processors(self, processor: str, what: str) -> Processors:
+        self._admin_calls.check(what)
+        processors = self._processors
+        if processors is None or not processors.runs(processor):
+            raise NotRunHere(f"processor {processor} does not run on this instance: use an instance that runs it")
+        return processors
 
     @overload
     def command_handler(self, fn: H, /) -> H: ...
@@ -1007,8 +1056,10 @@ class App:
         self._build_local_dispatch()
         self._processors = self._build_processors()
         self._control.attach(self._processors)
+        self._saga_failures.attach(self._saga_runtime)
         if self._processors is not None:
             await self._processors.start()
+        self._admin_calls.open()
         self._start_sources()
         self._dispatcher.subscriptions.bind(asyncio.get_running_loop())
         registry = self._registry
@@ -1144,6 +1195,7 @@ class App:
             settings=self._settings,
             timings=self._timings,
             clock=self._clock,
+            letters=self._dead_letters,
             sagas=self._saga_runtime,
             telemetry=self._telemetry,
         )
@@ -1283,7 +1335,7 @@ class App:
             tasks = tasks + self._processors.tasks()
         if self._sources is not None:
             tasks = tasks + self._sources.tasks()
-        tasks = tasks + self._control.tasks()
+        tasks = tasks + self._control.tasks() + self._admin_calls.close()
         for task in tasks:
             task.cancel()
         if not tasks:

@@ -7,7 +7,9 @@ or finish, the leased state machine in :mod:`snodra._reset`). Every request is a
 :meth:`ControlPlane.handle` only puts the request on its processor's queue and returns, so heartbeats and request
 dispatch keep flowing while an action waits on the message store. One worker per processor takes the actions one at a
 time, in arrival order, and every action is logged at INFO; a renewal of the operation an execute holds and a
-dead-letter list are answered beside the execute, and a dead-letter change during one is refused LOCKED at once.
+dead-letter list are answered beside the execute, and a dead-letter change during one is refused LOCKED at once. The
+dead-letter actions run the code of :attr:`snodra.App.dead_letters`: one on a letter that a local call holds waits for
+it at most :data:`~snodra._deadletters.HUB_LOCK_WAIT` and is then refused LOCKED.
 
 See https://snodra.damoreira.com/docs/library-authors/protocol/ ("Processor control").
 """
@@ -19,7 +21,8 @@ import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from snodra._deadletters import MAX_LIST, RetryAllOutcome, RetryOutcome
+from snodra._deadletters import MAX_LIST, Busy, RetryAllOutcome
+from snodra._errors import DeadLettersNotKept, NotRunHere
 from snodra._eventstore import Earliest, Latest, Positions, ResetTarget, Timestamp
 from snodra._hubpb import hub_pb2
 from snodra._reset import MIN_LEASE_MS, ResetDone, ResetOk, ResetRefused
@@ -236,6 +239,13 @@ class ControlPlane:
                 hub_pb2.CONTROL_REFUSAL_INVALID,
                 "the control request has no action this instance knows",
             )
+        except Busy as error:
+            # A local call holds the letter for longer than the hub's wait.
+            return _refused(request.control_id, hub_pb2.CONTROL_REFUSAL_LOCKED, str(error))
+        except DeadLettersNotKept as error:
+            return _refused(request.control_id, hub_pb2.CONTROL_REFUSAL_INVALID, str(error))
+        except NotRunHere as error:
+            return _refused(request.control_id, hub_pb2.CONTROL_REFUSAL_UNKNOWN_PROCESSOR, str(error))
         except ValueError as error:
             return _refused(request.control_id, hub_pb2.CONTROL_REFUSAL_INVALID, str(error))
         except KeyError as error:
@@ -251,8 +261,8 @@ class ControlPlane:
             )
         owner = self._owner
         assert owner is not None
-        letters = await owner.dead_letters.list(processor, limit)
-        total = await owner.dead_letters.count(processor)
+        letters = await owner.dead_letters._hub_list(processor, limit)
+        total = await owner.dead_letters._hub_count(processor)
         page = hub_pb2.DeadLetterPage(total=total)
         for letter in letters:
             page.letters.append(_summary(letter))
@@ -264,14 +274,8 @@ class ControlPlane:
             return _refused(request.control_id, hub_pb2.CONTROL_REFUSAL_INVALID, "no letter id")
         owner = self._owner
         assert owner is not None
-        try:
-            found = await owner.dead_letters.get(letter_id)
-        except KeyError:
-            found = None  # a letter of a processor this instance does not run
-        if found is None or found.processor != processor:
-            outcome = RetryOutcome("NotFound")
-        else:
-            outcome = await owner.dead_letters.retry(letter_id)
+        # A letter of another processor (or one this instance does not run) is NotFound.
+        outcome = await owner.dead_letters._hub_retry(processor, letter_id)
         return hub_pb2.ControlReply(
             control_id=request.control_id,
             retry=hub_pb2.DeadLetterRetryOutcome(
@@ -283,7 +287,7 @@ class ControlPlane:
     async def _retry_all(self, processor: str, request: hub_pb2.ControlRequest) -> hub_pb2.ControlReply:
         owner = self._owner
         assert owner is not None
-        outcome: RetryAllOutcome = await owner.dead_letters.retry_all(processor)
+        outcome: RetryAllOutcome = await owner.dead_letters._hub_retry_all(processor)
         return hub_pb2.ControlReply(
             control_id=request.control_id,
             retry_all=hub_pb2.DeadLetterRetryAllOutcome(
@@ -300,17 +304,8 @@ class ControlPlane:
             return _refused(request.control_id, hub_pb2.CONTROL_REFUSAL_INVALID, "no letter id")
         owner = self._owner
         assert owner is not None
-        try:
-            found = await owner.dead_letters.get(letter_id)
-        except KeyError:
-            found = None  # a letter of a processor this instance does not run
-        if found is None or found.processor != processor:
-            return _refused(
-                request.control_id,
-                hub_pb2.CONTROL_REFUSAL_NOT_FOUND,
-                f"no dead letter {letter_id} in processor {processor}",
-            )
-        if not await owner.dead_letters.discard(letter_id):
+        # A letter of another processor (or one this instance does not run) is NOT_FOUND.
+        if not await owner.dead_letters._hub_discard(processor, letter_id):
             return _refused(
                 request.control_id,
                 hub_pb2.CONTROL_REFUSAL_NOT_FOUND,

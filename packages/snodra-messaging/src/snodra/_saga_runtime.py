@@ -5,6 +5,9 @@ matching instances, and writes the new state, the dispatch entries and the deadl
 version makes one instance apply one event at a time; a conflict retries the event, and an event whose handler keeps
 failing is parked in ``saga_failures`` with its marker. The consumer acknowledges the record only after this stage.
 
+A parked event is re-applied from :class:`snodra.SagaFailures` (:meth:`SagaRuntime.reapply`): the same attempts, with
+the failure's deletion in place of the marker in the applying transaction, so it is applied once.
+
 See https://snodra.damoreira.com/docs/library-authors/writing-a-library/#level-4-sagas.
 """
 
@@ -19,6 +22,8 @@ from typing import Final
 
 from snodra._backoff import jitter
 from snodra._codec import Codec
+from snodra._deadletters import STORE_BOUND
+from snodra._errors import NotRunHere
 from snodra._events import EventHeaders
 from snodra._messages import type_name
 from snodra._saga import (
@@ -68,7 +73,8 @@ class _Applied:
     """What one attempt of an event did for one saga type, once its transaction committed."""
 
     kind: str
-    """``handled``, ``no_match`` or ``duplicate``."""
+    """``handled``, ``no_match``, ``duplicate``, or ``gone`` (a re-apply whose parked event was retried or discarded
+    meanwhile)."""
     started: int = 0
     ended: int = 0
 
@@ -179,6 +185,35 @@ class SagaRuntime:
             self._telemetry.saga_ended(definition.name)
         return fired.fired
 
+    def runs(self, saga_type: str) -> bool:
+        """Whether this service runs the saga type ``saga_type``."""
+        return self._model.definition(saga_type) is not None
+
+    async def reapply(self, failure: SagaFailureDocument) -> bool:
+        """Re-delivers a parked event to its saga type, ignoring its marker (parking left it): in one transaction the
+        failure is deleted and the event applied, with the attempts of a delivery and through the same handler
+        selection. True when it was applied, or matched no instance (the failure is deleted); false when it failed
+        again (the failure stays, with the attempts of this try added and the new error, and is not counted as parked a
+        second time) or was no longer parked. Counted as a delivery is.
+
+        Raises :class:`~snodra.NotRunHere` when the saga type does not run in this service, leaving the failure as it
+        was."""
+        definition = self._model.definition(failure.saga_type)
+        if definition is None:
+            raise NotRunHere(
+                f"saga type {failure.saga_type} does not run on this instance: parked event {failure.id} is left as it "
+                "was"
+            )
+        kind = await self._deliver(
+            definition,
+            failure.event_type,
+            failure.payload.encode("utf-8"),
+            failure.headers,
+            failure.event_id,
+            retry_of=failure,
+        )
+        return kind in ("handled", "no_match")
+
     # ---- delivery -------------------------------------------------------------------------------
 
     async def _deliver(
@@ -188,17 +223,21 @@ class SagaRuntime:
         payload: bytes,
         headers: Mapping[str, str],
         event_id: str,
+        *,
+        retry_of: SagaFailureDocument | None = None,
     ) -> str:
         telemetry = self._telemetry
         try:
             applied = await self._with_retries(
                 f"saga type {definition.name} event {event_id}",
-                lambda: self._attempt(definition, event_type, payload, headers, event_id),
+                lambda: self._attempt(definition, event_type, payload, headers, event_id, retry_of),
                 park=True,
                 on_conflict=lambda: telemetry.saga_event(definition.name, "conflict"),
             )
         except _GaveUp as failure:
-            if await self._park(definition, event_type, payload, headers, event_id, failure):
+            if retry_of is not None:
+                await self._park_again(retry_of, failure)
+            elif await self._park(definition, event_type, payload, headers, event_id, failure):
                 telemetry.saga_event(definition.name, "parked")
             return "parked"
         # Counted after the commit; a duplicate counts nothing.
@@ -259,15 +298,23 @@ class SagaRuntime:
         payload: bytes,
         headers: Mapping[str, str],
         event_id: str,
+        retry_of: SagaFailureDocument | None = None,
     ) -> _Applied:
         now = self._clock()
         marker_id = f"saga:{definition.name}:{event_id}"
         async with self._store.transaction():
-            if await self._store.sagas.markers.exists(marker_id):
-                return _Applied("duplicate")
-            await self._store.sagas.markers.insert(marker_id, event_type, now)
+            if retry_of is not None:
+                # A re-apply: the marker exists by design; deleting the failure keeps two retries from both applying.
+                if not await self._store.sagas.failures.delete(retry_of.id):
+                    return _Applied("gone")
+            else:
+                if await self._store.sagas.markers.exists(marker_id):
+                    return _Applied("duplicate")
+                await self._store.sagas.markers.insert(marker_id, event_type, now)
             handlers = [binding for binding in definition.events if binding.event_type == event_type]
             if not handlers:
+                if retry_of is not None:
+                    raise SagaError(f"saga type {definition.name} no longer handles event type {event_type}")
                 return _Applied("no_match")
             event = self._decode_event(handlers[0], payload)
             values = {binding: binding.association_value(event, headers) for binding in handlers}
@@ -497,6 +544,33 @@ class SagaRuntime:
             error,
         )
         return True
+
+    async def _park_again(self, failure: SagaFailureDocument, gave_up: _GaveUp) -> None:
+        """A re-applied failure failed again: it stays, with the attempts of this try added and the new error."""
+        error = _describe(gave_up.last)
+        try:
+            async with asyncio.timeout(STORE_BOUND), self._store.transaction():
+                still_parked = await self._store.sagas.failures.failed_again(
+                    failure.id, error, gave_up.attempts, self._clock()
+                )
+        except Conflict:
+            # Another retry is applying (or discarding) it right now: that one decides what stays.
+            log.warning(
+                "Saga type %s failed again on parked event %s while another retry was applying it: %s",
+                failure.saga_type,
+                failure.event_id,
+                error,
+            )
+            return
+        if still_parked:
+            log.error("Saga type %s failed again on parked event %s: %s", failure.saga_type, failure.event_id, error)
+        else:
+            log.warning(
+                "Saga type %s failed again on parked event %s, which was discarded or retried meanwhile: %s",
+                failure.saga_type,
+                failure.event_id,
+                error,
+            )
 
     # ---- deadlines ------------------------------------------------------------------------------
 

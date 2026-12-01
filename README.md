@@ -44,18 +44,20 @@ retries and timeouts.
   (`processor="orders"`), each with one subscription and `processor:<processor>:<eventId>` markers, so a redelivery is
   skipped and one processor's failure does not hold another's. Every started processor reports its state, segments,
   counters and dead-letter count to the hub.
-- **Processor control**: the dashboard pauses and resumes a processor persistently; a leased reset stops its
+- **Processor control**: the dashboard, or `app.pause_processor` and `app.resume_processor` from code, pauses and
+  resumes a processor persistently on every instance; a leased reset stops its
   subscription, runs the `@app.reset_handler` handlers before anything is deleted or replayed, deletes the replayed
   range's markers, and replays from earliest, latest, timestamp or explicit positions. A handler declared with
   `replay=False` stays out of a replay, and control runs off the hub read loop.
 - **Dead letters**: `Settings.dead_letter_mode` (`SNODRA_EVENTS_DEAD_LETTER_MODE`) parks a record that exhausts its
   attempts in `collection` (the message store's dead letters, with list, retry, retry-all and discard from the
-  dashboard), publishes it to the `<source>.dlt` source with the `snodra-dlt-*` headers in `event-store` (when the
+  dashboard or from code through `app.dead_letters`), publishes it to the `<source>.dlt` source with the `snodra-dlt-*` headers in `event-store` (when the
   store declares `native-dead-letter`), or logs it and moves on in `log`.
   `Settings.dead_letter_retention` (`SNODRA_EVENTS_DEAD_LETTER_RETENTION_MS`, 30 days by default) is how long a
   collected letter is kept.
 - **Sagas**: `@app.saga("payment")` classes with `@saga_start`, `@saga_event` and `@saga_command_failed` handlers,
-  associations, a start key that keeps one live instance per order, an optimistic state version and parked failures.
+  associations, a start key that keeps one live instance per order, an optimistic state version and parked failures,
+  which `app.saga_failures` lists, retries (applied once) and discards.
   A handler records through `SagaContext` (`send`, `publish`, `associate_with`, `end`) inside the saga's
   transaction; a relay dispatches each saga's commands and events after it commits, in order under the saga's lease.
   A command the relay gives up on comes back as the local `SagaCommandFailed` notice.
@@ -148,6 +150,11 @@ async with store.transaction():
 
 The relay publishes what the outbox holds, at least once; a redelivered event finds its
 `processor:orders:<eventId>` marker and is skipped. A handler without `processor=` runs in `default`.
+
+A service's own admin endpoints work the dead letters, the parked saga events and the pause from code, as the hub's
+dashboard does: `await app.dead_letters.retry(letter_id)` answers `Retried`, `Failed`, `Blocked` (behind its key's
+head) and so on, `await app.saga_failures.retry(failure_id)` applies a parked saga event once, and
+`await app.pause_processor("orders")` pauses the processor on every instance.
 
 ## Documentation
 

@@ -1497,7 +1497,6 @@ async def test_an_idempotent_event_handler_needs_the_external_calls_port_at_star
 
 async def test_a_dead_letter_retry_does_not_run_a_succeeded_body_again(hub: FakeHub) -> None:
     from snodra import DeadLetter, DeadLetterError, DeadLetterReason
-    from snodra._deadletters import DeadLetters
 
     store = MemoryStore()
     now = now_ms()
@@ -1542,9 +1541,9 @@ async def test_a_dead_letter_retry_does_not_run_a_succeeded_body_again(hub: Fake
         replay=False,
     )
     await store.dead_letters.park(letter)
-    admin = DeadLetters("collection", store, app._events, app._codec, {"default"}, lambda: now)
+    await app.start()
 
-    outcome = await admin.retry(letter.id)
+    outcome = await app.dead_letters.retry(letter.id)
 
     assert outcome.result == "Retried"
     assert bodies == 0, "the record answered: the body did not run again"

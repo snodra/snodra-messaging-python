@@ -354,3 +354,39 @@ async def test_cancelling_the_app_leaves_no_control_task(hub: FakeHub) -> None:
     await app.shutdown(timeout=1.0)
     assert "snodra:control:default" not in library_tasks()
     assert not any(name.startswith("snodra:control:") for name in library_tasks())
+
+
+async def test_the_dead_letter_actions_are_refused_invalid_outside_collection(hub: FakeHub) -> None:
+    app = new_app(
+        hub,
+        store=MemoryStore(),
+        event_store=MemoryEventStore(),
+        outbox_enabled=False,
+        dead_letter_mode="log",
+        _timings=_timings(),
+    )
+
+    @app.event_handler
+    async def on_placed(event: OrderPlaced) -> None:
+        pass
+
+    await app.start()
+    s = await _stream(hub)
+    for request in (
+        hub_pb2.ControlRequest(
+            control_id="l-1", processor="default", dead_letter_list=hub_pb2.DeadLetterList(limit=10)
+        ),
+        hub_pb2.ControlRequest(
+            control_id="r-1", processor="default", dead_letter_retry=hub_pb2.DeadLetterRetry(letter_id="x")
+        ),
+        hub_pb2.ControlRequest(
+            control_id="a-1", processor="default", dead_letter_retry_all=hub_pb2.DeadLetterRetryAll()
+        ),
+        hub_pb2.ControlRequest(
+            control_id="d-1", processor="default", dead_letter_discard=hub_pb2.DeadLetterDiscard(letter_id="x")
+        ),
+    ):
+        await s.send(hub_pb2.ServerMessage(control=request))
+        reply = await s.recv_control_reply()
+        assert (reply.control_id, reply.refused.code) == (request.control_id, hub_pb2.CONTROL_REFUSAL_INVALID)
+        assert "nothing to list, retry or discard" in reply.refused.message

@@ -142,6 +142,16 @@ class ConfigurationError(SnodraError, ValueError):
     """A setting the library refuses."""
 
 
+class NotRunHere(SnodraError, ValueError):
+    """A call named an event processor or a saga type that this instance does not run (or a dead letter or parked
+    saga event of one): ask an instance that runs it. Nothing was changed."""
+
+
+class DeadLettersNotKept(SnodraError, RuntimeError):
+    """A dead-letter call on an app that keeps no dead letters: its ``dead_letter_mode`` is not ``collection``, or it
+    has no message store. There is nothing to list, retry or discard."""
+
+
 class DecodeError(SnodraError, ValueError):
     """A payload the codec cannot read."""
 

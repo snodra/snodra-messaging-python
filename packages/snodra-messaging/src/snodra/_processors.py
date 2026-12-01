@@ -24,7 +24,7 @@ from collections.abc import Callable
 
 from snodra._codec import Codec
 from snodra._consumer import EventConsumer
-from snodra._deadletters import COLLECTION, EVENT_STORE, DeadLetters
+from snodra._deadletters import EVENT_STORE, DeadLetters, bounded
 from snodra._errors import ConfigurationError
 from snodra._events import EventRegistry
 from snodra._eventstore import Capability, EventStore
@@ -56,6 +56,7 @@ class Processors:
         settings: Settings,
         timings: Timings,
         clock: Callable[[], int],
+        letters: DeadLetters,
         sagas: SagaRuntime | None = None,
         telemetry: Telemetry | None = None,
     ) -> None:
@@ -74,14 +75,8 @@ class Processors:
                 f"{events.name} does not declare the capability {Capability.NATIVE_DEAD_LETTER.value}: configure "
                 "collection or log, or an event store that keeps its own dead letters"
             )
-        self._letters = DeadLetters(
-            mode,
-            store if mode == COLLECTION else None,
-            registry,
-            codec,
-            set(self._names),
-            clock,
-        )
+        self._letters = letters
+        letters.attach(self._names)
         self._consumers: dict[str, EventConsumer] = {
             name: EventConsumer(
                 service=service,
@@ -186,7 +181,7 @@ class Processors:
         # The write, the count and the consumer change run without an await between them: a poll that read the old
         # document before the write applies it before this change, which then wins; one that read after the write sees
         # the new document or skips on the count.
-        await self._store.control.set_paused(processor, paused, by, self._clock())
+        await bounded(self._store.control.set_paused(processor, paused, by, self._clock()))
         self._versions[processor] += 1
         if paused != consumer.paused:
             consumer.pause() if paused else consumer.resume()

@@ -44,6 +44,7 @@ snodra/_retry.py
 snodra/_saga.py
 snodra/_saga_dispatch.py
 snodra/_saga_failure.py
+snodra/_saga_failures.py
 snodra/_saga_runtime.py
 snodra/_schema.py
 snodra/_send.py

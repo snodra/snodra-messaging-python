@@ -11,6 +11,8 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 
+import grpc
+import pytest
 from eventhelpers import (
     OrderPlaced,
     ScriptedEventStore,
@@ -20,8 +22,8 @@ from eventhelpers import (
     no_subscription,
 )
 from fakehub import FakeHub
-from helpers import SCALED, eventually, new_app, processors_of
-from snodra import App, MemoryStore
+from helpers import SCALED, acknowledged, eventually, new_app, processors_of
+from snodra import App, MemoryStore, NotRunHere
 from snodra._hubpb import hub_pb2
 from snodra._timings import Timings
 
@@ -157,3 +159,58 @@ async def test_a_pause_does_not_touch_the_reset_lock(hub: FakeHub) -> None:
     assert state.operation is not None
     assert state.operation.id == "op-1"
     assert processors_of(app).statuses()[0].operation_id == "op-1"
+
+
+async def test_a_processor_paused_locally_stops_and_resumes(hub: FakeHub) -> None:
+    store = MemoryStore()
+    events = ScriptedEventStore()
+    app = new_app(hub, store=store, event_store=events, outbox_enabled=False, _timings=_timings(), _clock=lambda: NOW)
+    calls: list[str] = []
+
+    @app.event_handler
+    async def on_placed(event: OrderPlaced) -> None:
+        calls.append(event.order_id)
+
+    with pytest.raises(RuntimeError, match="started app"):
+        await app.pause_processor("default")
+    with pytest.raises(RuntimeError, match="started app"):
+        await app.resume_processor("default")
+    sub = await _started(hub, app, events)
+    s = await acknowledged(hub)
+
+    await app.pause_processor("default")
+    await app.pause_processor("default")  # idempotent
+    doc = await store.control.get("default")
+    assert (doc.paused, doc.paused_at_ms, doc.paused_by) == (True, NOW, "local")
+    assert sub.pause_calls == 1
+    assert sub.closes == 0, "a pause never leaves the subscription"
+    assert processors_of(app).statuses()[0].state == hub_pb2.PROCESSOR_PAUSED
+    sub.deliver(delivery(event_id="e-1", position="0"))
+    await eventually(lambda: sub.redeliveries == [("0", "0")])
+    assert calls == []
+
+    # A hub that goes and comes back does not undo the pause.
+    await s.close(grpc.StatusCode.UNAVAILABLE, "the hub restarts")
+    await acknowledged(hub)
+    await asyncio.sleep(0.15)  # a few control polls
+    assert processors_of(app).statuses()[0].state == hub_pb2.PROCESSOR_PAUSED
+    assert (await store.control.get("default")).paused_by == "local"
+
+    await app.resume_processor("default")
+    await app.resume_processor("default")  # idempotent
+    doc = await store.control.get("default")
+    assert (doc.paused, doc.paused_by) == (False, None)
+    assert sub.resume_calls == 1
+    assert processors_of(app).statuses()[0].state == hub_pb2.PROCESSOR_RUNNING
+    sub.deliver(delivery(event_id="e-1", position="0"))
+    await eventually(lambda: sub.acks == [("0", "0")])
+    assert calls == ["o-1"]
+
+    with pytest.raises(NotRunHere, match="audit"):
+        await app.pause_processor("audit")
+    with pytest.raises(NotRunHere, match="audit"):
+        await app.resume_processor("audit")
+    assert isinstance(NotRunHere("x"), ValueError)
+    await app.shutdown()
+    with pytest.raises(RuntimeError, match="shut down"):
+        await app.pause_processor("default")

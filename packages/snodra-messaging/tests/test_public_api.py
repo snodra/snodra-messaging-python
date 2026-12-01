@@ -112,6 +112,13 @@ PUBLIC_NAMES = (
     "ExternalSourceProvider",
     "ExternalTranslator",
     "TranslatedEvent",
+    # Administration of the dead letters and the parked saga events.
+    "DeadLetters",
+    "DeadLettersNotKept",
+    "NotRunHere",
+    "RetryAllOutcome",
+    "RetryOutcome",
+    "SagaFailures",
 )
 
 
