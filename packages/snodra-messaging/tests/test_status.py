@@ -75,7 +75,11 @@ async def test_a_change_of_the_acknowledged_hubs_reports_at_once(hub: FakeHub, h
     app = new_app([hub, hub2], _timings=replace(SCALED, status_interval=1.0))
     await app.start()
     s1, s2 = await _pair(app, hub, hub2)
-    await eventually(lambda: bool(s1.statuses), within=INTERVAL)
+    # The report of the second acknowledgement has arrived: a later one is the close's.
+    await eventually(
+        lambda: bool(s1.statuses) and list(s1.statuses[-1][1].connected_hub_ids) == ["hub-1", "hub-2"],
+        within=INTERVAL,
+    )
     before = len(s1.statuses)
     last = s1.statuses[-1][0]
     at = time.monotonic()
