@@ -33,6 +33,7 @@ from snodra._identity import Guard, IdentityResolver
 from snodra._ingress import ExternalEventIngress, IngressResult
 from snodra._jwt import JwksVerifier
 from snodra._local import LocalCalls
+from snodra._local_dispatch import LocalEventDispatcher
 from snodra._outbox import OutboxRelay, OutboxSettings
 from snodra._pool import Pool
 from snodra._processors import Processors
@@ -40,7 +41,7 @@ from snodra._registry import Kind, Registry, label_of
 from snodra._retry import RetryPolicy
 from snodra._saga import SagaModel, in_saga_handler
 from snodra._saga_dispatch import SagaDispatchRelay
-from snodra._saga_failure import LocalEventDispatcher, NoticeDispatcher
+from snodra._saga_failure import NoticeDispatcher
 from snodra._saga_runtime import SagaRuntime
 from snodra._send import Sender
 from snodra._settings import Settings, hub_targets
@@ -508,11 +509,19 @@ class App:
         ``correlationId`` header of ``headers`` or else the dedupe id as the correlation id. ``headers`` are extra
         headers for the handlers (a saga's ``header=`` association reads them).
 
+        An event from outside has **no caller and no user**: ``current_caller()`` is ``None``, the events a handler
+        publishes carry an empty ``userId``, and the commands it sends forward no token. The ``authorization`` and
+        ``userId`` headers of ``headers`` (in any letter case) are dropped, so a partner's request headers cannot give
+        the event an identity.
+
         The dedupe id keys the markers of the handlers and the sagas, so a delivery the partner sends again is applied
         once. After a dispatch that succeeded, the marker ``ingress:<dedupe id>`` is recorded in the processed events;
         a later call finds it and answers :attr:`IngressResult.DUPLICATE` without dispatching. Two simultaneous
-        deliveries of one dedupe id in one instance run one after the other; across instances the markers make the
-        second a no-op, and only one caller is told :attr:`IngressResult.ACCEPTED`.
+        deliveries of one dedupe id, in one instance or in two, may both dispatch: the markers apply the event once and
+        only one caller is told :attr:`IngressResult.ACCEPTED`. The other gets the message store's answer for the
+        marker both write at once: :attr:`IngressResult.DUPLICATE` with a SQL store (the second write waits for the
+        first and finds it), a :class:`snodra.Conflict` with the in-memory and MongoDB stores. Answer 5xx on that
+        error: the partner retries, and the retry is a duplicate.
 
         An event nobody here handles is :attr:`~IngressResult.ACCEPTED` with a warning and no marker: the partner must
         not retry what this service never uses. An event of another version of its type than the handlers and the

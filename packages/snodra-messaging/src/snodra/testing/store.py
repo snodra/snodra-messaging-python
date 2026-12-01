@@ -507,7 +507,9 @@ async def rolled_back_handler_leaves_no_processed_marker(store: MessageStore) ->
 
 async def processed_marker_records_once(store: MessageStore) -> None:
     """A marker records once: a second record of its id (in a later transaction, whatever else it carries) is false,
-    until a purge past its time removes it. A purge keeps the markers recorded after its bound."""
+    until a purge past its time removes it. A purge keeps the markers recorded after its bound. Outside any transaction
+    (an ingress marker, written after the handlers' transactions committed) a marker with no position records at once,
+    and a second record of its id, outside or inside a transaction, is false."""
     processed = store.processed
     now = now_ms()
     first = _stage_one(f"conformance-{uuid.uuid4()}", TOPIC, 3, 42)
@@ -554,6 +556,18 @@ async def processed_marker_records_once(store: MessageStore) -> None:
             raise _Rollback
     except _Rollback:
         pass
+
+    outside = ProcessedMarker(id=f"ingress:conformance:{uuid.uuid4()}", type_name=MARKER_TYPE, processed_at_ms=now)
+    assert await processed.record(outside), "a marker with no position records outside a transaction"
+    assert await processed.exists(outside.id), "recorded at once, with no transaction to commit"
+    assert not await processed.record(outside), "a second record outside a transaction is a duplicate"
+    try:
+        async with store.transaction():
+            assert not await processed.record(outside), "and inside one"
+            raise _Rollback
+    except _Rollback:
+        pass
+    assert await processed.exists(outside.id), "the duplicate changed nothing"
 
 
 async def concurrent_relays_publish_each_entry_once(store: MessageStore) -> None:

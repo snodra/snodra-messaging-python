@@ -34,7 +34,10 @@ _compare: Callable[[bytes, bytes], bool] = hmac.compare_digest
 
 def webhook_hmac_hex(secret: str, body: bytes) -> str:
     """The HMAC-SHA256 of ``body`` keyed by ``secret`` (its UTF-8 bytes), lower-case hex: what a partner sends in
-    ``X-Snodra-Signature``, with or without the ``sha256=`` prefix."""
+    ``X-Snodra-Signature``, with or without the ``sha256=`` prefix. ``ValueError`` for an empty secret: it signs
+    nothing (and :func:`verify_webhook` ignores one)."""
+    if not secret:
+        raise ValueError("an empty webhook secret signs nothing")
     return hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
 
 

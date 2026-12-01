@@ -71,17 +71,20 @@ def test_a_wrong_signature_fails() -> None:
 
 
 def test_hmac_hex_matches_a_known_vector() -> None:
-    # Computed with the JVM's HmacSHA256 for the secrets and the body of the specification's examples, and the
-    # RFC 4231 test case 2.
+    # Independently computed vectors, and RFC 4231 test case 2.
     assert webhook_hmac_hex("new-secret", BODY) == "f5a90a42010072e43723725916b453ce6d3c409d38cebcc80e0899b420c6e527"
     assert webhook_hmac_hex("old-secret", BODY) == "415789e43ee001b5a2433b9e48b62d7d591a8a306c3eb7efc55921b20490ae9d"
-    assert webhook_hmac_hex("", BODY) == "648662a43b6085062599639fbf589c39bacfd8195b933196b10bd04138275d2a"
     assert (
         webhook_hmac_hex("Jefe", b"what do ya want for nothing?")
         == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
     )
     signed = {"X-Snodra-Signature": "sha256=f5a90a42010072e43723725916b453ce6d3c409d38cebcc80e0899b420c6e527"}
     assert verify_webhook("new-secret", None, signed, BODY)
+
+
+def test_an_empty_secret_signs_nothing() -> None:
+    with pytest.raises(ValueError, match="empty"):
+        webhook_hmac_hex("", BODY)
 
 
 def test_every_comparison_is_constant_time(monkeypatch: pytest.MonkeyPatch) -> None:

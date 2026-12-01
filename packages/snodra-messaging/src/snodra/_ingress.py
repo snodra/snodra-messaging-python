@@ -7,18 +7,16 @@ event handlers of this service, then its sagas, never the event store.
 
 from __future__ import annotations
 
-import asyncio
 import logging
-from collections.abc import AsyncIterator, Callable, Mapping
-from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from collections.abc import Callable, Mapping
 from enum import Enum
 from typing import Final
 
 from snodra._codec import Codec
 from snodra._events import EventHeaders
+from snodra._identity import AUTHORIZATION
+from snodra._local_dispatch import LocalEventDispatcher, LocalOutcome
 from snodra._messages import type_name, type_version
-from snodra._saga_failure import LocalEventDispatcher, LocalOutcome
 from snodra._store import ProcessedMarker, ProcessedStore
 from snodra._versions import SkippedVersions
 
@@ -31,6 +29,10 @@ processors' and the sagas' own markers in the processed events."""
 RESERVED_SOURCE_NAMES: Final = frozenset({"processor", "saga", "ingress", "failed"})
 """The source names an event from outside cannot have: their markers would collide with the library's marker
 families."""
+
+_IDENTITY_HEADERS: Final = frozenset({AUTHORIZATION.lower(), EventHeaders.USER_ID.lower()})
+"""The headers that would give an event from outside a caller or a user (in lower case): dropped from what the handlers
+see, so nothing downstream acts as a user, forwards a token, or publishes a user id for it."""
 
 
 class IngressResult(Enum):
@@ -55,12 +57,6 @@ def check_source(source: object) -> str:
     return source
 
 
-@dataclass
-class _KeyLock:
-    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    users: int = 0
-
-
 class ExternalEventIngress:
     """The ingress of one app; see :meth:`snodra.App.accept_external`."""
 
@@ -77,7 +73,6 @@ class ExternalEventIngress:
         self._codec = codec
         self._clock = clock
         self._skipped = SkippedVersions()
-        self._locks: dict[str, _KeyLock] = {}
 
     async def accept(
         self, source: str, dedupe_key: str, event: object, headers: Mapping[str, str] | None = None
@@ -88,9 +83,7 @@ class ExternalEventIngress:
         if isinstance(event, type):
             raise TypeError(f"accept_external takes an event, not the class {event.__qualname__}")
         type_ = type_name(event)
-        dedupe_id = f"{source}:{dedupe_key}"
-        async with self._serialized(dedupe_id):
-            return await self._accept(source, dedupe_key, dedupe_id, type_, event, headers or {})
+        return await self._accept(source, dedupe_key, f"{source}:{dedupe_key}", type_, event, headers or {})
 
     async def _accept(
         self,
@@ -107,7 +100,7 @@ class ExternalEventIngress:
         version = type_version(event)
         correlation_id = given.get(EventHeaders.CORRELATION_ID)
         headers = {
-            **given,
+            **{name: value for name, value in given.items() if name.lower() not in _IDENTITY_HEADERS},
             EventHeaders.ID: dedupe_id,
             EventHeaders.TYPE: type_,
             EventHeaders.SOURCE: source,
@@ -134,24 +127,10 @@ class ExternalEventIngress:
                     dedupe_key,
                 )
             return IngressResult.ACCEPTED
-        # False: the same delivery finished elsewhere first, and the dispatch above skipped everything by its markers.
+        # False: a simultaneous delivery of the same id finished first, and the dispatch above skipped everything by
+        # its markers.
         recorded = await self._markers.record(ProcessedMarker(marker, type_, int(self._clock())))
         return IngressResult.ACCEPTED if recorded else IngressResult.DUPLICATE
-
-    @asynccontextmanager
-    async def _serialized(self, dedupe_id: str) -> AsyncIterator[None]:
-        """One delivery of a dedupe id at a time in this instance: a simultaneous one waits, then finds its marker."""
-        entry = self._locks.get(dedupe_id)
-        if entry is None:
-            entry = self._locks[dedupe_id] = _KeyLock()
-        entry.users += 1
-        try:
-            async with entry.lock:
-                yield
-        finally:
-            entry.users -= 1
-            if entry.users == 0:
-                del self._locks[dedupe_id]
 
 
 __all__ = [

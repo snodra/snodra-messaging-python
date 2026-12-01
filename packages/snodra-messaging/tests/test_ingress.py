@@ -15,11 +15,13 @@ from snodra import (
     INGRESS_MARKER_PREFIX,
     App,
     ConfigurationError,
+    Conflict,
     IngressResult,
     MemoryEventStore,
     MessageInfo,
     ProcessedMarker,
     SagaContext,
+    current_caller,
     current_message,
     message_type,
     saga_start,
@@ -154,12 +156,21 @@ async def test_two_simultaneous_deliveries_apply_once(hub: Any) -> None:
     await asyncio.wait_for(handlers.entered.wait(), 2.0)
     await asyncio.sleep(0.05)  # the second delivery is in flight meanwhile
     handlers.gate.set()
-    results = await asyncio.wait_for(asyncio.gather(first, second), 5.0)
+    results = await asyncio.wait_for(asyncio.gather(first, second, return_exceptions=True), 5.0)
 
-    assert sorted(result.value for result in results) == ["accepted", "duplicate"]
+    # Both may dispatch; the markers apply the event once. The second caller gets the store's answer for the marker
+    # both write at once: DUPLICATE, or the in-memory store's write conflict.
+    accepted = [r for r in results if r is IngressResult.ACCEPTED]
+    others = [r for r in results if r is not IngressResult.ACCEPTED]
+    assert len(accepted) == 1, results
+    assert len(others) == 1
+    assert others[0] is IngressResult.DUPLICATE or isinstance(others[0], Conflict), results
     assert handlers.seen == ["j5"]
     assert handlers.mail == ["j5"]
     assert await _hooks(store, "j5") == 1
+    # The partner's retry of the delivery that failed is a duplicate.
+    assert await app.accept_external("printer", "evt-5", Hook("j5", "done")) is IngressResult.DUPLICATE
+    assert handlers.seen == ["j5"]
 
 
 async def test_a_delivery_finished_elsewhere_meanwhile_is_a_duplicate(hub: Any) -> None:
@@ -278,6 +289,53 @@ async def test_a_service_without_sagas_takes_events_from_outside(hub: Any) -> No
     assert await app.accept_external("printer", "evt-14", Hook("j14", "done")) is IngressResult.ACCEPTED
     assert await app.accept_external("printer", "evt-14", Hook("j14", "done")) is IngressResult.DUPLICATE
     assert handlers.seen == ["j14"]
+
+
+@message_type("wh.Signed")
+@dataclass(frozen=True)
+class Signed:
+    job_id: str
+
+
+@message_type("wh.Printed")
+@dataclass(frozen=True)
+class Printed:
+    job_id: str
+
+
+async def test_an_event_from_outside_has_no_caller_and_no_user(hub: Any) -> None:
+    from snodra._propagation import outgoing_headers
+
+    store = MemoryStore()
+    app = new_app(hub, store=store, event_store=MemoryEventStore(), outbox_enabled=False, consumer_enabled=False)
+    seen: dict[str, Any] = {}
+
+    @app.event_handler
+    async def on_signed(event: Signed) -> None:
+        info = current_message()
+        assert info is not None
+        seen["headers"] = dict(info.headers)
+        seen["caller"] = current_caller()
+        seen["outgoing"] = outgoing_headers(None, forward_jwt=True)  # what a command sent from here would carry
+        await app.publish(Printed(event.job_id), key=event.job_id)
+
+    await app.start()
+    identity = {
+        "userId": "alice",
+        "USERID": "mallory",
+        "authorization": "Bearer partner-token",
+        "Authorization": "Bearer other-token",
+        "x-partner": "acme",
+    }
+    assert await app.accept_external("printer", "evt-20", Signed("j20"), headers=identity) is IngressResult.ACCEPTED
+
+    assert seen["caller"] is None
+    assert {name.lower() for name in seen["headers"]}.isdisjoint({"userid", "authorization"}), seen["headers"]
+    assert seen["headers"]["x-partner"] == "acme", "other headers reach the handler"
+    assert "authorization" not in {name.lower() for name in seen["outgoing"]}, "no token is forwarded"
+    (entry,) = await store.outbox.claim("test", 30.0, 10)
+    assert entry.type_name == "wh.Printed"
+    assert entry.headers["userId"] == "", "an event published for an event from outside carries no user"
 
 
 def test_the_names_are_public() -> None:

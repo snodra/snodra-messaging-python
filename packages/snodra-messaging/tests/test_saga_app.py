@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass
 from typing import Any
 
 import pytest
 from helpers import new_app
 from snodra import (
+    App,
     EventHeaders,
     MemoryEventStore,
     OutgoingEvent,
@@ -502,3 +504,96 @@ async def test_a_real_saga_handler_cannot_call_app_send(hub: Any) -> None:
     finally:
         _saga_app = None
         await app.shutdown()
+
+
+class NoticeSaga:
+    notices: int = 0
+
+    @saga_start("order_id")
+    async def started(self, event: AppStarted, ctx: SagaContext) -> None:
+        pass
+
+    @saga_command_failed
+    async def failed(self, event: SagaCommandFailed) -> None:
+        self.notices += 1
+
+
+async def _notice_app(hub: Any, saga: type) -> tuple[App, MemoryStore]:
+    store = MemoryStore()
+    app = new_app(hub, store=store, event_store=MemoryEventStore(), outbox_enabled=False, consumer_enabled=False)
+    app.saga("test.NoticeSaga")(saga)
+    return app, store
+
+
+def _notice(saga_id: str) -> SagaCommandFailed:
+    return SagaCommandFailed(
+        saga_id=saga_id, command_type="test.Charge", idempotency_key=f"{saga_id}:1", reason="FAILED", message="no"
+    )
+
+
+async def test_a_failing_notice_handler_holds_back_neither_the_saga_nor_the_other_processors(hub: Any) -> None:
+    app, store = await _notice_app(hub, NoticeSaga)
+    ordinary: list[str] = []
+    named: list[str] = []
+    failures = [1]
+
+    @app.event_handler
+    async def notice(event: SagaCommandFailed) -> None:
+        if failures[0] > 0:
+            failures[0] -= 1
+            raise RuntimeError("the notice handler failed on purpose")
+        ordinary.append(event.saga_id)
+
+    @app.event_handler(processor="mail")
+    async def mail_notice(event: SagaCommandFailed) -> None:
+        named.append(event.saga_id)
+
+    await app.start()
+    await app.accept_external("test", "o-1", AppStarted("o-1"))
+    (live,) = await store.sagas.sagas.find_live("test.NoticeSaga", "order_id", "o-1")
+    dispatcher = app._notice_dispatcher
+    assert dispatcher is not None
+
+    with pytest.raises(RuntimeError, match="on purpose"):
+        await dispatcher.dispatch(_notice(live.id), {})
+    (after,) = await store.sagas.sagas.find_live("test.NoticeSaga", "order_id", "o-1")
+    assert '"notices":1' in after.state, "the saga took the notice although an ordinary handler failed"
+    assert named == [live.id], "the other processor's handler ran"
+    assert ordinary == []
+
+    # The relay's retry: the failed handler runs; the saga and the other processor are not applied twice.
+    assert await dispatcher.dispatch(_notice(live.id), {}) is True
+    (again,) = await store.sagas.sagas.find_live("test.NoticeSaga", "order_id", "o-1")
+    assert '"notices":1' in again.state
+    assert named == [live.id]
+    assert ordinary == [live.id]
+
+
+async def test_a_notice_nothing_handles_is_logged_and_settled_at_once(
+    hub: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    app, _store = await _notice_app(hub, AppSaga)  # a saga type without a SagaCommandFailed handler
+    await app.start()
+    dispatcher = app._notice_dispatcher
+    assert dispatcher is not None
+
+    with caplog.at_level(logging.ERROR, logger="snodra"):
+        assert await dispatcher.dispatch(_notice("saga-1"), {}) is True, "settled: the relay clears it, no retry"
+    (record,) = [r for r in caplog.records if "nothing in this service handles SagaCommandFailed" in r.getMessage()]
+    assert record.levelno == logging.ERROR
+    assert "saga-1" in record.getMessage()
+
+
+async def test_a_notice_no_live_saga_takes_is_logged_and_settled_at_once(
+    hub: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    app, _store = await _notice_app(hub, NoticeSaga)
+    await app.start()
+    dispatcher = app._notice_dispatcher
+    assert dispatcher is not None
+
+    with caplog.at_level(logging.ERROR, logger="snodra"):
+        assert await dispatcher.dispatch(_notice("gone-saga"), {}) is True, "settled: the relay clears it, no retry"
+    (record,) = [r for r in caplog.records if "no live instance of a saga took it" in r.getMessage()]
+    assert record.levelno == logging.ERROR
+    assert "gone-saga" in record.getMessage()
