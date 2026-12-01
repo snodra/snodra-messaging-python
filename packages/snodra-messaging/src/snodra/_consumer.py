@@ -863,7 +863,7 @@ class EventConsumer:
                         message: object = self._codec.decode(delivery.payload, handler.message)
                     except DecodeError as error:
                         raise _Undecodable(error) from error
-                    await handler.fn(message)
+                    await handler.run(message)
         except _Duplicate:
             return True
         return False

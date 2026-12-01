@@ -14,7 +14,7 @@ from typing import Any, cast
 
 import pytest
 from fakehub import FakeHub, forward
-from helpers import SCALED, acknowledged, new_app, next_reply
+from helpers import SCALED, acknowledged, eventually, new_app, next_reply
 from snodra import (
     App,
     ConfigurationError,
@@ -24,8 +24,10 @@ from snodra import (
     ExternalCallStatus,
     HandlerError,
     HubError,
+    IngressResult,
     MemoryEventStore,
     MemoryStore,
+    MessageInfo,
     MessageStoreUnsupported,
     OutgoingEvent,
     RegistrationClosed,
@@ -38,7 +40,7 @@ from snodra import (
     saga_start,
 )
 from snodra._hubpb import hub_pb2
-from snodra._store import SagaStores
+from snodra._store import SagaStores, now_ms
 
 
 @message_type("test.ChargeCard")
@@ -958,3 +960,536 @@ async def test_the_external_call_port_is_probed_after_the_schema_is_prepared(hub
         assert store.steps == ["clock", "schema", "probe"]
     finally:
         await app.shutdown()
+
+
+# ---- a key from the message, and idempotent event handlers ----------------------------------------------------------
+
+
+@message_type("test.Stamp")
+@dataclass(frozen=True)
+class Stamp:
+    job_id: str
+    attempt: int = 0
+
+
+def _stamp_key(event: Stamp, info: MessageInfo) -> str:
+    return f"stamp:{event.job_id}"
+
+
+def _event_app(hub: FakeHub, store: MemoryStore | None = None, **settings: Any) -> App:
+    """An app whose event handlers run only through :meth:`App.accept_external` (no processor reads the event store)."""
+    return new_app(
+        hub,
+        store=MemoryStore() if store is None else store,
+        event_store=MemoryEventStore(),
+        outbox_enabled=False,
+        consumer_enabled=False,
+        **settings,
+    )
+
+
+def _consumer_timings(**changes: Any) -> Any:
+    return replace(
+        SCALED,
+        event_handler_backoff=0.01,
+        event_resubscribe_min=0.01,
+        event_resubscribe_max=0.02,
+        event_resubscribe_stable=0.05,
+        **changes,
+    )
+
+
+async def test_a_key_from_the_message_is_used(hub: FakeHub) -> None:
+    store = MemoryStore()
+    app = _app(hub, store)
+    bodies = 0
+    seen: list[MessageInfo] = []
+
+    def charge_key(command: Charge, info: MessageInfo) -> str:
+        seen.append(info)
+        return f"charge:{command.order_id}"
+
+    @app.idempotent_command_handler(key=charge_key)
+    async def charge(command: Charge) -> Receipt:
+        nonlocal bodies
+        bodies += 1
+        return Receipt(command.order_id, bodies)
+
+    await app.start()
+    try:
+        first = await _send(app, "header-1")
+        second = await _send(app, "header-2")
+        third = await _send(app, None)
+        assert first == second == third == Receipt("c-1", 1)
+        assert bodies == 1, "one derived key: the body ran once, the later calls got the first reply"
+        record = await store.external.find("charge:c-1")
+        assert record is not None
+        assert record.status is ExternalCallStatus.SUCCEEDED
+        assert await store.external.find("header-1") is None, "the header is not the key any more"
+        assert [info.type for info in seen] == ["test.ChargeCard"] * 3
+        assert seen[0].headers.get("idempotency-key") == "header-1", "the key function reads the message's headers"
+    finally:
+        await app.shutdown()
+
+
+async def test_a_blank_derived_key_is_a_handler_error(hub: FakeHub) -> None:
+    store = MemoryStore()
+    app = _app(hub, store)
+    bodies = 0
+
+    def charge_key(command: Charge, info: MessageInfo) -> str:
+        if command.mode == "raise":
+            raise LookupError("no order")
+        if command.mode == "number":
+            return cast("str", 42)
+        if command.mode == "awaitable":
+            return cast("str", asyncio.sleep(0, "k"))
+        return "   "
+
+    @app.idempotent_command_handler(key=charge_key)
+    async def charge(command: Charge) -> Receipt:
+        nonlocal bodies
+        bodies += 1
+        return Receipt(command.order_id, bodies)
+
+    events = _event_app(hub)
+    stamps = 0
+
+    @events.idempotent_event_handler(key=lambda event, info: "")
+    async def stamp(event: Stamp) -> None:
+        nonlocal stamps
+        stamps += 1
+
+    await app.start()
+    await events.start()
+    try:
+        for mode, words in [
+            ("", "blank"),
+            ("raise", "no order"),
+            ("number", "text"),
+            ("awaitable", "plain function"),
+        ]:
+            with pytest.raises(HubError) as refused:
+                await app.send(Charge("c-1", mode), Receipt, headers={"idempotency-key": "job-1"})
+            assert refused.value.code is ErrorCode.HANDLER_ERROR
+            assert "charge" in refused.value.message, refused.value.message
+            assert words in refused.value.message, refused.value.message
+            assert refused.value.details == b""
+        assert bodies == 0
+        assert not store._data.external.rows, "no record before a usable key"
+        with pytest.raises(HandlerError) as blank_event:
+            await events.accept_external("printer", "d-1", Stamp("j1"))
+        assert "stamp" in str(blank_event.value)
+        assert "blank" in str(blank_event.value)
+        assert stamps == 0
+    finally:
+        await app.shutdown()
+        await events.shutdown()
+
+
+async def test_an_idempotent_event_runs_its_body_once_across_redeliveries(hub: FakeHub) -> None:
+    store = MemoryStore()
+    events = MemoryEventStore(segments=1)
+    app = new_app(hub, store=store, event_store=events, _timings=_consumer_timings(), outbox_poll_interval=0.01)
+    stamps: list[str] = []
+    flaky: list[str] = []
+
+    @app.idempotent_event_handler(key=_stamp_key)
+    async def stamp(event: Stamp) -> None:
+        stamps.append(event.job_id)
+
+    @app.event_handler
+    async def after_stamp(event: Stamp) -> None:
+        flaky.append(event.job_id)
+        if len(flaky) == 1:
+            raise RuntimeError("the second handler fails once: the processor's transaction rolls back")
+
+    await app.start()
+    try:
+        await app.publish(Stamp("j1"), key="j1")
+        await eventually(lambda: len(flaky) == 2, within=3.0)
+        assert stamps == ["j1"], "the redelivery found the record: the body ran once"
+        record = await store.external.find("stamp:j1")
+        assert record is not None
+        assert record.status is ExternalCallStatus.SUCCEEDED, "the record outlived the processor's rollback"
+        await app.publish(Stamp("j1", attempt=2), key="j1")
+        await eventually(lambda: len(flaky) == 3, within=3.0)
+        assert stamps == ["j1"], "another event with the same key: the body did not run again"
+    finally:
+        await app.shutdown()
+
+
+async def test_an_idempotent_event_failure_is_stored(hub: FakeHub) -> None:
+    store = MemoryStore()
+    app = _event_app(hub, store)
+    bodies = 0
+
+    @app.idempotent_event_handler(key=_stamp_key)
+    async def stamp(event: Stamp) -> None:
+        nonlocal bodies
+        bodies += 1
+        raise RuntimeError("the printer refused j1")
+
+    await app.start()
+    try:
+        with pytest.raises(RuntimeError, match="the printer refused j1"):
+            await app.accept_external("printer", "d-1", Stamp("j1"))
+        record = await store.external.find("stamp:j1")
+        assert record is not None
+        assert record.status is ExternalCallStatus.FAILED
+        assert record.error is not None
+        assert "the printer refused j1" in json.loads(record.error)["message"]
+        with pytest.raises(HandlerError) as again:
+            await app.accept_external("printer", "d-1", Stamp("j1"))
+        assert "the printer refused j1" in str(again.value), "the redelivery fails the same way"
+        with pytest.raises(HandlerError):
+            await app.accept_external("printer", "d-2", Stamp("j1"))
+        assert bodies == 1, "the body did not run again"
+        assert not await store.processed.exists("ingress:printer:d-1")
+    finally:
+        await app.shutdown()
+
+
+async def test_a_cancelled_body_leaves_the_call_in_progress(hub: FakeHub) -> None:
+    store = MemoryStore()
+    app = _event_app(hub, store)
+    entered = asyncio.Event()
+    bodies = 0
+
+    @app.idempotent_event_handler(key=_stamp_key)
+    async def stamp(event: Stamp) -> None:
+        nonlocal bodies
+        bodies += 1
+        entered.set()
+        await asyncio.Event().wait()
+
+    await app.start()
+    try:
+        delivery = asyncio.create_task(app.accept_external("printer", "d-1", Stamp("j1")))
+        await asyncio.wait_for(entered.wait(), 2.0)
+        delivery.cancel()  # the webhook's client went away mid-delivery
+        with pytest.raises(asyncio.CancelledError):
+            await delivery
+        record = await store.external.find("stamp:j1")
+        assert record is not None
+        assert record.status is ExternalCallStatus.IN_PROGRESS, "the partner may have acted: its lease decides"
+        assert not await store.processed.exists("ingress:printer:d-1"), "no ingress marker"
+        assert not await store.processed.exists("processor:default:printer:d-1"), "the stage-1 marker rolled back"
+        with pytest.raises(Retryable, match="in progress"):
+            await app.accept_external("printer", "d-1", Stamp("j1"))
+        assert bodies == 1
+    finally:
+        await app.shutdown()
+
+
+async def test_an_idempotent_event_in_flight_is_retried_then_dead_lettered(hub: FakeHub) -> None:
+    store = MemoryStore()
+    now = now_ms()
+    await store.external.insert(
+        ExternalCall(
+            key="stamp:j1",
+            status=ExternalCallStatus.IN_PROGRESS,
+            attempts=1,
+            updated_at_ms=now,
+            lease_until_ms=now + 600_000,
+            owner="another-call",
+        )
+    )
+    app = new_app(
+        hub,
+        store=store,
+        event_store=MemoryEventStore(segments=1),
+        consumer_max_attempts=2,
+        _timings=_consumer_timings(),
+        outbox_poll_interval=0.01,
+    )
+    bodies = 0
+
+    @app.idempotent_event_handler(key=_stamp_key)
+    async def stamp(event: Stamp) -> None:
+        nonlocal bodies
+        bodies += 1
+
+    await app.start()
+    try:
+        await app.publish(Stamp("j1"), key="j1")
+        letters: list[Any] = []
+        for _ in range(300):
+            letters = await store.dead_letters.list("default", 10)
+            if letters:
+                break
+            await asyncio.sleep(0.01)
+        assert len(letters) == 1
+        assert letters[0].reason.value == "HANDLER_FAILED"
+        assert letters[0].attempts == 2
+        assert "in progress" in letters[0].error.message
+        assert bodies == 0
+    finally:
+        await app.shutdown()
+
+
+class _GatedCalls:
+    """The external-call port with one write held until released (or forever)."""
+
+    def __init__(self, inner: Any, op: str) -> None:
+        self._inner = inner
+        self._op = op
+        self.entered = asyncio.Event()
+        self.release = asyncio.Event()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    async def _gate(self, op: str) -> None:
+        if op == self._op:
+            self.entered.set()
+            await self.release.wait()
+
+    async def insert(self, call: ExternalCall) -> bool:
+        await self._gate("insert")
+        return cast("bool", await self._inner.insert(call))
+
+    async def succeed(self, key: str, owner: str, reply: str, now_ms: int) -> bool:
+        await self._gate("succeed")
+        return cast("bool", await self._inner.succeed(key, owner, reply, now_ms))
+
+    async def fail(self, key: str, owner: str, error: str, now_ms: int) -> bool:
+        await self._gate("fail")
+        return cast("bool", await self._inner.fail(key, owner, error, now_ms))
+
+
+async def test_a_record_write_after_the_body_is_not_cut_short_by_the_callers_cancellation(hub: FakeHub) -> None:
+    store = MemoryStore()
+    base = store.external
+    gated = _GatedCalls(base, "succeed")
+    store.external = gated
+    app = _event_app(hub, store)
+    bodies = 0
+
+    @app.idempotent_event_handler(key=_stamp_key)
+    async def stamp(event: Stamp) -> None:
+        nonlocal bodies
+        bodies += 1
+
+    await app.start()
+    try:
+        delivery = asyncio.create_task(app.accept_external("printer", "d-1", Stamp("j1")))
+        await asyncio.wait_for(gated.entered.wait(), 2.0)
+        delivery.cancel()
+        await asyncio.sleep(0.05)
+        assert not delivery.done(), "the caller waits for the record's write"
+        gated.release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await delivery
+        record = await base.find("stamp:j1")
+        assert record is not None
+        assert record.status is ExternalCallStatus.SUCCEEDED, "the call happened and its record says so"
+        assert not await store.processed.exists("ingress:printer:d-1")
+        assert await app.accept_external("printer", "d-1", Stamp("j1")) is IngressResult.ACCEPTED
+        assert bodies == 1, "the redelivery found the success"
+    finally:
+        gated.release.set()
+        await app.shutdown()
+
+
+@pytest.mark.parametrize("op", ["succeed", "fail"])
+async def test_a_record_write_after_the_body_is_bounded_by_the_lease(hub: FakeHub, op: str) -> None:
+    store = MemoryStore()
+    base = store.external
+    store.external = _GatedCalls(base, op)  # never released: a store that stopped answering
+    app = _app(hub, store, _timings=replace(SCALED, external_call_lease=0.2))
+    bodies = 0
+
+    @app.idempotent_command_handler
+    async def charge(command: Charge) -> Receipt:
+        nonlocal bodies
+        bodies += 1
+        if command.mode == "fail":
+            raise RuntimeError("card declined")
+        return Receipt(command.order_id, bodies)
+
+    await app.start()
+    try:
+        started = asyncio.get_running_loop().time()
+        with pytest.raises(HubError) as refused:
+            await _send(app, "job-1", mode=op)
+        assert asyncio.get_running_loop().time() - started < 2.0, "the write gave up within its bound"
+        record = await base.find("job-1")
+        assert record is not None
+        if op == "succeed":
+            assert is_unknown_outcome(refused.value), "the call ran and its success could not be recorded"
+            assert record.status is ExternalCallStatus.UNKNOWN
+        else:
+            assert "card declined" in refused.value.message, "the body's failure is raised unchanged"
+            assert record.status is ExternalCallStatus.IN_PROGRESS, "unsettled: its lease decides"
+        assert bodies == 1
+    finally:
+        await app.shutdown()
+
+
+async def test_the_begin_is_bounded_by_the_lease(hub: FakeHub) -> None:
+    store = MemoryStore()
+    store.external = _GatedCalls(store.external, "insert")  # never released: every connection is taken
+    app = _event_app(hub, store, _timings=replace(SCALED, external_call_lease=0.2))
+    bodies = 0
+
+    @app.idempotent_event_handler(key=_stamp_key)
+    async def stamp(event: Stamp) -> None:
+        nonlocal bodies
+        bodies += 1
+
+    await app.start()
+    try:
+        started = asyncio.get_running_loop().time()
+        with pytest.raises(HandlerError) as refused:
+            await app.accept_external("printer", "d-1", Stamp("j1"))
+        assert asyncio.get_running_loop().time() - started < 2.0, "the attempt failed within the bound"
+        assert "stamp" in str(refused.value), str(refused.value)
+        assert "did not answer" in str(refused.value), str(refused.value)
+        assert bodies == 0
+        assert not await store.processed.exists("ingress:printer:d-1")
+    finally:
+        await app.shutdown()
+
+
+async def test_the_bodys_own_timeout_settles_failed(hub: FakeHub) -> None:
+    store = MemoryStore()
+    app = _app(hub, store)
+
+    @app.idempotent_command_handler
+    async def charge(command: Charge) -> Receipt:
+        async with asyncio.timeout(0.01):
+            await asyncio.Event().wait()
+        return Receipt(command.order_id, 1)
+
+    await app.start()
+    try:
+        with pytest.raises(HubError) as refused:
+            await _send(app, "job-1")
+        assert "TimeoutError" in refused.value.message
+        record = await store.external.find("job-1")
+        assert record is not None
+        assert record.status is ExternalCallStatus.FAILED, "the handler itself was not cancelled: a known failure"
+    finally:
+        await app.shutdown()
+
+
+@pytest.mark.parametrize("marker", ["retryable", "unknown"])
+async def test_a_marker_raised_by_a_cancelled_body_wins(hub: FakeHub, marker: str) -> None:
+    store = MemoryStore()
+    app = _app(hub, store)
+    entered = asyncio.Event()
+
+    @app.idempotent_command_handler
+    async def charge(command: Charge) -> Receipt:
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            if marker == "retryable":
+                raise Retryable("nothing was sent") from None
+            raise UnknownOutcome("the request may have gone out") from None
+        return Receipt(command.order_id, 1)
+
+    await app.start()
+    try:
+        running = asyncio.create_task(_send(app, "job-1"))
+        await asyncio.wait_for(entered.wait(), 2.0)
+        running.cancel()
+        await asyncio.gather(running, return_exceptions=True)
+        record = await store.external.find("job-1")
+        if marker == "retryable":
+            assert record is None, "the retryable marker reset the record"
+        else:
+            assert record is not None
+            assert record.status is ExternalCallStatus.UNKNOWN
+    finally:
+        await app.shutdown()
+
+
+async def test_handlers_sharing_a_key_share_one_record(hub: FakeHub) -> None:
+    store = MemoryStore()
+    app = _event_app(hub, store)
+    calls: list[str] = []
+
+    @app.idempotent_command_handler(key=lambda command, info: f"job:{command.order_id}")
+    async def charge(command: Charge) -> Receipt:
+        calls.append("command")
+        return Receipt(command.order_id, 1)
+
+    @app.idempotent_event_handler(key=lambda event, info: f"job:{event.job_id}")
+    async def stamp(event: Stamp) -> None:
+        calls.append("event")
+
+    await app.start()
+    try:
+        await _send(app, "header-1")
+        await app.accept_external("printer", "d-1", Stamp("c-1"))
+        assert calls == ["command"], "keys are not set apart per handler: give handlers different keys"
+    finally:
+        await app.shutdown()
+
+
+async def test_idempotent_event_handler_registration(hub: FakeHub) -> None:
+    app = _event_app(hub)
+
+    with pytest.raises(TypeError, match="key"):
+        app.event_handler(key=_stamp_key)  # type: ignore[call-overload]
+    with pytest.raises(TypeError, match="external_idempotent"):
+        app.event_handler(external_idempotent=True)  # type: ignore[call-overload]
+    with pytest.raises(TypeError, match="key"):
+        app.command_handler(key=_stamp_key)  # type: ignore[call-overload]
+    with pytest.raises(TypeError, match="key"):
+        app.idempotent_event_handler(key="stamp:j1")  # type: ignore[call-overload]
+    with pytest.raises(TypeError, match="key"):
+        app.idempotent_command_handler(key=42)  # type: ignore[call-overload]
+
+    async def async_key(event: Stamp, info: MessageInfo) -> str:
+        return "k"
+
+    class AsyncKey:
+        async def __call__(self, event: Stamp, info: MessageInfo) -> str:
+            return "k"
+
+    for key in (async_key, AsyncKey()):
+        with pytest.raises(TypeError, match="plain function"):
+            app.idempotent_event_handler(key=key)  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="plain function"):
+            app.idempotent_command_handler(key=key)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="external_idempotent"):
+        app.idempotent_event_handler(external_idempotent="yes")  # type: ignore[call-overload]
+
+    def not_async(event: Stamp) -> None: ...
+
+    with pytest.raises(TypeError, match="async def"):
+        app.idempotent_event_handler(not_async)  # type: ignore[type-var]
+
+    async def misplaced(event: Stamp) -> None: ...
+
+    with pytest.raises(ValueError, match="processor"):
+        app.idempotent_event_handler(processor="Not A Name")(misplaced)
+
+    @app.idempotent_event_handler(processor="mail", replay=False, external_idempotent=True)
+    async def stamp(event: Stamp) -> None: ...
+
+    await app.start()
+    try:
+
+        async def late(event: Stamp) -> None: ...
+
+        with pytest.raises(RegistrationClosed):
+            app.idempotent_event_handler(late)
+    finally:
+        await app.shutdown()
+
+
+async def test_an_idempotent_event_handler_needs_the_external_calls_port_at_start(hub: FakeHub) -> None:
+    store = MemoryStore()
+    store.external = None  # type: ignore[assignment]
+    app = _event_app(hub, store)
+
+    @app.idempotent_event_handler(key=_stamp_key)
+    async def stamp(event: Stamp) -> None: ...
+
+    with pytest.raises(ConfigurationError, match=r"idempotent event handler.*external calls"):
+        await app.start()

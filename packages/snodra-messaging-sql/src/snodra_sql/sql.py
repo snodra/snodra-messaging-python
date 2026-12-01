@@ -150,8 +150,8 @@ class SqlConfig:
     ``url`` is required and names the database: ``postgres://`` or ``postgresql://`` for PostgreSQL,
     ``mysql://`` for MySQL. ``driver`` is read from the scheme when empty. Pool sizes are in
     connections (at least two: a write that commits on its own inside the service's transaction takes
-    a second one). Retentions and the purge interval are in seconds; a negative purge interval turns
-    the background purge off.
+    a second one, so an idempotent event handler in flight holds two). Retentions and the purge interval
+    are in seconds; a negative purge interval turns the background purge off.
     """
 
     url: str = field(repr=False)

@@ -950,7 +950,9 @@ async def processor_control_write_inside_rolled_back_transaction_is_kept(store: 
 
 async def external_call_idempotency_returns_first_result(store: MessageStore) -> None:
     """The first call of a key wins: a repeat finds its record and, once it succeeded, the first reply; a lapsed call
-    is taken over or given up only when the record is still the one read."""
+    is taken over or given up only when the record is still the one read. Every write commits on its own: made while
+    a transaction is open that is then rolled back (an idempotent event handler's body runs in its processor's
+    transaction), it stays."""
     calls = store.external
     t0 = now_ms()
     key = f"conformance:{uuid.uuid4()}"
@@ -1010,6 +1012,24 @@ async def external_call_idempotency_returns_first_result(store: MessageStore) ->
     assert await calls.reset(reset_key, "owner-1")
     assert await calls.find(reset_key) is None
     assert await calls.insert(_in_progress(reset_key, "owner-2", t0, t0 + 60_000)), "begun afresh"
+
+    kept_key = f"conformance:{uuid.uuid4()}"
+    failed_key = f"conformance:{uuid.uuid4()}"
+    try:
+        async with store.transaction():
+            assert await calls.insert(_in_progress(kept_key, "owner-1", t0, t0 + 60_000))
+            assert await calls.succeed(kept_key, "owner-1", '{"n":4}', t0 + 1)
+            assert await calls.insert(_in_progress(failed_key, "owner-1", t0, t0 + 60_000))
+            assert await calls.fail(failed_key, "owner-1", '{"code":"HANDLER_ERROR","message":"m"}', t0 + 1)
+            raise _Rollback
+    except _Rollback:
+        pass
+    kept = await calls.find(kept_key)
+    assert kept is not None, "an insert inside a rolled-back transaction commits on its own"
+    assert (kept.status, kept.reply) == (ExternalCallStatus.SUCCEEDED, '{"n":4}'), "so does its settlement"
+    kept_failure = await calls.find(failed_key)
+    assert kept_failure is not None
+    assert kept_failure.status is ExternalCallStatus.FAILED, "a failure recorded inside it stays too"
 
 
 async def saga_ports_round_trip(store: MessageStore) -> None:

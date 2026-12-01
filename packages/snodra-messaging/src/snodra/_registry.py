@@ -46,8 +46,8 @@ class Handler:
     """A subscription query handler: an async function answering the initial result, whose query type is served in mode
     ``SUBSCRIPTION``."""
     idempotent: bool = False
-    """An idempotent command handler: its call is recorded in the message store's external calls under the request's
-    ``idempotency-key`` header."""
+    """An idempotent command handler: its call is recorded in the message store's external calls under its
+    idempotency key (the request's ``idempotency-key`` header, or what :attr:`key` derives)."""
     partner_idempotent: bool = False
     """The partner de-duplicates by the idempotency key: a lapsed call is taken over rather than given up as unknown."""
     response: Any = None
@@ -56,6 +56,9 @@ class Handler:
     result."""
     update: Any = None
     """A subscription handler's update class (``subscription_handler(update=...)``); None for any other handler."""
+    key: Callable[[Any, Any], str] | None = None
+    """An idempotent command handler's key function over the decoded message and its ``MessageInfo``; None reads the
+    ``idempotency-key`` header."""
 
 
 def label_of(fn: object) -> str:
@@ -87,6 +90,7 @@ class Registry:
         idempotent: bool = False,
         partner_idempotent: bool = False,
         update: Any = None,
+        key: Callable[[Any, Any], str] | None = None,
     ) -> Handler:
         """Registers fn as the kind's handler of the type its first parameter is annotated with, for the callers
         guard lets through; a shared query type when shared, a streaming query handler when stream (an async generator
@@ -127,6 +131,8 @@ class Registry:
             raise TypeError(f"handler {label}: only a command handler is idempotent")
         if partner_idempotent and not idempotent:
             raise TypeError(f"handler {label}: external_idempotent applies to idempotent command handlers only")
+        if key is not None and not idempotent:
+            raise TypeError(f"handler {label}: key applies to idempotent command handlers only")
         handler = Handler(
             typing.cast("HandlerFn", fn),
             message,
@@ -141,6 +147,7 @@ class Registry:
             partner_idempotent,
             response,
             update,
+            key,
         )
         self._handlers[kind][name] = handler
         return handler

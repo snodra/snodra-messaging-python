@@ -12,6 +12,10 @@ anchored pattern that matches the topic's name alone, so the client asks the bro
 (a request that creates none) instead of naming the topic (a request a broker with ``auto.create.topics.enable`` answers
 by creating it). A topic that does not exist yet is found at the next metadata refresh, every
 :attr:`ExternalSourceConfig.metadata_max_age_ms`.
+
+A known limit: when a partition already assigned to the source loses its leader (for example, the partner deletes the
+topic while the source reads it), the Kafka client may ask the broker for that topic by name, and a broker with
+``auto.create.topics.enable`` on could then create the topic again.
 """
 
 from __future__ import annotations

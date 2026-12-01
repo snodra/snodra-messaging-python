@@ -281,7 +281,7 @@ class DeadLetters:
                         raise _Duplicate
                     for handler in active:
                         message: object = self._codec.decode(letter.payload, handler.message)
-                        await handler.fn(message)
+                        await handler.run(message)
                     if not await store.dead_letters.delete_in(letter.id):
                         raise _Gone
         except _Duplicate:

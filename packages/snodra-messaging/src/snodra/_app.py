@@ -27,7 +27,7 @@ from snodra._events import (
     outbox_entry,
 )
 from snodra._eventstore import EventStore
-from snodra._external import IdempotentAdapter
+from snodra._external import Idempotency, IdempotencyKey, IdempotentAdapter, check_key_function
 from snodra._gather import Gathered, gather
 from snodra._hubpb import hub_pb2
 from snodra._identity import Guard, IdentityResolver
@@ -228,11 +228,23 @@ class App:
 
     @overload
     def idempotent_command_handler(
-        self, fn: H, /, *, guard: Guard | None = None, external_idempotent: bool = False
+        self,
+        fn: H,
+        /,
+        *,
+        guard: Guard | None = None,
+        external_idempotent: bool = False,
+        key: IdempotencyKey | None = None,
     ) -> H: ...
     @overload
     def idempotent_command_handler(
-        self, fn: None = None, /, *, guard: Guard | None = None, external_idempotent: bool = False
+        self,
+        fn: None = None,
+        /,
+        *,
+        guard: Guard | None = None,
+        external_idempotent: bool = False,
+        key: IdempotencyKey | None = None,
     ) -> Callable[[H], H]: ...
     def idempotent_command_handler(
         self,
@@ -241,28 +253,35 @@ class App:
         *,
         guard: Guard | None = None,
         external_idempotent: bool = False,
+        key: IdempotencyKey | None = None,
     ) -> H | Callable[[H], H]:
         """Registers an idempotent command handler, bare (``@app.idempotent_command_handler``) or called
         (``@app.idempotent_command_handler(external_idempotent=True)``).
 
-        Each call is recorded in the message store's ``external_calls`` under the request's ``idempotency-key`` header
-        before the body runs: the first call wins, a repeat after success returns the first reply without running the
-        body, a repeat after a permanent failure replays the stored error, and one after an unknown outcome reports it
-        again. A header that is missing or blank fails the call before the record and the body. ``external_idempotent``
-        says the partner de-duplicates by the key: a lapsed ``IN_PROGRESS`` record is taken over and the body runs
-        again; without it, the call is given up as unknown and the body never runs automatically. The record's writes
-        are their own, so a rolled-back handler never forgets a call that happened.
+        Each call is recorded in the message store's ``external_calls`` under its idempotency key before the body
+        runs: the first call wins, a repeat after success returns the first reply without running the body, a repeat
+        after a permanent failure replays the stored error, and one after an unknown outcome reports it again. The key
+        is the request's ``idempotency-key`` header, or ``key(command, info)``: a plain function of the decoded
+        command and its :class:`MessageInfo` (an adapter that polls puts the attempt in it). A key that is missing,
+        blank, not text or cannot be derived fails the call with a :class:`HandlerError` naming the handler, before
+        the record and the body. Keys are not set apart per handler: two handlers that derive one key share one record,
+        so give each handler keys of its own. ``external_idempotent`` says the partner de-duplicates by the key: a
+        lapsed ``IN_PROGRESS`` record is taken over and the body runs again; without it, the call is given up as
+        unknown and the body never runs automatically. The record's writes are their own, so a rolled-back handler
+        never forgets a call that happened.
 
         Raise :class:`snodra.Retryable` for a failure a later attempt may cure (the relay owns the backoff) and
         :class:`snodra.UnknownOutcome` when the external call may or may not have happened. Any other exception is
-        stored as a permanent failure and replayed; a panic is settled as an unknown outcome. The handler needs the
-        message store and its external-calls port: :meth:`start` probes it after the schema is prepared. ``guard`` is
-        that of :meth:`command_handler`. Raises ``TypeError`` for what cannot be served and
-        :class:`RegistrationClosed` after ``start``. Returns the function unchanged."""
+        stored as a permanent failure and replayed; a panic is settled as an unknown outcome. A body cancelled with
+        its caller leaves the record ``IN_PROGRESS`` until its lease lapses. The handler needs the message store and
+        its external-calls port: :meth:`start` probes it after the schema is prepared. ``guard`` is that of
+        :meth:`command_handler`. Raises ``TypeError`` for what cannot be served (a ``key`` that is not a plain
+        function included) and :class:`RegistrationClosed` after ``start``. Returns the function unchanged."""
         if not isinstance(external_idempotent, bool):
             raise TypeError(f"external_idempotent must be True or False, got {external_idempotent!r}")
         if guard is not None and not isinstance(guard, Guard):
             raise TypeError(f"guard must be made by authenticated(), role() or caller_matches(), got {guard!r}")
+        check_key_function(key)
 
         def register(f: H) -> H:
             self._check_guard(f, guard)
@@ -272,6 +291,7 @@ class App:
                 guard,
                 idempotent=True,
                 partner_idempotent=external_idempotent,
+                key=key,
             )
             return f
 
@@ -450,6 +470,64 @@ class App:
         if callable(arg):
             return self._add_reset(arg, "default")
         raise TypeError(f"a reset handler is a function or a processor name, got {arg!r}")
+
+    @overload
+    def idempotent_event_handler(self, fn: H, /) -> H: ...
+    @overload
+    def idempotent_event_handler(
+        self,
+        fn: None = None,
+        /,
+        *,
+        key: IdempotencyKey | None = None,
+        external_idempotent: bool = False,
+        processor: str = "default",
+        replay: bool = True,
+    ) -> Callable[[H], H]: ...
+    def idempotent_event_handler(
+        self,
+        fn: H | None = None,
+        /,
+        *,
+        key: IdempotencyKey | None = None,
+        external_idempotent: bool = False,
+        processor: str = "default",
+        replay: bool = True,
+    ) -> H | Callable[[H], H]:
+        """Registers an idempotent event handler, bare (``@app.idempotent_event_handler``) or called
+        (``@app.idempotent_event_handler(key=lambda event, info: f"stamp:{event.job_id}")``): an event handler (see
+        :meth:`event_handler` for ``processor`` and ``replay``) that is an adapter to an external system, so its body
+        runs once per key whatever the deliveries.
+
+        The call is recorded in the message store's ``external_calls`` as for :meth:`idempotent_command_handler`, and
+        a repeat of the key does not run the body: after a success it does nothing, after a permanent failure it raises
+        the stored error, after an unknown outcome :class:`snodra.UnknownOutcome`. ``key(event, info)`` derives the key
+        from the decoded event and its :class:`MessageInfo`; without it the key is the event's ``idempotency-key``
+        header, which events rarely carry. A missing or blank key fails the attempt with a :class:`HandlerError`
+        naming the handler, before the record and the body. Keys are not set apart per handler: give each handler keys
+        of its own.
+
+        The body runs inside the processor's transaction (with the event's stage-1 marker); the record's writes are
+        their own, so a rolled-back attempt never forgets a call that happened, and each of them takes a second store
+        connection while the transaction holds the first. A second event whose key is still in flight, or a
+        redelivery within the lease after a hard stop, fails as "in progress": the processor retries it and then
+        parks it as a dead letter. A body cancelled with its caller (a webhook client that went away from
+        :meth:`accept_external`, a shutdown) leaves the record ``IN_PROGRESS`` until its lease lapses.
+
+        Raises ``TypeError`` for a function that cannot be an event handler or a ``key`` that is not a plain function,
+        ``ValueError`` for a processor name outside ``[a-z0-9][a-z0-9-]{0,47}`` and :class:`RegistrationClosed` after
+        ``start``. Returns the function unchanged.
+        """
+        if not isinstance(external_idempotent, bool):
+            raise TypeError(f"external_idempotent must be True or False, got {external_idempotent!r}")
+        check_key_function(key)
+        idempotency = Idempotency(key=key, external_idempotent=external_idempotent)
+
+        def register(f: H) -> H:
+            self._events.add(f, processor=processor, replay=replay, idempotency=idempotency, adapter=self._external)
+            return f
+
+        return register if fn is None else register(fn)
 
     def _add_reset(self, fn: H, processor: str) -> H:
         self._events.add_reset(fn, processor=processor)
@@ -925,44 +1003,48 @@ class App:
             raise SnodraError(f"the message store {self._store.name} could not {what} its schema: {error}") from error
 
     async def _check_external_startup(self) -> None:
-        """Refuses an idempotent command handler without a usable external-call port, after the schema is ready."""
-        handlers = self._registry.idempotent_handlers()
-        if not handlers:
+        """Refuses an idempotent handler without a usable external-call port, after the schema is ready."""
+        commands = self._registry.idempotent_handlers()
+        events = self._events.idempotent_handlers()
+        if commands:
+            what, type_ = "command", commands[0].type
+        elif events:
+            what, type_ = "event", events[0].type
+        else:
             return
-        first = handlers[0]
+        named = f"the idempotent {what} handler for {type_}"
         if self._store is None:
             raise ConfigurationError(
-                f"the idempotent command handler for {first.type} needs a message store: pass store= to App "
+                f"{named} needs a message store: pass store= to App "
                 "(snodra.MemoryStore runs the in-memory one, not durable: tests and local runs)"
             )
         try:
             port = self._store.external
         except StoreUnsupported as error:
             raise ConfigurationError(
-                f"the idempotent command handler for {first.type} needs the message store's external calls port; "
+                f"{named} needs the message store's external calls port; "
                 f"the message store {self._store.name} does not provide it ({error})"
             ) from error
         except Exception as error:
             raise ConfigurationError(
-                f"the idempotent command handler for {first.type} needs the message store's external calls port; "
+                f"{named} needs the message store's external calls port; "
                 f"the message store {self._store.name} could not provide it ({error})"
             ) from error
         if port is None:
             raise ConfigurationError(
-                f"the idempotent command handler for {first.type} needs the message store's external calls port; "
+                f"{named} needs the message store's external calls port; "
                 f"the message store {self._store.name} does not provide it"
             )
         try:
             await port.find(f"snodra-probe:{uuid.uuid4().hex}")
         except StoreUnsupported as error:
             raise ConfigurationError(
-                f"the idempotent command handler for {first.type} needs the message store's external calls port; "
+                f"{named} needs the message store's external calls port; "
                 f"the message store {self._store.name} does not provide it ({error})"
             ) from error
         except Exception as error:
             raise ConfigurationError(
-                f"the idempotent command handler for {first.type} could not read the external calls port of "
-                f"{self._store.name}: {error}"
+                f"{named} could not read the external calls port of {self._store.name}: {error}"
             ) from error
 
     def _start_store_background(self) -> None:

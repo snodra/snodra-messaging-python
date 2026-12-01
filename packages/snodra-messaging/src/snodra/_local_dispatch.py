@@ -137,7 +137,7 @@ class LocalEventDispatcher:
                     raise _Duplicate
                 with event_handling(info, ""):
                     for handler in self._registry.handlers(processor, type_):
-                        await handler.fn(self._codec.decode(payload, handler.message))
+                        await handler.run(self._codec.decode(payload, handler.message))
         except _Duplicate:
             log.debug("event %s of type %s already processed in processor %s, skipping", event_id, type_, processor)
             return False

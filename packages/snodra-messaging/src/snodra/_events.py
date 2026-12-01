@@ -23,14 +23,14 @@ import re
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, get_type_hints
 
 from snodra import _traceparent
 from snodra._codec import Codec
 from snodra._context import _CALLER, _CURRENT, MessageInfo, current_caller, current_message
-from snodra._errors import InvalidContract, RegistrationClosed
+from snodra._errors import HandlerError, InvalidContract, RegistrationClosed
 from snodra._eventstore import EventHeaders as EventHeaders
 from snodra._eventstore import OutgoingEvent as OutgoingEvent
 from snodra._ids import new_id
@@ -40,6 +40,7 @@ from snodra._reset import ResetContext
 from snodra._store import OutboxEntry, check_outbox_payload, now_ms
 
 if TYPE_CHECKING:
+    from snodra._external import Idempotency, IdempotentAdapter
     from snodra._telemetry import Telemetry
 
 DEFAULT_PROCESSOR: Final = "default"
@@ -113,6 +114,21 @@ class EventHandler:
     label: str
     processor: str
     replay: bool
+    idempotency: Idempotency | None = None
+    """An idempotent event handler's key and crash policy; None for an ordinary one."""
+    adapter: IdempotentAdapter | None = field(default=None, repr=False, compare=False)
+    """What runs an idempotent handler's body under its external-call record."""
+
+    async def run(self, message: object) -> None:
+        """Runs the handler on the decoded event: an idempotent one under its external-call record."""
+        if self.idempotency is None:
+            await self.fn(message)
+            return
+        if self.adapter is None:
+            raise HandlerError(
+                f"the idempotent event handler {self.label} needs the message store's external calls port"
+            )
+        await self.adapter.call_event(self, message)
 
 
 class EventRegistry:
@@ -131,8 +147,17 @@ class EventRegistry:
         """No handler is registered from now on."""
         self._closed = True
 
-    def add(self, fn: object, *, processor: str = DEFAULT_PROCESSOR, replay: bool = True) -> EventHandler:
-        """Registers fn as a handler of the event type its first parameter is annotated with, in ``processor``.
+    def add(
+        self,
+        fn: object,
+        *,
+        processor: str = DEFAULT_PROCESSOR,
+        replay: bool = True,
+        idempotency: Idempotency | None = None,
+        adapter: IdempotentAdapter | None = None,
+    ) -> EventHandler:
+        """Registers fn as a handler of the event type its first parameter is annotated with, in ``processor``; an
+        idempotent one when ``idempotency`` is given, run by ``adapter``.
 
         Raises :class:`RegistrationClosed` once closed, ``TypeError`` for a function that cannot be an event handler
         and ``ValueError`` for a processor name outside ``[a-z0-9][a-z0-9-]{0,47}``.
@@ -166,9 +191,21 @@ class EventRegistry:
             label=label,
             processor=processor,
             replay=replay,
+            idempotency=idempotency,
+            adapter=adapter,
         )
         self._handlers.setdefault(processor, {}).setdefault(handler.type, []).append(handler)
         return handler
+
+    def idempotent_handlers(self) -> list[EventHandler]:
+        """The idempotent event handlers, by processor (``default`` first) and type."""
+        return [
+            handler
+            for processor in self.processors()
+            for type_ in self.types(processor)
+            for handler in self._handlers[processor][type_]
+            if handler.idempotency is not None
+        ]
 
     def add_reset(self, fn: object, *, processor: str = DEFAULT_PROCESSOR) -> ResetHandler:
         """Registers ``fn`` as a reset handler of ``processor``: an ``async def`` taking a :class:`ResetContext` or

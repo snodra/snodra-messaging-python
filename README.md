@@ -62,11 +62,13 @@ retries and timeouts.
 - **Saga deadlines**: `ctx.schedule(...)` records a deadline and returns its id; `ctx.cancel_deadline(id)` and
   `ctx.cancel_deadlines(name)` cancel one or every deadline of a name, and `@saga_deadline("charge-timeout", end=True)`
   handles it. A leased scheduler claims each due deadline, runs its handler and marks it fired in one transaction.
-- **Idempotent external calls**: `@app.idempotent_command_handler` records each call in `external_calls` under the
-  `idempotency-key` header before the body runs: the first call wins, a repeat after success returns the first reply,
-  a permanent failure is replayed, and a lapsed call is given up as unknown (or taken over with
-  `external_idempotent=True`). `Retryable` and `UnknownOutcome` write the two reserved `Error.details` markers, which
-  `is_retryable` and `is_unknown_outcome` read locally and from a hub; the saga relay owns the backoff.
+- **Idempotent external calls**: `@app.idempotent_command_handler` and `@app.idempotent_event_handler` record each call
+  in `external_calls` under its key before the body runs: the `idempotency-key` header, or `key=lambda message, info:
+  ...` derived from the message. The first call wins, a repeat after success returns the first reply, a permanent
+  failure is replayed, and a lapsed call is given up as unknown (or taken over with `external_idempotent=True`); a body
+  cancelled with its caller leaves the call in progress until its lease lapses. `Retryable` and `UnknownOutcome` write
+  the two reserved `Error.details` markers, which `is_retryable` and `is_unknown_outcome` read locally and from a hub;
+  the saga relay owns the backoff.
 - **Events from outside**: `snodra.verify_webhook` checks a partner's webhook against a shared secret (the secret
   itself in `X-Snodra-Webhook-Secret`, or the HMAC-SHA256 of the raw body in `X-Snodra-Signature`; the previous secret
   during a rotation; constant-time comparisons), and `app.accept_external(source, dedupe_key, event)` applies the event
