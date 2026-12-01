@@ -7,7 +7,7 @@ import logging
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field
-from typing import Final, Protocol
+from typing import Any, Final, Protocol
 
 from snodra._errors import (
     DecodeError,
@@ -178,34 +178,68 @@ class NoTelemetry:
     """No outbox gauges: the relay never counts the outbox."""
 
 
+def _ignore(*args: object) -> None:
+    """The stand-in for a hook the telemetry does not implement."""
+
+
+def _no_handling(h: Handling) -> AbstractContextManager[None]:
+    return nullcontext()
+
+
 class _GuardedTelemetry:
     """Wraps a :class:`Telemetry` implementation so that exceptions raised by it are logged and never propagate
-    to crash callers, read loops, handlers, or token renewals."""
+    to crash callers, read loops, handlers, or token renewals.
+
+    Each hook is looked up once: a telemetry written against an older interface (one that does not subclass
+    :class:`NoTelemetry`) gets one warning per hook it lacks, and the hook is not called. A missing ``counts_outbox``
+    reads as false, silently: the outbox is then not counted."""
 
     def __init__(self, inner: Telemetry) -> None:
         self._inner = inner
+        self._request_done: Callable[[str, str, str, float], None] = self._hook("request_done", _ignore)
+        self._token_fetched: Callable[[str], None] = self._hook("token_fetched", _ignore)
+        self._certificate_rotated: Callable[[], None] = self._hook("certificate_rotated", _ignore)
+        self._credentials_refresh_sent: Callable[[], None] = self._hook("credentials_refresh_sent", _ignore)
+        self._observe_gauges: Callable[[Callable[[], Gauges]], None] = self._hook("observe_gauges", _ignore)
+        self._inject: Callable[[dict[str, str]], None] = self._hook("inject", _ignore)
+        self._handling: Callable[[Handling], AbstractContextManager[None]] = self._hook("handling", _no_handling)
+        self._outbox_published: Callable[[str], None] = self._hook("outbox_published", _ignore)
+        self._event_consumed: Callable[[str, str, str], None] = self._hook("event_consumed", _ignore)
+        self._event_handled: Callable[[str, str, float], None] = self._hook("event_handled", _ignore)
+
+    def _hook(self, name: str, default: Callable[..., Any]) -> Callable[..., Any]:
+        try:
+            hook = getattr(self._inner, name, None)
+        except Exception:
+            _log.warning("reading telemetry.%s failed: it is not called", name, exc_info=True)
+            return default
+        if callable(hook):
+            found: Callable[..., Any] = hook
+            return found
+        _log.warning("the telemetry %s has no %s: it is not called", type(self._inner).__name__, name)
+        return default
 
     def request_done(self, kind: str, type_: str, outcome: str, seconds: float) -> None:
         try:
-            self._inner.request_done(kind, type_, outcome, seconds)
+            self._request_done(kind, type_, outcome, seconds)
         except Exception:
             _log.warning("telemetry.request_done failed", exc_info=True)
 
     def token_fetched(self, result: str) -> None:
         try:
-            self._inner.token_fetched(result)
+            self._token_fetched(result)
         except Exception:
             _log.warning("telemetry.token_fetched failed", exc_info=True)
 
     def certificate_rotated(self) -> None:
         try:
-            self._inner.certificate_rotated()
+            self._certificate_rotated()
         except Exception:
             _log.warning("telemetry.certificate_rotated failed", exc_info=True)
 
     def credentials_refresh_sent(self) -> None:
         try:
-            self._inner.credentials_refresh_sent()
+            self._credentials_refresh_sent()
         except Exception:
             _log.warning("telemetry.credentials_refresh_sent failed", exc_info=True)
 
@@ -218,38 +252,38 @@ class _GuardedTelemetry:
                 return Gauges(handlers_in_flight=0, connected_hubs=0)
 
         try:
-            self._inner.observe_gauges(safe_read)
+            self._observe_gauges(safe_read)
         except Exception:
             _log.warning("telemetry.observe_gauges failed", exc_info=True)
 
     def inject(self, headers: dict[str, str]) -> None:
         try:
-            self._inner.inject(headers)
+            self._inject(headers)
         except Exception:
             _log.warning("telemetry.inject failed", exc_info=True)
 
     def outbox_published(self, outcome: str) -> None:
         try:
-            self._inner.outbox_published(outcome)
+            self._outbox_published(outcome)
         except Exception:
             _log.warning("telemetry.outbox_published failed", exc_info=True)
 
     def event_consumed(self, processor: str, type_: str, outcome: str) -> None:
         try:
-            self._inner.event_consumed(processor, type_, outcome)
+            self._event_consumed(processor, type_, outcome)
         except Exception:
             _log.warning("telemetry.event_consumed failed", exc_info=True)
 
     def event_handled(self, processor: str, type_: str, seconds: float) -> None:
         try:
-            self._inner.event_handled(processor, type_, seconds)
+            self._event_handled(processor, type_, seconds)
         except Exception:
             _log.warning("telemetry.event_handled failed", exc_info=True)
 
     @property
     def counts_outbox(self) -> bool:
         try:
-            return bool(self._inner.counts_outbox)
+            return bool(getattr(self._inner, "counts_outbox", False))
         except Exception:
             _log.warning("telemetry.counts_outbox failed", exc_info=True)
             return False
@@ -258,7 +292,7 @@ class _GuardedTelemetry:
     def handling(self, h: Handling) -> Iterator[None]:
         cm: AbstractContextManager[None] | None = None
         try:
-            cm = self._inner.handling(h)
+            cm = self._handling(h)
         except Exception:
             _log.warning("telemetry.handling failed", exc_info=True)
 

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -932,3 +934,63 @@ def test_the_processor_gauges_name_each_state() -> None:
         assert processor_gauges(status) == ProcessorGauges(
             processor="default", state=label, lag={"0": 7, "1": -1}, dead_letters=3
         )
+
+
+class OldShapeTelemetry:
+    """A telemetry written before the event hooks: it implements the hub-client hooks only, without NoTelemetry."""
+
+    def __init__(self) -> None:
+        self.requests = 0
+
+    def request_done(self, kind: str, type_: str, outcome: str, seconds: float) -> None:
+        self.requests += 1
+
+    def token_fetched(self, result: str) -> None:
+        pass
+
+    def certificate_rotated(self) -> None:
+        pass
+
+    def credentials_refresh_sent(self) -> None:
+        pass
+
+    def observe_gauges(self, read: Any) -> None:
+        pass
+
+    def handling(self, h: Any) -> Any:
+        return contextlib.nullcontext()
+
+    def inject(self, headers: dict[str, str]) -> None:
+        pass
+
+
+async def test_a_telemetry_without_the_event_hooks_is_warned_about_once(
+    hub: FakeHub, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.WARNING, logger="snodra.telemetry")
+    store = MemoryStore()
+    events = ScriptedEventStore()
+    app = new_app(
+        hub,
+        store=store,
+        event_store=events,
+        telemetry=OldShapeTelemetry(),  # type: ignore[arg-type]
+        outbox_enabled=False,
+        _timings=_event_timings(),
+    )
+
+    @app.event_handler
+    async def on_placed(event: Placed) -> None:
+        pass
+
+    (sub,) = await _subscribed(app, events)
+    for position in range(5):
+        sub.deliver(delivery(event_id=f"e-{position}", position=str(position)))
+    await _acked(sub, 5)
+    warnings = [r for r in caplog.records if r.name == "snodra.telemetry"]
+    assert sorted(r.getMessage() for r in warnings) == [
+        "the telemetry OldShapeTelemetry has no event_consumed: it is not called",
+        "the telemetry OldShapeTelemetry has no event_handled: it is not called",
+        "the telemetry OldShapeTelemetry has no outbox_published: it is not called",
+    ]
+    assert all(r.exc_info is None for r in warnings), "a missing hook is not an error with a traceback"
