@@ -8,7 +8,12 @@ guarantees, and ``SPEC-GAPS.md`` for the choices the public specification leaves
 (``app.external_source``), whatever the service's event store is; see :mod:`snodra_kafka.external`.
 """
 
-from snodra_kafka.external import ExternalSourceConfig, KafkaExternalSource
+from snodra_kafka.external import (
+    DEFAULT_METADATA_MAX_AGE_MS,
+    FIXED_OPTIONS,
+    ExternalSourceConfig,
+    KafkaExternalSource,
+)
 from snodra_kafka.kafka import (
     BOOTSTRAP_VARIABLE,
     CAPABILITIES,
@@ -39,6 +44,8 @@ __all__ = [
     "BOOTSTRAP_VARIABLE",
     "CAPABILITIES",
     "DEFAULT_BOOTSTRAP",
+    "DEFAULT_METADATA_MAX_AGE_MS",
+    "FIXED_OPTIONS",
     "MAX_OFFSET",
     "MAX_PARTITION",
     "NAME",

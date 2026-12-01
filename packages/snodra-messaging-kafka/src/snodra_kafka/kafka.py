@@ -471,7 +471,7 @@ class KafkaSubscription(ConsumerRebalanceListener):  # type: ignore[misc]  # aio
         self._consumer = consumer
         try:
             await consumer.start()
-            consumer.subscribe(topics=[self._source], listener=self)
+            self._subscribe_consumer(consumer)
         except BaseException:
             await self._stop_consumer()
             raise
@@ -481,6 +481,10 @@ class KafkaSubscription(ConsumerRebalanceListener):  # type: ignore[misc]  # aio
     def _consumer_settings(self) -> dict[str, Any]:
         """The consumer's settings: the configuration's (an external source's subscription changes them)."""
         return self._config.consumer_settings(self._client_id)
+
+    def _subscribe_consumer(self, consumer: AIOKafkaConsumer) -> None:
+        """Subscribes the started consumer to the source, with this subscription as its rebalance listener."""
+        consumer.subscribe(topics=[self._source], listener=self)
 
     async def next(self) -> SubscriptionEvent:
         """The next assignment change or delivery; waits for one.

@@ -74,9 +74,9 @@ retries and timeouts.
   store. A repeat answers `IngressResult.DUPLICATE`; a handler failure is raised, so the partner retries.
 - **A partner's topic**: `@app.external_source(name, provider)` registers a translator from a partner's records to the
   service's own events, and `snodra_kafka.KafkaExternalSource` reads a partner's Kafka topic in a consumer group of its
-  own (`<service>.external.<name>`, earliest or latest for a new group), never creating the topic. Each record is
-  applied once, locally, by the partner's key or its partition and offset, then acknowledged; a record that keeps
-  failing is retried, logged and skipped, never dead-lettered.
+  own (`<service>.external.<name>`, earliest or latest for a new group, TLS or SASL through the consumer's options),
+  never creating the topic. Each record is applied once, locally, by the partner's key or its partition and offset,
+  then acknowledged; a record that keeps failing is retried, logged and skipped, never dead-lettered.
 - **Event and message stores**: Kafka or RabbitMQ Streams for events; MongoDB, PostgreSQL or MySQL for the outbox, the
   processed-event markers, the dead letters and the processor control state. Each store is a separate package, selected
   when the service is built.

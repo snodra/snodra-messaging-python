@@ -8,9 +8,11 @@ provider that records what the reader acknowledges and can fail one acknowledgem
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 from dataclasses import dataclass, replace
+from types import MappingProxyType
 from typing import Any
 
 import pytest
@@ -40,6 +42,7 @@ from snodra import (
     saga_start,
 )
 from snodra._store_memory import MemoryStore
+from snodra._timings import Timings
 
 TOPIC = "partner.printer"
 GROUP = "orders-service.external.printer"
@@ -74,6 +77,7 @@ class _Recording:
     async def next(self) -> SubscriptionEvent:
         if self._source.fail_next > 0:
             self._source.fail_next -= 1
+            self._source.error = "the broker refused the fetch"
             raise Failed("the partner's broker went away")
         if self._again is not None:
             again, self._again = self._again, None
@@ -104,7 +108,8 @@ class _Recording:
         return self._inner.segments()
 
     def take_error(self) -> str | None:
-        return self._inner.take_error()
+        error, self._source.error = self._source.error, None
+        return error if error is not None else self._inner.take_error()
 
     async def close(self) -> None:
         self._source.closed += 1
@@ -124,6 +129,7 @@ class PartnerTopic:
         self.fail_ack = 0
         self.fail_next = 0
         self.redeliver = 0
+        self.error: str | None = None
 
     @property
     def source(self) -> str:
@@ -188,6 +194,7 @@ async def _app(
     max_attempts: int = 3,
     store: MemoryStore | None = None,
     translator: ExternalTranslator | None = None,
+    timings: Timings = FAST,
 ) -> tuple[App, MemoryStore, PartnerTopic, Translator, Handlers]:
     store = MemoryStore() if store is None else store
     app = new_app(
@@ -197,7 +204,7 @@ async def _app(
         outbox_enabled=False,
         consumer_enabled=False,  # the service's own processors do not run: the source reads whatever that says
         consumer_max_attempts=max_attempts,
-        _timings=FAST,
+        _timings=timings,
     )
     partner = PartnerTopic(MemoryEventStore(segments=1))
     translate = Translator()
@@ -332,7 +339,7 @@ async def test_a_poison_record_is_skipped_after_its_attempts(hub: Any, caplog: p
     given_up = [r.getMessage() for r in caplog.records if "Giving up" in r.getMessage()]
     assert len(given_up) == 1
     assert "printer" in given_up[0]
-    assert "0@0" in given_up[0] or "-0@0" in given_up[0]
+    assert f"{TOPIC}-0@0" in given_up[0]
     assert "3 attempts" in given_up[0]
     assert "s3cr3t" not in caplog.text, "the payload is never logged"
     assert partner.subscribes == 1, "the source never stopped"
@@ -440,15 +447,18 @@ async def test_the_handlers_see_the_dedupe_id_the_source_and_no_identity(hub: An
     assert handlers.callers == [None]
 
 
-async def test_a_failed_subscription_is_joined_again(hub: Any) -> None:
-    _application, _store, partner, _translate, handlers = await _app(hub)
-    partner.fail_next = 2
+async def test_a_failed_subscription_is_joined_again(hub: Any, caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.WARNING, logger="snodra"):
+        _application, _store, partner, _translate, handlers = await _app(hub)
+        partner.fail_next = 2
 
-    await partner.produce({"jobId": "j9", "status": "done"})
-    await eventually(lambda: partner.acked == ["0@0"], within=5.0)
+        await partner.produce({"jobId": "j9", "status": "done"})
+        await eventually(lambda: partner.acked == ["0@0"], within=5.0)
 
     assert partner.subscribes == 3
     assert handlers.seen == ["j9"]
+    # The subscription's own account of the failure is logged before it is joined again.
+    assert sum("the broker refused the fetch" in r.getMessage() for r in caplog.records) == 2
 
 
 class _Fatal(BaseException):
@@ -469,6 +479,59 @@ async def test_a_reader_ended_by_a_base_exception_stays_stopped(hub: Any) -> Non
     await asyncio.sleep(0.1)
     assert partner.subscribes == 1, "not subscribed again"
     assert partner.closed == 1
+
+
+async def test_a_stop_during_the_retry_backoff_leaves_the_record_unacknowledged(hub: Any) -> None:
+    app, _store, partner, _translate, handlers = await _app(
+        hub, sagas=False, timings=replace(FAST, event_handler_backoff=30.0)
+    )
+
+    await partner.produce({"jobId": "bad", "status": "poison"})
+    await eventually(lambda: handlers.calls == ["bad"], within=5.0)
+    await app.shutdown(2.0)
+
+    assert partner.acked == [], "stopped while waiting to retry: read again by the next reader"
+    assert partner.closed == 1
+    assert handlers.calls == ["bad"]
+
+
+async def test_an_async_translator_is_refused_at_registration(hub: Any) -> None:
+    app = new_app(hub, store=MemoryStore(), outbox_enabled=False)
+    partner = PartnerTopic(MemoryEventStore(segments=1))
+
+    async def translate(record: ExternalRecord) -> TranslatedEvent | None:
+        return None
+
+    class AsyncTranslator:
+        async def __call__(self, record: ExternalRecord) -> TranslatedEvent | None:
+            return None
+
+    with pytest.raises(TypeError, match="plain function"):
+        app.external_source("printer", partner)(translate)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="plain function"):
+        app.external_source("printer", partner)(AsyncTranslator())  # type: ignore[arg-type]
+
+
+async def test_an_awaitable_translation_is_closed_and_named(hub: Any, caplog: pytest.LogCaptureFixture) -> None:
+    made: list[Any] = []
+
+    async def late(record: ExternalRecord) -> TranslatedEvent | None:
+        return None
+
+    def sneaky(record: ExternalRecord) -> TranslatedEvent | None:
+        coroutine = late(record)
+        made.append(coroutine)
+        return coroutine  # type: ignore[return-value]
+
+    with caplog.at_level(logging.ERROR, logger="snodra"):
+        _application, _store, partner, _translate, handlers = await _app(hub, max_attempts=2, translator=sneaky)
+        await partner.produce({"jobId": "j15", "status": "done"})
+        await eventually(lambda: partner.acked == ["0@0"], within=5.0)
+
+    assert len(made) == 2
+    assert all(inspect.getcoroutinestate(c) == inspect.CORO_CLOSED for c in made), "closed, never left to warn"
+    assert any("returned an awaitable" in r.getMessage() for r in caplog.records)
+    assert handlers.seen == []
 
 
 async def test_sources_stop_with_the_app(hub: Any) -> None:
@@ -495,4 +558,5 @@ def test_the_names_are_public() -> None:
     assert provider.source == TOPIC
     record = ExternalRecord(TOPIC, None, {}, b'{"secret":1}', "0", "5")
     assert "secret" not in repr(record), "a record's repr names the payload's size, never its bytes"
+    assert hash(record) == hash(ExternalRecord(TOPIC, None, MappingProxyType({"a": "b"}), b'{"secret":1}', "0", "5"))
     assert TranslatedEvent(Replied("j", "s")).dedupe_key is None

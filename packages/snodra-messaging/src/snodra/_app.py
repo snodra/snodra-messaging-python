@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import itertools
 import logging
 import signal
@@ -552,7 +553,8 @@ class App:
     ) -> Callable[[ExternalTranslator], ExternalTranslator]:
         """Registers a partner's source: ``provider`` reads it (the Kafka add-on's ``KafkaExternalSource`` for a
         partner's Kafka topic) and the decorated function translates each of its records into one of this service's
-        events, or ``None`` to ignore the record::
+        events, or ``None`` to ignore the record. The translator is a plain, cheap function (it runs on the event
+        loop); an ``async`` one is a ``TypeError``::
 
             @app.external_source("printer", KafkaExternalSource("printer", "orders-service", config))
             def printer(record: snodra.ExternalRecord) -> snodra.TranslatedEvent | None: ...
@@ -582,9 +584,9 @@ class App:
 
         Needs a message store (``store=``): :meth:`start` raises :class:`ConfigurationError` without one. Raises
         ``ValueError`` for a blank name, the reserved names ``processor``, ``saga``, ``ingress`` and ``failed``, a
-        name registered already, and a provider whose own ``name`` (a ``KafkaExternalSource``'s) is another one;
-        ``TypeError`` for a provider or translator that is not one, and :class:`RegistrationClosed` after
-        :meth:`start`. Returns the translator unchanged.
+        name registered already, and a provider whose own string ``name`` attribute (a ``KafkaExternalSource``'s)
+        is another one; ``TypeError`` for a provider or translator that is not one (an ``async`` translator
+        included), and :class:`RegistrationClosed` after :meth:`start`. Returns the translator unchanged.
         """
         if self._sources_closed:
             raise RegistrationClosed(f"external source {name!r}: sources are registered before the app starts")
@@ -608,6 +610,12 @@ class App:
                 raise TypeError(
                     f"external source {name!r}: the translator must be a function of an ExternalRecord, "
                     f"got {type(translate).__qualname__}"
+                )
+            call = translate if inspect.isroutine(translate) else type(translate).__call__
+            if inspect.iscoroutinefunction(call) or inspect.iscoroutinefunction(translate):
+                raise TypeError(
+                    f"external source {name!r}: the translator must be a plain function, not an async one: "
+                    f"{translate!r}"
                 )
             if self._sources_closed:
                 raise RegistrationClosed(f"external source {name!r}: sources are registered before the app starts")

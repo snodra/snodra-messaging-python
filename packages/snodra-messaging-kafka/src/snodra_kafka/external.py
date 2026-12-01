@@ -7,57 +7,83 @@ the earliest offset (or the latest, :attr:`ExternalSourceConfig.auto_offset_rese
 (the next one to read) only after the core applied, ignored or gave up the record. The translation, the retries and the
 dedupe id (``<name>:<partition>:<offset>`` unless the translator gives a key) are the core's.
 
-The source never creates the partner's topic, whatever the partner's broker allows: its consumers ask for the topic's
-metadata with automatic topic creation off.
+The source never creates the partner's topic, whatever the partner's broker allows. Its consumer subscribes by an
+anchored pattern that matches the topic's name alone, so the client asks the broker for the metadata of every topic
+(a request that creates none) instead of naming the topic (a request a broker with ``auto.create.topics.enable`` answers
+by creating it). A topic that does not exist yet is found at the next metadata refresh, every
+:attr:`ExternalSourceConfig.metadata_max_age_ms`.
 """
 
 from __future__ import annotations
 
 import asyncio
-from contextvars import ContextVar
-from dataclasses import dataclass, replace
+import inspect
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
+from types import MappingProxyType
 from typing import Any, Final, Literal
 
-import aiokafka.client
-from aiokafka.protocol.metadata import MetadataRequest
-from snodra import EventStoreSubscription, Failed, Invalid, SubscriptionEvent, SubscriptionSpec
+from aiokafka import AIOKafkaConsumer
+from snodra import EventStoreSubscription, Failed, Invalid, SubscriptionSpec
 
 from snodra_kafka.kafka import _CLIENT_ID_LIMIT, KafkaConfig, KafkaSubscription, _valid_topic_name
-
-_NO_TOPIC_CREATION: ContextVar[bool] = ContextVar("snodra_kafka_no_topic_creation", default=False)
-"""Set while a partner source's consumer works, and inherited by the tasks the consumer starts: its metadata requests
-then ask the broker not to create a missing topic."""
-
-
-class _MetadataRequest(MetadataRequest):  # type: ignore[misc]  # aiokafka has no type stubs
-    """aiokafka's metadata request, with automatic topic creation off for a partner source's consumer (aiokafka offers
-    no setting for it: its client always allows it). Every other client keeps aiokafka's request as it is."""
-
-    def __init__(self, topics: list[str] | None = None, allow_auto_topic_creation: bool | None = None) -> None:
-        if allow_auto_topic_creation is None and _NO_TOPIC_CREATION.get():
-            allow_auto_topic_creation = False
-        super().__init__(topics, allow_auto_topic_creation)
-
-
-if aiokafka.client.MetadataRequest is MetadataRequest:
-    aiokafka.client.MetadataRequest = _MetadataRequest
 
 _OFFSET_RESETS: Final = ("earliest", "latest")
 """Where a new consumer group of a partner source starts: the earliest offset (the default) or the latest."""
 
+DEFAULT_METADATA_MAX_AGE_MS: Final = 30_000
+"""How often a source's consumer refreshes the cluster's metadata by default, in milliseconds: the longest a topic
+created after the source started goes unread."""
+
+FIXED_OPTIONS: Final = frozenset(
+    {
+        *KafkaConfig().consumer_settings("snodra").keys(),
+        "group_id",
+        "metadata_max_age_ms",
+        "key_deserializer",
+        "value_deserializer",
+        "exclude_internal_topics",
+        "loop",
+    }
+)
+"""The consumer options the source sets itself: ``consumer_options`` cannot hold them. The servers, the group and the
+offset reset are the source's own settings; the timeouts and the poll bounds are the :class:`KafkaConfig`'s; the
+auto-commit, the assignor, the deserializers and the topic matching are fixed."""
+
+_CONSUMER_PARAMETERS: Final = frozenset(
+    name
+    for name, parameter in inspect.signature(AIOKafkaConsumer.__init__).parameters.items()
+    if parameter.kind is inspect.Parameter.KEYWORD_ONLY
+)
+"""Every option the Kafka consumer takes (its keyword parameters)."""
+
 
 @dataclass(frozen=True, slots=True)
 class ExternalSourceConfig:
-    """One partner topic: ``topic`` (required), the consumer group ``group_id`` (``None``:
-    ``<service>.external.<name>``), the partner's cluster ``bootstrap_servers`` (``None``: the event store's, the
-    given :class:`KafkaConfig`'s or ``SNODRA_KAFKA_BOOTSTRAP``), and ``auto_offset_reset``, where a group with no
-    committed offset starts: ``earliest`` (every record the topic still has) or ``latest`` (only the records produced
-    after it joined). A group that committed an offset resumes after it either way."""
+    """One partner topic:
+
+    - ``topic`` (required);
+    - ``group_id``, the consumer group (``None``: ``<service>.external.<name>``);
+    - ``bootstrap_servers``, the partner's cluster (``None``: the given :class:`KafkaConfig`'s, by default
+      ``SNODRA_KAFKA_BOOTSTRAP``);
+    - ``auto_offset_reset``, where a group with no committed offset starts: ``earliest`` (every record the topic still
+      has) or ``latest`` (only the records produced after it joined). A group that committed resumes after its offset;
+    - ``metadata_max_age_ms``, how often the consumer refreshes the cluster's metadata: a topic created after the
+      source started is read within about that long (30 s by default);
+    - ``consumer_options``, extra options of the Kafka consumer (``aiokafka.AIOKafkaConsumer`` keyword arguments), for
+      a partner's cluster that needs TLS or SASL: ``security_protocol``, ``ssl_context``, ``sasl_mechanism``,
+      ``sasl_plain_username``, ``sasl_plain_password`` and the like. An option the source sets itself
+      (:data:`FIXED_OPTIONS`) or one the consumer does not take is :class:`snodra.Invalid`, naming it. The ``repr``
+      shows the options' names, never their values.
+    """
 
     topic: str
     group_id: str | None = None
     bootstrap_servers: str | None = None
     auto_offset_reset: Literal["earliest", "latest"] = "earliest"
+    metadata_max_age_ms: int = DEFAULT_METADATA_MAX_AGE_MS
+    consumer_options: Mapping[str, Any] = field(default_factory=dict, hash=False)
 
     def __post_init__(self) -> None:
         if not self.topic.strip():
@@ -75,46 +101,47 @@ class ExternalSourceConfig:
                 "the auto_offset_reset of an external Kafka source is earliest or latest, "
                 f"not {self.auto_offset_reset!r}"
             )
+        if isinstance(self.metadata_max_age_ms, bool) or self.metadata_max_age_ms < 1:
+            raise Invalid(
+                "the metadata_max_age_ms of an external Kafka source must be at least 1, "
+                f"got {self.metadata_max_age_ms}"
+            )
+        for key in self.consumer_options:
+            if key in FIXED_OPTIONS:
+                raise Invalid(
+                    f"the consumer option {key!r} of the external Kafka source on {self.topic!r} cannot be set: the "
+                    "source sets it (servers, group, offset reset and metadata refresh are the source's settings, the "
+                    f"timeouts and poll bounds the KafkaConfig's). Fixed: {', '.join(sorted(FIXED_OPTIONS))}"
+                )
+            if key not in _CONSUMER_PARAMETERS:
+                raise Invalid(
+                    f"the consumer option {key!r} of the external Kafka source on {self.topic!r} is not an option of "
+                    "the Kafka consumer (aiokafka.AIOKafkaConsumer)"
+                )
+        object.__setattr__(self, "consumer_options", MappingProxyType(dict(self.consumer_options)))
+
+    def __repr__(self) -> str:
+        return (
+            f"ExternalSourceConfig(topic={self.topic!r}, group_id={self.group_id!r}, "
+            f"bootstrap_servers={self.bootstrap_servers!r}, auto_offset_reset={self.auto_offset_reset!r}, "
+            f"metadata_max_age_ms={self.metadata_max_age_ms!r}, consumer_options={sorted(self.consumer_options)!r})"
+        )
 
 
 class _PartnerSubscription(KafkaSubscription):
-    """A subscription over a partner's topic: the event store's, starting where the source says and never creating
-    the topic."""
+    """A subscription over a partner's topic: the event store's, with the source's consumer settings, subscribed by a
+    pattern that matches the topic alone (so the topic is never created)."""
 
-    def __init__(self, config: KafkaConfig, spec: SubscriptionSpec, client_id: str, auto_offset_reset: str) -> None:
+    def __init__(self, config: KafkaConfig, spec: SubscriptionSpec, client_id: str, overrides: dict[str, Any]) -> None:
         super().__init__(config, spec, client_id)
-        self._auto_offset_reset = auto_offset_reset
+        self._overrides = overrides
 
     def _consumer_settings(self) -> dict[str, Any]:
-        return super()._consumer_settings() | {"auto_offset_reset": self._auto_offset_reset}
+        return super()._consumer_settings() | self._overrides
 
-    async def start(self) -> None:
-        token = _NO_TOPIC_CREATION.set(True)  # the consumer's own tasks, started here, keep it
-        try:
-            await super().start()
-        finally:
-            _NO_TOPIC_CREATION.reset(token)
-
-    async def next(self) -> SubscriptionEvent:
-        token = _NO_TOPIC_CREATION.set(True)
-        try:
-            return await super().next()
-        finally:
-            _NO_TOPIC_CREATION.reset(token)
-
-    async def ack(self, segment: str, position: str) -> None:
-        token = _NO_TOPIC_CREATION.set(True)
-        try:
-            await super().ack(segment, position)
-        finally:
-            _NO_TOPIC_CREATION.reset(token)
-
-    async def close(self) -> None:
-        token = _NO_TOPIC_CREATION.set(True)
-        try:
-            await super().close()
-        finally:
-            _NO_TOPIC_CREATION.reset(token)
+    def _subscribe_consumer(self, consumer: AIOKafkaConsumer) -> None:
+        # A pattern, not the topic's name: the client then asks for every topic's metadata, which creates no topic.
+        consumer.subscribe(pattern=f"^{re.escape(self._source)}$", listener=self)
 
 
 class KafkaExternalSource:
@@ -122,12 +149,13 @@ class KafkaExternalSource:
     :class:`snodra.ExternalSourceProvider`.
 
     ``kafka`` is the client configuration (the event store's, :meth:`KafkaConfig.from_env` by default); the source
-    takes it with ``config.bootstrap_servers`` over its servers when that is set. Every :meth:`subscribe` joins the
-    group with one consumer of its own: ``config.auto_offset_reset`` (``earliest`` by default) for a new group, no
-    auto-commit, the classic group protocol with the ``range`` assignor, as the event store's subscriptions.
+    takes it with ``config.bootstrap_servers`` over its servers when that is set, and ``config.consumer_options`` on
+    top. Every :meth:`subscribe` joins the group with one consumer of its own: ``config.auto_offset_reset``
+    (``earliest`` by default) for a new group, no auto-commit, the classic group protocol with the ``range`` assignor,
+    as the event store's subscriptions.
 
-    It never creates the partner's topic: its consumers ask for metadata with automatic topic creation off, whatever
-    the partner's broker allows. A missing topic is read once it exists.
+    It never creates the partner's topic, whatever the partner's broker allows (see the module). A topic that does not
+    exist yet is read once it exists, found within ``config.metadata_max_age_ms``.
 
     Raises :class:`snodra.Invalid` for a blank ``name`` or ``service``. ``name`` is the name the source is registered
     under (``app.external_source(name, source)``), which refuses another name and the reserved ones.
@@ -148,6 +176,12 @@ class KafkaExternalSource:
             base if config.bootstrap_servers is None else replace(base, bootstrap_servers=config.bootstrap_servers)
         )
         self._auto_offset_reset = config.auto_offset_reset
+        self._overrides: dict[str, Any] = {
+            **config.consumer_options,
+            "auto_offset_reset": config.auto_offset_reset,
+            "metadata_max_age_ms": config.metadata_max_age_ms,
+        }
+        self._option_names = sorted(config.consumer_options)
         self._instances = 0
 
     @property
@@ -176,10 +210,11 @@ class KafkaExternalSource:
         return self._auto_offset_reset
 
     def consumer_settings(self) -> dict[str, Any]:
-        """The settings of the source's consumers (without the client id and the group, which each one adds)."""
+        """The settings of the source's consumers (without the client id and the group, which each one adds); they
+        include the ``consumer_options`` values."""
         settings = self._config.consumer_settings("")
         settings.pop("client_id")
-        return settings | {"auto_offset_reset": self._auto_offset_reset}
+        return settings | self._overrides
 
     async def subscribe(self) -> EventStoreSubscription:
         """Joins the group as one more instance: a consumer of the group reading the partner's topic. The consumer
@@ -191,7 +226,7 @@ class KafkaExternalSource:
             self._config,
             SubscriptionSpec(name=self._group, source=self._topic),
             client_id.decode("utf-8", "ignore"),
-            self._auto_offset_reset,
+            self._overrides,
         )
         try:
             await subscription.start()
@@ -206,8 +241,9 @@ class KafkaExternalSource:
     def __repr__(self) -> str:
         return (
             f"KafkaExternalSource(name={self._name!r}, topic={self._topic!r}, group_id={self._group!r}, "
-            f"bootstrap_servers={self._config.bootstrap_servers!r}, auto_offset_reset={self._auto_offset_reset!r})"
+            f"bootstrap_servers={self._config.bootstrap_servers!r}, auto_offset_reset={self._auto_offset_reset!r}, "
+            f"consumer_options={self._option_names!r})"
         )
 
 
-__all__ = ["ExternalSourceConfig", "KafkaExternalSource"]
+__all__ = ["DEFAULT_METADATA_MAX_AGE_MS", "FIXED_OPTIONS", "ExternalSourceConfig", "KafkaExternalSource"]

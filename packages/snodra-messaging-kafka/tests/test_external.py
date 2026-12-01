@@ -10,9 +10,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import re
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
+from typing import Any, ClassVar
 
 import pytest
 from aiokafka import AIOKafkaProducer
@@ -33,7 +35,15 @@ from snodra import (
     current_message,
     message_type,
 )
-from snodra_kafka import ExternalSourceConfig, KafkaConfig, KafkaEventStore, KafkaExternalSource
+from snodra_kafka import (
+    DEFAULT_METADATA_MAX_AGE_MS,
+    FIXED_OPTIONS,
+    ExternalSourceConfig,
+    KafkaConfig,
+    KafkaEventStore,
+    KafkaExternalSource,
+)
+from snodra_kafka import kafka as kafka_module
 
 from .conftest import committed_offset, group_members, read_deliveries, wait_for, wait_for_async
 
@@ -110,6 +120,109 @@ def test_a_new_group_starts_at_the_earliest_offset_unless_the_source_says_latest
     assert kafka.consumer_settings("c")["auto_offset_reset"] == "earliest", "the processors' own start is unchanged"
     with pytest.raises(Invalid, match="earliest or latest"):
         ExternalSourceConfig(topic="partner.printer", auto_offset_reset="none")  # type: ignore[arg-type]
+
+
+def test_the_metadata_refresh_is_a_setting_of_the_source() -> None:
+    kafka = KafkaConfig("ours:9092")
+    config = ExternalSourceConfig(topic="partner.printer")
+    default = KafkaExternalSource("printer", "orders-service", config, kafka=kafka)
+    assert default.consumer_settings()["metadata_max_age_ms"] == DEFAULT_METADATA_MAX_AGE_MS == 30_000
+    quick = ExternalSourceConfig(topic="partner.printer", metadata_max_age_ms=1_000)
+    assert (
+        KafkaExternalSource("printer", "orders-service", quick, kafka=kafka).consumer_settings()["metadata_max_age_ms"]
+        == 1_000
+    )
+    with pytest.raises(Invalid, match="metadata_max_age_ms"):
+        ExternalSourceConfig(topic="partner.printer", metadata_max_age_ms=0)
+
+
+def test_a_consumer_option_the_source_sets_itself_is_refused_naming_it() -> None:
+    for key in (
+        "bootstrap_servers",
+        "group_id",
+        "enable_auto_commit",
+        "auto_offset_reset",
+        "metadata_max_age_ms",
+        "exclude_internal_topics",
+        "key_deserializer",
+        "value_deserializer",
+        "partition_assignment_strategy",
+        "client_id",
+        "request_timeout_ms",
+        "max_poll_records",
+    ):
+        assert key in FIXED_OPTIONS
+        with pytest.raises(Invalid, match=f"'{key}'.*cannot be set"):
+            ExternalSourceConfig(topic="partner.printer", consumer_options={key: "x"})
+    with pytest.raises(Invalid, match=r"'no_such_option'.*not an option"):
+        ExternalSourceConfig(topic="partner.printer", consumer_options={"no_such_option": 1})
+
+
+def test_the_repr_names_the_consumer_options_never_their_values() -> None:
+    config = ExternalSourceConfig(
+        topic="partner.printer",
+        consumer_options={"security_protocol": "SASL_SSL", "sasl_plain_password": "s3cr3t-password"},
+    )
+    source = KafkaExternalSource("printer", "orders-service", config, kafka=KafkaConfig("ours:9092"))
+    for text in (repr(config), repr(source), str(config)):
+        assert "sasl_plain_password" in text
+        assert "s3cr3t-password" not in text
+        assert "SASL_SSL" not in text
+    assert hash(config) == hash(ExternalSourceConfig(topic="partner.printer"))
+
+
+class RecordingConsumer:
+    """Enough of the Kafka consumer to see what a source's subscription gives it."""
+
+    instances: ClassVar[list[RecordingConsumer]] = []
+
+    def __init__(self, **kwargs: Any) -> None:
+        self.kwargs = kwargs
+        self.subscribed: dict[str, Any] = {}
+        type(self).instances.append(self)
+
+    async def start(self) -> None:
+        return None
+
+    def subscribe(self, topics: Any = (), pattern: Any = None, listener: Any = None) -> None:
+        self.subscribed = {"topics": topics, "pattern": pattern, "listener": listener}
+
+    async def stop(self) -> None:
+        return None
+
+
+async def test_the_consumer_options_reach_the_consumer_and_the_topic_is_matched_by_pattern(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    RecordingConsumer.instances = []
+    monkeypatch.setattr(kafka_module, "AIOKafkaConsumer", RecordingConsumer)
+    config = ExternalSourceConfig(
+        topic="partner.printer-1",
+        consumer_options={"security_protocol": "SASL_SSL", "sasl_mechanism": "PLAIN", "sasl_plain_username": "u"},
+        auto_offset_reset="latest",
+        metadata_max_age_ms=5_000,
+    )
+    source = KafkaExternalSource("printer", "orders-service", config, kafka=KafkaConfig("partner:9093"))
+    subscription = await source.subscribe()
+    try:
+        consumer = RecordingConsumer.instances[0]
+        assert consumer.kwargs["security_protocol"] == "SASL_SSL"
+        assert consumer.kwargs["sasl_mechanism"] == "PLAIN"
+        assert consumer.kwargs["sasl_plain_username"] == "u"
+        assert consumer.kwargs["group_id"] == "orders-service.external.printer"
+        assert consumer.kwargs["bootstrap_servers"] == "partner:9093"
+        assert consumer.kwargs["auto_offset_reset"] == "latest"
+        assert consumer.kwargs["metadata_max_age_ms"] == 5_000
+        assert consumer.kwargs["enable_auto_commit"] is False
+        # Subscribed by an anchored pattern that matches the topic alone: never by the topic's name.
+        assert consumer.subscribed["topics"] == ()
+        pattern = re.compile(consumer.subscribed["pattern"])
+        assert pattern.match("partner.printer-1")
+        assert not pattern.match("partner.printer-10")
+        assert not pattern.match("partnerXprinter-1")
+        assert consumer.subscribed["listener"] is subscription
+    finally:
+        await subscription.close()
 
 
 @pytest.fixture
@@ -252,7 +365,7 @@ async def test_the_partner_topic_is_never_created(kafka_auto_create_bootstrap: s
         source = KafkaExternalSource(
             "printer",
             "orders-service",
-            ExternalSourceConfig(topic=missing),
+            ExternalSourceConfig(topic=missing, metadata_max_age_ms=500),  # several refreshes while it reads
             kafka=KafkaConfig(bootstrap_servers=bootstrap, admin_timeout=15.0),
         )
         subscription = await source.subscribe()
@@ -280,3 +393,47 @@ async def test_the_partner_topic_is_never_created(kafka_auto_create_bootstrap: s
 
 async def _has_topic(admin: AIOKafkaAdminClient, topic: str) -> bool:
     return topic in await admin.list_topics()
+
+
+async def test_a_source_started_before_its_topic_exists_reads_it_once_created(
+    kafka_bootstrap: str, create_topic: CreateTopic, admin: AIOKafkaAdminClient, hub: FakeHub
+) -> None:
+    topic = f"partner.later.{uuid.uuid4().hex}"
+    app = App(
+        Settings(service="orders-service", instance="i-1", hubs=(hub.address,), outbox_enabled=False),
+        store=MemoryStore(),
+        event_store=MemoryEventStore(),
+    )
+    seen: list[str] = []
+
+    @app.event_handler
+    async def on_replied(event: Replied) -> None:
+        seen.append(event.job_id)
+
+    @app.external_source(
+        "later",
+        KafkaExternalSource(
+            "later",
+            "orders-service",
+            ExternalSourceConfig(topic=topic, metadata_max_age_ms=1_000),
+            kafka=KafkaConfig(bootstrap_servers=kafka_bootstrap, admin_timeout=15.0),
+        ),
+    )
+    def translate(record: ExternalRecord) -> TranslatedEvent | None:
+        value = json.loads(record.payload)
+        return TranslatedEvent(Replied(value["jobId"], value["status"]))
+
+    await app.start()
+    try:
+        await asyncio.sleep(2.0)  # the source's group has joined and found no topic
+        assert topic not in await admin.list_topics()
+        await create_topic(1, name=topic)
+        producer = AIOKafkaProducer(bootstrap_servers=kafka_bootstrap, acks="all")
+        await producer.start()
+        try:
+            await producer.send_and_wait(topic, value=json.dumps({"jobId": "late", "status": "done"}).encode())
+        finally:
+            await producer.stop()
+        await wait_for("the record of the topic created later was applied", lambda: seen == ["late"], within=60.0)
+    finally:
+        await app.shutdown(10.0)

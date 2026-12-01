@@ -11,10 +11,11 @@ then the sagas; never the event store) are the core's.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Never, Protocol, runtime_checkable
 
@@ -34,11 +35,11 @@ class ExternalRecord:
     """One record of a partner's source, as a translator reads it: the ``source`` it was read from (a topic on Kafka),
     its ``key``, ``headers`` (UTF-8 text) and ``payload`` as the partner produced them, and where it sits in the
     source: ``segment`` and ``position``, the event store's opaque strings (a partition and an offset in decimal on
-    Kafka). Its ``repr`` names the payload's size, never its bytes."""
+    Kafka). Its ``repr`` names the payload's size, never its bytes; its hash leaves the headers out."""
 
     source: str
     key: str | None
-    headers: Mapping[str, str]
+    headers: Mapping[str, str] = field(hash=False)
     payload: bytes
     segment: str
     position: str
@@ -63,13 +64,20 @@ class TranslatedEvent:
 ExternalTranslator = Callable[[ExternalRecord], TranslatedEvent | None]
 """Turns a record of a partner's source into one of this service's events: ``None`` ignores the record (it is
 acknowledged, nothing runs and no marker is written). An exception retries the record, as the event processors do,
-then skips it; a :class:`snodra.DecodeError` (a record that can never be read) skips it at once."""
+then skips it; a :class:`snodra.DecodeError` (a record that can never be read) skips it at once.
+
+A plain, cheap function: it runs on the event loop, between two awaits of the reader. An ``async`` one is refused when
+the source is registered."""
 
 
 @runtime_checkable
 class ExternalSourceProvider(Protocol):
     """A partner's source an event-store add-on reads, whatever the service's own event store is: a subscription of
-    its own over the partner's source."""
+    its own over the partner's source.
+
+    Optionally, a provider made for one source carries its name as a ``name`` string attribute (the Kafka add-on's
+    ``KafkaExternalSource`` does): :meth:`snodra.App.external_source` then refuses to register it under another name. A
+    provider whose ``name`` means something else must not be given a string ``name`` attribute."""
 
     @property
     def source(self) -> str:
@@ -231,7 +239,14 @@ class ExternalSources:
         """Reads until the subscription fails (it raises) or the reader is cancelled. A record is acknowledged only
         after it was applied, ignored or given up."""
         while True:
-            event = await subscription.next()
+            try:
+                event = await subscription.next()
+            except Exception:
+                # The subscription's own account of what went wrong, before it is closed and joined again.
+                trouble = subscription.take_error()
+                if trouble is not None:
+                    log.warning("External source %s: %s", source.name, trouble)
+                raise
             if isinstance(event, Assigned):
                 log.info(
                     "External source %s: segments %s of %s assigned",
@@ -326,6 +341,14 @@ class ExternalSources:
 
     async def _handle(self, source: ExternalSource, record: ExternalRecord) -> None:
         translated = source.translate(record)
+        if inspect.isawaitable(translated):
+            close = getattr(translated, "close", None)
+            if callable(close):
+                close()  # never awaited: closed here, so no "never awaited" warning comes later
+            raise TypeError(
+                f"the translator of external source {source.name!r} returned an awaitable: a translator is a plain "
+                "function returning a TranslatedEvent or None, never an async one"
+            )
         if translated is None:
             log.debug(
                 "External source %s ignored the record at %s-%s@%s",
