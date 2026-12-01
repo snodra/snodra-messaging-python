@@ -259,8 +259,9 @@ class SagaRuntime:
         park: bool,
         on_conflict: Callable[[], None] | None = None,
     ) -> T:
-        """Runs ``attempt`` until it returns: a conflict is retried up to the stage's attempts, any other failure twice;
-        ``on_conflict`` is called for every conflict, the last one included."""
+        """Runs ``attempt`` until it returns: a conflict is retried until the attempts made, failed ones included, reach
+        the stage's attempts; any other failure is tried twice at most; ``on_conflict`` is called for every conflict,
+        the last one included."""
         conflicts = 0
         failures = 0
         max_attempts = self._timings.saga_stage_max_attempts
@@ -273,7 +274,7 @@ class SagaRuntime:
                 if on_conflict is not None:
                     on_conflict()
                 conflicts += 1
-                if conflicts >= max_attempts:
+                if conflicts + failures >= max_attempts:  # the attempts in all, a failed one included
                     raise _GaveUp(error, conflicts + failures) from error
                 log.debug("%s conflicted on attempt %d: %s", what, conflicts + failures, error)
                 await asyncio.sleep(self._stage_wait(conflicts + 1))

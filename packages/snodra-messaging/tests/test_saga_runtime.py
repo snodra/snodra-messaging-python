@@ -262,3 +262,24 @@ async def test_two_concurrent_deliveries_of_one_event_apply_it_once() -> None:
     )
     assert await store.sagas.sagas.count_live_by_type() == {model.definitions()[0].name: 1}
     assert await store.sagas.dispatch.pending() == 2, "one command and one event, not two of each"
+
+
+async def test_a_failure_then_conflicts_give_up_after_the_attempts_in_all() -> None:
+    from snodra._saga_runtime import _GaveUp
+    from snodra._store import Conflict
+
+    runtime, _, _ = await _runtime(PaymentSaga)
+    calls = 0
+
+    async def attempt() -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("the handler failed once")
+        raise Conflict("another instance wrote the saga")
+
+    with pytest.raises(_GaveUp) as gave_up:
+        await runtime._with_retries("event e-1", attempt, park=True)
+    # saga_stage_max_attempts is 5: the conflicts and the failure count together.
+    assert calls == 5
+    assert gave_up.value.attempts == 5
