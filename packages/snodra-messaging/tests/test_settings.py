@@ -1,4 +1,6 @@
 import uuid
+from dataclasses import dataclass
+from typing import Any
 
 import pytest
 from snodra import (
@@ -6,11 +8,24 @@ from snodra import (
     ClientCredentials,
     ConfigurationError,
     RetryPolicy,
+    SagaContext,
     Settings,
     TLSConfig,
     Token,
     TokenFile,
+    message_type,
+    saga_start,
 )
+
+
+@message_type("test.RelayStarted")
+@dataclass(frozen=True)
+class _RelayStarted:
+    order_id: str
+
+
+def _fields(name: str, value: object) -> dict[str, Any]:
+    return {name: value}
 
 
 def _refused(variable: str, **fields: object) -> None:
@@ -522,3 +537,181 @@ def test_the_credential_settings_from_env() -> None:
 def test_the_credential_settings_from_env_refuse_bad_values(env: dict[str, str], variable: str) -> None:
     with pytest.raises(ConfigurationError, match=variable):
         Settings.from_env({"SNODRA_SERVICE_NAME": "orders-service"} | env)
+
+
+_RELAY_VARIABLES = (
+    # (variable, field, value in the environment, the field's value, values the variable refuses)
+    ("SNODRA_SAGAS_MAX_ATTEMPTS", "saga_max_attempts", "3", 3, ("0", "x", "-1")),
+    ("SNODRA_SAGAS_RELAY_POLL_INTERVAL_MS", "saga_relay_poll_interval", "250", 0.25, ("0", "soon", "-5")),
+    ("SNODRA_SAGAS_RELAY_LEASE_MS", "saga_relay_lease", "45000", 45.0, ("0", "1.5")),
+    ("SNODRA_SAGAS_RELAY_MAX_ATTEMPTS", "saga_relay_max_attempts", "4", 4, ("0", "many")),
+    ("SNODRA_SAGAS_RELAY_INITIAL_BACKOFF_MS", "saga_relay_initial_backoff", "0", 0.0, ("-1", "x")),
+    ("SNODRA_SAGAS_RELAY_MAX_BACKOFF_MS", "saga_relay_max_backoff", "60000", 60.0, ("-1", "x")),
+    ("SNODRA_SAGAS_RELAY_SEND_TIMEOUT_MS", "saga_relay_send_timeout", "20000", 20.0, ("0", "x")),
+    ("SNODRA_DEADLINES_POLL_INTERVAL_MS", "deadline_poll_interval", "2000", 2.0, ("0", "x")),
+    ("SNODRA_DEADLINES_LEASE_MS", "deadline_lease", "10000", 10.0, ("0", "x")),
+    ("SNODRA_EXTERNAL_CALLS_LEASE_MS", "external_call_lease", "60000", 60.0, ("0", "x")),
+)
+
+
+@pytest.mark.parametrize(("variable", "name", "text", "value", "refused"), _RELAY_VARIABLES)
+def test_every_saga_relay_deadline_and_external_call_variable_is_read(
+    variable: str, name: str, text: str, value: object, refused: tuple[str, ...]
+) -> None:
+    base = {"SNODRA_SERVICE_NAME": "orders-service"}
+    assert getattr(Settings.from_env(base | {variable: text}), name) == value
+    assert getattr(Settings.from_env(base | {variable: "  "}), name) == getattr(Settings(service="s"), name)
+    for bad in refused:
+        with pytest.raises(ConfigurationError, match=variable):
+            Settings.from_env(base | {variable: bad})
+    # The field itself is checked too, naming the variable.
+    with pytest.raises(ConfigurationError, match=variable):
+        Settings(service="orders-service", **_fields(name, -1))
+    with pytest.raises(ConfigurationError, match=variable):
+        Settings(service="orders-service", **_fields(name, True))
+
+
+def test_the_sagas_switch_is_read() -> None:
+    base = {"SNODRA_SERVICE_NAME": "orders-service"}
+    assert Settings.from_env(base).sagas_enabled is True
+    assert Settings.from_env(base | {"SNODRA_SAGAS_ENABLED": "false"}).sagas_enabled is False
+    with pytest.raises(ConfigurationError, match="SNODRA_SAGAS_ENABLED"):
+        Settings.from_env(base | {"SNODRA_SAGAS_ENABLED": "maybe"})
+    with pytest.raises(ConfigurationError, match="SNODRA_SAGAS_ENABLED"):
+        Settings(service="orders-service", sagas_enabled=1)  # type: ignore[arg-type]
+
+
+def test_a_non_finite_duration_is_refused() -> None:
+    for name in ("saga_relay_poll_interval", "saga_relay_max_backoff", "deadline_lease", "external_call_lease"):
+        with pytest.raises(ConfigurationError, match=name):
+            Settings(service="orders-service", **_fields(name, float("inf")))
+
+
+def test_defaults_are_the_documented_ones() -> None:
+    from snodra._timings import DEFAULT_TIMINGS
+
+    s = Settings(service="orders-service")
+    assert s.subscription_prefix is None  # the service name
+    assert (s.sagas_enabled, s.saga_max_attempts) == (True, 5)
+    assert (s.saga_relay_poll_interval, s.saga_relay_lease, s.saga_relay_max_attempts) == (0.5, 30.0, 10)
+    assert (s.saga_relay_initial_backoff, s.saga_relay_max_backoff, s.saga_relay_send_timeout) == (1.0, 300.0, 60.0)
+    assert (s.deadline_poll_interval, s.deadline_lease, s.external_call_lease) == (1.0, 30.0, 300.0)
+    t = DEFAULT_TIMINGS
+    assert (t.saga_dispatch_poll, t.saga_dispatch_lease) == (0.5, 30.0)
+    assert (t.saga_stage_max_attempts, t.saga_dispatch_max_attempts, t.saga_notice_max_attempts) == (5, 10, 10)
+    assert (t.saga_dispatch_initial_backoff, t.saga_dispatch_max_backoff, t.saga_dispatch_send_timeout) == (
+        1.0,
+        300.0,
+        60.0,
+    )
+    assert (t.deadline_poll, t.deadline_lease, t.external_call_lease) == (1.0, 30.0, 300.0)
+
+
+def test_an_outbox_lease_at_or_below_45_seconds_is_refused() -> None:
+    from snodra._outbox import OUTBOX_SEND_TIMEOUT
+
+    assert OUTBOX_SEND_TIMEOUT == 45.0
+    for lease in (40.0, 44.9, 45.0):
+        _refused("SNODRA_OUTBOX_LEASE_MS", outbox_lease=lease)
+    assert Settings(service="orders-service", outbox_lease=45.001).outbox_lease == 45.001
+    base = {"SNODRA_SERVICE_NAME": "orders-service"}
+    for text in ("40001", "45000"):
+        with pytest.raises(ConfigurationError, match="SNODRA_OUTBOX_LEASE_MS"):
+            Settings.from_env(base | {"SNODRA_OUTBOX_LEASE_MS": text})
+    assert Settings.from_env(base | {"SNODRA_OUTBOX_LEASE_MS": "45001"}).outbox_lease == 45.001
+
+
+def test_the_subscription_prefix_is_read_and_not_blank() -> None:
+    base = {"SNODRA_SERVICE_NAME": "orders-service"}
+    s = Settings.from_env(base | {"SNODRA_EVENTS_SUBSCRIPTION_PREFIX": " orders-v2 "})
+    assert s.subscription_prefix == "orders-v2"
+    assert Settings.from_env(base | {"SNODRA_EVENTS_SUBSCRIPTION_PREFIX": "  "}).subscription_prefix is None
+    _refused("SNODRA_EVENTS_SUBSCRIPTION_PREFIX", subscription_prefix="  ")
+    _refused("SNODRA_EVENTS_SUBSCRIPTION_PREFIX", subscription_prefix=7)
+    assert Settings(service="orders-service", subscription_prefix=" orders-v3 ").subscription_prefix == "orders-v3"
+
+
+async def test_the_subscription_prefix_names_the_subscriptions(hub: Any) -> None:
+    from eventhelpers import OrderPlaced
+    from helpers import new_app, processors_of
+    from snodra import MemoryEventStore, MemoryStore
+    from snodra._eventstore import SubscriptionSpec
+
+    for prefix, expected in ((None, "orders-service.mail"), ("orders-v2", "orders-v2.mail")):
+        app = new_app(
+            hub, store=MemoryStore(), event_store=MemoryEventStore(), outbox_enabled=False, subscription_prefix=prefix
+        )
+
+        @app.event_handler(processor="mail")
+        async def in_mail(event: OrderPlaced) -> None:
+            pass
+
+        @app.event_handler
+        async def in_default(event: OrderPlaced) -> None:
+            pass
+
+        await app.start()
+        try:
+            processors = processors_of(app)
+            assert processors.consumer("mail").subscription == SubscriptionSpec(expected, "snodra.events")
+            default = expected.rsplit(".", 1)[0] + ".default"
+            assert processors.consumer("default").subscription == SubscriptionSpec(default, "snodra.events")
+        finally:
+            await app.shutdown()
+
+
+class _RelaySaga:
+    @saga_start("order_id")
+    async def started(self, event: _RelayStarted, ctx: SagaContext) -> None:
+        pass
+
+
+async def test_settings_reach_the_relay_and_the_scheduler(hub: Any) -> None:
+    from snodra import App, MemoryEventStore, MemoryStore
+
+    settings = Settings(
+        service="orders-service",
+        instance="i-1",
+        hubs=(hub.address,),
+        reconnect_backoff=(0.05, 0.2),
+        outbox_enabled=False,
+        saga_max_attempts=3,
+        saga_relay_poll_interval=0.3,
+        saga_relay_lease=20.0,
+        saga_relay_max_attempts=4,
+        saga_relay_initial_backoff=0.0,
+        saga_relay_max_backoff=7.0,
+        saga_relay_send_timeout=15.0,
+        deadline_poll_interval=2.0,
+        deadline_lease=12.0,
+        external_call_lease=90.0,
+    )
+    app = App(settings, store=MemoryStore(), event_store=MemoryEventStore())
+    app.saga("test.RelaySaga")(_RelaySaga)
+    await app.start()
+    try:
+        relay, scheduler, runtime = app._saga_dispatch, app._deadlines, app._saga_runtime
+        assert relay is not None
+        assert scheduler is not None
+        assert runtime is not None
+        t = relay._timings
+        assert (t.saga_dispatch_poll, t.saga_dispatch_lease, t.saga_dispatch_send_timeout) == (0.3, 20.0, 15.0)
+        assert (t.saga_dispatch_max_attempts, t.saga_notice_max_attempts) == (4, 4)
+        assert (t.saga_dispatch_initial_backoff, t.saga_dispatch_max_backoff) == (0.0, 7.0)
+        assert (scheduler._timings.deadline_poll, scheduler._timings.deadline_lease) == (2.0, 12.0)
+        assert runtime._timings.saga_stage_max_attempts == 3
+        assert app._external._timings.external_call_lease == 90.0
+    finally:
+        await app.shutdown()
+
+
+async def test_sagas_turned_off_are_not_run(hub: Any) -> None:
+    from helpers import new_app
+
+    app = new_app(hub, sagas_enabled=False)
+    app.saga("test.RelaySaga")(_RelaySaga)
+    await app.start()  # no store needed: the saga is not run
+    try:
+        assert (app._saga_runtime, app._saga_dispatch, app._deadlines, app._processors) == (None, None, None, None)
+    finally:
+        await app.shutdown()

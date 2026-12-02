@@ -62,9 +62,10 @@ PUBLISH_NEEDS_EVENT_STORE: Final = (
 """What publishing without an event store fails with."""
 
 
-def processor_subscription(service: str, processor: str) -> str:
-    """The name a processor's subscription has on the event store: ``<service>.<processor>``."""
-    return f"{service}.{processor}"
+def processor_subscription(prefix: str, processor: str) -> str:
+    """The name a processor's subscription has on the event store: ``<prefix>.<processor>``, the prefix being
+    ``Settings.subscription_prefix`` or else the service name."""
+    return f"{prefix}.{processor}"
 
 
 def processor_marker(processor: str, event_id: str) -> str:

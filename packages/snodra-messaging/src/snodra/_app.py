@@ -114,10 +114,9 @@ class App:
         self._relay: OutboxRelay | None = None
         # The processors' gauges as last sampled on the event loop: the export thread reads this tuple, nothing else.
         self._processor_gauges: tuple[ProcessorGauges, ...] = ()
-        # The status period is the app's own setting: the shipped timings as given, with it applied.
-        self._timings = (
-            replace(DEFAULT_TIMINGS, status_interval=settings.status_interval) if _timings is None else _timings
-        )
+        # The status period and the saga, deadline and external-call clocks are the app's own settings: the shipped
+        # timings with them applied (a test passes its own timings as given).
+        self._timings = _settings_timings(settings) if _timings is None else _timings
         if settings.tls is not None:
             _tls.check_ca(settings.tls)
         self._credentials = _credentials.build(
@@ -1048,6 +1047,11 @@ class App:
             raise RuntimeError("the app is already started")
         self._registry.close()
         self._events.close()
+        if not self._settings.sagas_enabled:
+            # Sagas turned off (SNODRA_SAGAS_ENABLED=false): a registered saga is not run and needs no store.
+            if self._sagas.definitions():
+                log.info("Sagas are turned off (sagas_enabled, SNODRA_SAGAS_ENABLED): the registered sagas do not run")
+            self._sagas = SagaModel(self._codec)
         self._sagas.close()
         self._sources_closed = True
         self._check_event_startup()
@@ -1190,7 +1194,7 @@ class App:
         if not self._events.processors() and not self._sagas.definitions():
             return None
         return Processors(
-            service=self._settings.service,
+            service=self._settings.subscription_prefix or self._settings.service,
             store=self._store,
             events=self._event_store,
             registry=self._events,
@@ -1467,3 +1471,24 @@ class App:
     def _connections(self) -> list[HubConnection]:
         """The hub connections (for tests)."""
         return list(self._pool.connections)
+
+
+def _settings_timings(settings: Settings) -> Timings:
+    """The shipped timings with the settings' own clocks applied: the status period, the saga stage's attempts, the
+    dispatch relay (its attempts also bound a failure notice's deliveries), the deadline scheduler and the external-call
+    lease."""
+    return replace(
+        DEFAULT_TIMINGS,
+        status_interval=settings.status_interval,
+        saga_stage_max_attempts=settings.saga_max_attempts,
+        saga_dispatch_poll=settings.saga_relay_poll_interval,
+        saga_dispatch_lease=settings.saga_relay_lease,
+        saga_dispatch_max_attempts=settings.saga_relay_max_attempts,
+        saga_notice_max_attempts=settings.saga_relay_max_attempts,
+        saga_dispatch_initial_backoff=settings.saga_relay_initial_backoff,
+        saga_dispatch_max_backoff=settings.saga_relay_max_backoff,
+        saga_dispatch_send_timeout=settings.saga_relay_send_timeout,
+        deadline_poll=settings.deadline_poll_interval,
+        deadline_lease=settings.deadline_lease,
+        external_call_lease=settings.external_call_lease,
+    )

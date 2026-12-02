@@ -36,10 +36,11 @@ import json
 import logging
 import math
 import os
+import re
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, suppress
 from contextvars import Token
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
@@ -178,8 +179,8 @@ class MongoConfig:
             "failed_retention",
         ):
             value = getattr(self, name)
-            if not math.isfinite(value) or value < 0:
-                raise ValueError(f"the MongoDB message store needs a finite, non-negative {name}, has {value!r}")
+            if not math.isfinite(value) or value <= 0:
+                raise ValueError(f"the MongoDB message store needs a finite, positive {name}, has {value!r}")
             if math.floor(value) > MAX_TTL_SECONDS:
                 raise ValueError(
                     f"the MongoDB message store needs a {name} of at most {MAX_TTL_SECONDS} s, has {value!r}"
@@ -187,15 +188,58 @@ class MongoConfig:
         object.__setattr__(self, "url", url)
         object.__setattr__(self, "database", database)
 
+    def __repr__(self) -> str:
+        # The connection string may carry a password anywhere in it: only its scheme is shown.
+        shown = ", ".join(
+            f"{f.name}={_redacted_url(self.url) if f.name == 'url' else getattr(self, f.name)!r}" for f in fields(self)
+        )
+        return f"MongoConfig({shown})"
+
     @classmethod
     def from_env(cls) -> MongoConfig:
-        """The config from the environment: ``SNODRA_STORE_MONGO_URI`` (required unless the store is given a client)
-        and ``SNODRA_STORE_MONGO_DATABASE`` (required). The retentions keep their defaults; set them on the returned
-        value."""
+        """The config from the environment: ``SNODRA_STORE_MONGO_URI`` (required unless the store is given a client),
+        ``SNODRA_STORE_MONGO_DATABASE`` (required) and the retentions in milliseconds, each a positive integer:
+        ``SNODRA_OUTBOX_RETENTION_MS``, ``SNODRA_IDEMPOTENCY_RETENTION_MS``, ``SNODRA_EXTERNAL_CALLS_RETENTION_MS``,
+        ``SNODRA_SAGAS_ENDED_RETENTION_MS``, ``SNODRA_SAGAS_DISPATCH_RETENTION_MS``,
+        ``SNODRA_SAGAS_FAILED_RETENTION_MS``
+        and ``SNODRA_DEADLINES_RETENTION_MS``. A blank variable keeps the default; a value that does not read raises
+        ``ValueError`` naming the variable."""
+        retentions: dict[str, Any] = {}
+        for name, variable in RETENTION_VARIABLES:
+            text = os.environ.get(variable, "").strip()
+            if text:
+                if not re.fullmatch(r"[0-9]+", text) or int(text) < 1:
+                    raise ValueError(f"{variable} must be a positive number of milliseconds, got {text!r}")
+                retentions[name] = int(text) / 1000
         return cls(
             url=os.environ.get("SNODRA_STORE_MONGO_URI", "").strip(),
             database=os.environ.get("SNODRA_STORE_MONGO_DATABASE", "").strip(),
+            **retentions,
         )
+
+
+RETENTION_VARIABLES: Final = (
+    ("outbox_retention", "SNODRA_OUTBOX_RETENTION_MS"),
+    ("processed_retention", "SNODRA_IDEMPOTENCY_RETENTION_MS"),
+    ("external_call_retention", "SNODRA_EXTERNAL_CALLS_RETENTION_MS"),
+    ("saga_ended_retention", "SNODRA_SAGAS_ENDED_RETENTION_MS"),
+    ("saga_dispatch_retention", "SNODRA_SAGAS_DISPATCH_RETENTION_MS"),
+    ("failed_retention", "SNODRA_SAGAS_FAILED_RETENTION_MS"),
+    ("deadline_retention", "SNODRA_DEADLINES_RETENTION_MS"),
+)
+"""The retention fields of :class:`MongoConfig` and the variables :meth:`MongoConfig.from_env` reads them from."""
+
+
+def _redacted_url(url: str) -> str:
+    """What a printed config shows of a connection string: ``scheme://<hidden>`` when it starts with a plain scheme,
+    else ``<hidden>`` (empty stays empty). Nothing past the scheme is parsed, so no shape of it can leak a password."""
+    if not url:
+        return ""
+    match = _SCHEME.match(url)
+    return f"{match.group(1)}://<hidden>" if match else "<hidden>"
+
+
+_SCHEME: Final = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*)://")
 
 
 @dataclass(slots=True)

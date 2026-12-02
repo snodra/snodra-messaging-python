@@ -302,13 +302,10 @@ library does there. Where an entry is settled, its behaviour is this library's r
   the event store and marks it sent once accepted; `message-store-add-ons.md` (Outbox) says a lease holds a batch and
   that a failed attempt keeps the entry pending. Neither says how long one publish may take, how much of the lease a
   batch must leave free for a send, nor what happens to a publish that never answers.
-- **Other Snodra libraries:** they differ. The Kotlin outbox publisher waits 45 s for one publish and refuses a lease
-  no longer than that (`snodra-messaging@64dde1e:snodra-messaging/src/main/kotlin/com/damoreira/snodra/messaging/events/OutboxPublisher.kt:197`,
-  the check at line 65, the batch deadline at line 85); the Rust relay waits 40 s (`OUTBOX_SEND_TIMEOUT`).
 - **This library:** `snodra/_outbox.py` (`OUTBOX_SEND_TIMEOUT`, `OutboxRelay.relay_once`). One publish that has not
-  answered within 40 s counts as a failed attempt; a batch stops starting a send once its lease has less than a send
-  left (the next poll claims again and renews the lease); a `Settings.outbox_lease` of 40 s or less is refused when the
-  settings are built, naming `SNODRA_OUTBOX_LEASE_MS`. The relay follows the Rust reference's 40 s.
+  answered within 45 s counts as a failed attempt; a batch stops starting a send once its lease has less than a send
+  left (the next poll claims again and renews the lease); a `Settings.outbox_lease` of 45 s or less is refused when the
+  settings are built, naming `SNODRA_OUTBOX_LEASE_MS`.
 - **Question:** open: should the specification name the send timeout and the lease margin, or leave them to each
   library? Recommend naming both once, so an add-on's event store can size its own timeout below the library's.
 - **Wire change:** no.
@@ -592,7 +589,7 @@ library does there. Where an entry is settled, its behaviour is this library's r
   what a sub-second or oversized retention becomes, nor whether a store refuses one.
 - **This library:** `snodra_mongo/mongo.py` (`_ttl_seconds`). A positive retention is floored to whole seconds, so
   90.9 s becomes 90 and 0.5 s becomes 0 (the TTL monitor may then expire the document at once); a zero or negative
-  retention is 0; a retention beyond `2**31 - 1` seconds is refused when the config is built.
+  retention, and one beyond `2**31 - 1` seconds, is refused when the config is built.
 - **Question:** open: should the specification define the floor, or require whole-second retentions and refuse a
   fraction? Recommend the floor: a fraction is a configuration mistake, but refusing it would make a database shared
   with another instance whose retention is whole seconds fail for a value MongoDB never sees.

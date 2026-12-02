@@ -736,3 +736,67 @@ def test_the_config_needs_a_database_and_a_store_needs_a_url_without_a_client() 
     assert MongoConfig(url=" ", database="orders").url == ""
     with pytest.raises(ValueError, match="connection string"):
         MongoStore(MongoConfig(url=" ", database="orders"))
+
+
+_RETENTION_VARIABLES = (
+    ("SNODRA_OUTBOX_RETENTION_MS", "outbox_retention"),
+    ("SNODRA_IDEMPOTENCY_RETENTION_MS", "processed_retention"),
+    ("SNODRA_EXTERNAL_CALLS_RETENTION_MS", "external_call_retention"),
+    ("SNODRA_SAGAS_ENDED_RETENTION_MS", "saga_ended_retention"),
+    ("SNODRA_SAGAS_DISPATCH_RETENTION_MS", "saga_dispatch_retention"),
+    ("SNODRA_SAGAS_FAILED_RETENTION_MS", "failed_retention"),
+    ("SNODRA_DEADLINES_RETENTION_MS", "deadline_retention"),
+)
+
+
+@pytest.mark.parametrize(("variable", "name"), _RETENTION_VARIABLES)
+def test_the_retention_variables_are_read(monkeypatch: pytest.MonkeyPatch, variable: str, name: str) -> None:
+    monkeypatch.setenv("SNODRA_STORE_MONGO_URI", "mongodb://db:27017/")
+    monkeypatch.setenv("SNODRA_STORE_MONGO_DATABASE", "orders")
+    default = getattr(MongoConfig(url="", database="orders"), name)
+    monkeypatch.setenv(variable, " ")
+    assert getattr(MongoConfig.from_env(), name) == default
+    monkeypatch.setenv(variable, "90500")
+    assert getattr(MongoConfig.from_env(), name) == 90.5
+    for bad in ("0", "-1", "1.5", "a week"):
+        monkeypatch.setenv(variable, bad)
+        with pytest.raises(ValueError, match=variable):
+            MongoConfig.from_env()
+
+
+@pytest.mark.parametrize(("variable", "name"), _RETENTION_VARIABLES)
+def test_every_retention_must_be_positive(variable: str, name: str) -> None:
+    for value in (0.0, -1.0):
+        with pytest.raises(ValueError, match=f"positive {name}"):
+            MongoConfig(url="", database="orders", **dict[str, Any]({name: value}))
+
+
+# (connection string, the secret it carries or None, what a printed config shows of it)
+_URL_SHAPES = (
+    ("postgres://orders:s3cret@db:5432/orders", "s3cret", "postgres://<hidden>"),
+    ("postgres://orders@db/orders?password=s3cret", "s3cret", "postgres://<hidden>"),
+    ("postgres:///orders?host=/run/pg&password=s3cret", "s3cret", "postgres://<hidden>"),
+    ("mongodb://db/?tls=true&tlsCertificateKeyFilePassword=s3cret", "s3cret", "mongodb://<hidden>"),
+    ("mongodb+srv://orders:s3cret@cluster.example.test/", "s3cret", "mongodb+srv://<hidden>"),
+    ("mysql://orders:s3/cret@db/orders", "s3/cret", "mysql://<hidden>"),
+    ("orders:s3cret@tcp(db:3306)/orders?x=a://b", "s3cret", "<hidden>"),
+    ("host=db user=orders password=s3cret dbname=orders", "s3cret", "<hidden>"),
+    ("mysql://orders:p@ss@db/orders", "p@ss", "mysql://<hidden>"),
+    ("mysql://orders:p%40ss@db/orders", "p%40ss", "mysql://<hidden>"),
+    ("orders:s3cret@unix(/run/mysqld.sock)/orders", "s3cret", "<hidden>"),
+    ("mongodb://db:27017/", None, "mongodb://<hidden>"),
+    ("://s3cret", "s3cret", "<hidden>"),
+    ("user@host://s3cret", "s3cret", "<hidden>"),
+    ("1db://s3cret", "s3cret", "<hidden>"),
+)
+
+
+@pytest.mark.parametrize(("url", "secret", "shown"), _URL_SHAPES)
+def test_a_config_never_shows_what_the_url_could_hide(url: str, secret: str | None, shown: str) -> None:
+    config = MongoConfig(url=url, database="orders")
+    for text in (repr(config), str(config), f"{config}", f"{config!r}"):
+        assert f"url={shown!r}" in text
+        assert "database='orders'" in text
+        if secret is not None:
+            assert secret not in text
+    assert "url=''" in repr(MongoConfig(url="", database="orders"))

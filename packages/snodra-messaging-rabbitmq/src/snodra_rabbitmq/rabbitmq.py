@@ -17,7 +17,8 @@ The layout on the wire is the one every Snodra library writes
 - the partition is the stream clients' hash routing: murmur3 x86_32 of the routing key's UTF-8
   bytes (the event's key, else its id), seed 104729, taken unsigned, modulo the partitions in the
   broker's order;
-- a processor's subscription is the consumer name ``<service>.<processor>`` on every partition,
+- a processor's subscription is the consumer name ``<prefix>.<processor>`` (the prefix is the
+  core's ``Settings.subscription_prefix``, the service name by default) on every partition,
   with ``single-active-consumer=true``, ``name``, ``super-stream=<source>`` (absent on a plain
   stream) and ``snodra-member=<a random id per instance>``;
 - the offset stored per partition under the consumer name is the next offset to read (the
@@ -59,7 +60,7 @@ import urllib.parse
 import urllib.request
 from collections import deque
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from functools import cmp_to_key
 from typing import Any, Final
 
@@ -138,8 +139,21 @@ PORT_VARIABLE: Final = "SNODRA_RABBITMQ_PORT"
 VIRTUAL_HOST_VARIABLE: Final = "SNODRA_RABBITMQ_VIRTUAL_HOST"
 USERNAME_VARIABLE: Final = "SNODRA_RABBITMQ_USERNAME"
 PASSWORD_VARIABLE: Final = "SNODRA_RABBITMQ_PASSWORD"
+PASSWORD_FILE_VARIABLE: Final = "SNODRA_RABBITMQ_PASSWORD_FILE"
 TLS_VARIABLE: Final = "SNODRA_RABBITMQ_TLS"
+TLS_CA_FILE_VARIABLE: Final = "SNODRA_RABBITMQ_TLS_CA_FILE"
+LOAD_BALANCER_VARIABLE: Final = "SNODRA_RABBITMQ_LOAD_BALANCER"
+OFFSET_STORE_MESSAGES_VARIABLE: Final = "SNODRA_RABBITMQ_OFFSET_STORE_MESSAGES"
+OFFSET_STORE_INTERVAL_VARIABLE: Final = "SNODRA_RABBITMQ_OFFSET_STORE_INTERVAL_MS"
+CONFIRM_TIMEOUT_VARIABLE: Final = "SNODRA_RABBITMQ_CONFIRM_TIMEOUT_MS"
 MANAGEMENT_URL_VARIABLE: Final = "SNODRA_RABBITMQ_MANAGEMENT_URL"
+MANAGEMENT_USERNAME_VARIABLE: Final = "SNODRA_RABBITMQ_MANAGEMENT_USERNAME"
+MANAGEMENT_PASSWORD_VARIABLE: Final = "SNODRA_RABBITMQ_MANAGEMENT_PASSWORD"
+MANAGEMENT_PASSWORD_FILE_VARIABLE: Final = "SNODRA_RABBITMQ_MANAGEMENT_PASSWORD_FILE"
+MANAGEMENT_CA_FILE_VARIABLE: Final = "SNODRA_RABBITMQ_MANAGEMENT_CA_FILE"
+
+LOAD_BALANCER_TRIES: Final = 32
+"""How many connections through a load balancer are tried to land on one node."""
 
 _ACCESS_REFUSED: Final = 16
 _FRAME_TOO_LARGE: Final = 14
@@ -176,8 +190,14 @@ class RabbitMQConfig:
 
     ``hosts`` are ``host`` or ``host:port`` entries tried in order; a host without a port uses
     :attr:`port`. :meth:`from_env` reads the same ``SNODRA_RABBITMQ_*`` settings the other
-    official add-ons read. ``management_url`` is the management API's root without credentials;
-    setting it declares ``replay``. The management login defaults to the stream user's.
+    official add-ons read. ``password_file`` wins over ``password``; the store reads it once, when it
+    is built. TLS needs ``tls_ca_file``, the CA the nodes are verified against (without TLS it is
+    ignored). ``load_balancer`` says the hosts are a load balancer: a connection to a node is opened
+    through them until it lands on that node. ``management_url`` is the management API's root
+    without credentials; setting it declares ``replay``. The management login defaults to the
+    stream user's; ``management_password_file`` wins over ``management_password``, and
+    ``management_ca_file`` verifies an ``https`` API; both files are read only with a
+    ``management_url``. A printed config shows no password.
     """
 
     hosts: tuple[str, ...] = (DEFAULT_HOST,)
@@ -186,11 +206,15 @@ class RabbitMQConfig:
     virtual_host: str = "/"
     username: str = "guest"
     password: str = "guest"
+    password_file: str | None = None
     tls: bool = False
     tls_ca_file: str | None = None
+    load_balancer: bool = False
     management_url: str | None = None
     management_username: str | None = None
     management_password: str | None = None
+    management_password_file: str | None = None
+    management_ca_file: str | None = None
     management_timeout: float = 5.0
     confirm_timeout: float = 30.0
     request_timeout: float = 10.0
@@ -208,26 +232,54 @@ class RabbitMQConfig:
             raise Invalid(f"the RabbitMQ port must be 0 to 65535, got {self.port}")
         if not self.virtual_host:
             self.virtual_host = "/"
+        self.password_file = _blank_none(self.password_file)
+        self.tls_ca_file = _blank_none(self.tls_ca_file)
+        self.management_password_file = _blank_none(self.management_password_file)
+        self.management_ca_file = _blank_none(self.management_ca_file)
+        if self.tls and self.tls_ca_file is None:
+            raise Invalid(
+                f"RabbitMQ TLS ({TLS_VARIABLE}) needs tls_ca_file ({TLS_CA_FILE_VARIABLE}): the nodes are verified "
+                "against it, never trusted unverified"
+            )
         if self.management_url is not None:
             self.management_url = self.management_url.strip().rstrip("/") or None
             if self.management_url is not None and not self.management_url.startswith(("http://", "https://")):
-                raise Invalid(f"the management URL {self.management_url!r} is not http or https")
+                raise Invalid(
+                    f"the management URL {self.management_url!r} ({MANAGEMENT_URL_VARIABLE}) is not http or https"
+                )
         if self.management_timeout <= 0:
             raise Invalid(f"the management timeout must be positive, got {self.management_timeout}")
         if self.confirm_timeout <= 0:
-            raise Invalid(f"the confirm timeout must be positive, got {self.confirm_timeout}")
+            raise Invalid(
+                f"the confirm timeout ({CONFIRM_TIMEOUT_VARIABLE}) must be positive, got {self.confirm_timeout}"
+            )
         if self.request_timeout <= 0:
             raise Invalid(f"the request timeout must be positive, got {self.request_timeout}")
         if self.offset_store_messages < 1:
-            raise Invalid(f"the offset store messages must be at least 1, got {self.offset_store_messages}")
+            raise Invalid(
+                f"the offset store messages ({OFFSET_STORE_MESSAGES_VARIABLE}) must be at least 1, "
+                f"got {self.offset_store_messages}"
+            )
         if self.offset_store_interval <= 0:
-            raise Invalid(f"the offset store interval must be positive, got {self.offset_store_interval}")
+            raise Invalid(
+                f"the offset store interval ({OFFSET_STORE_INTERVAL_VARIABLE}) must be positive, "
+                f"got {self.offset_store_interval}"
+            )
         if self.status_refresh <= 0:
             raise Invalid(f"the status refresh must be positive, got {self.status_refresh}")
         if self.frame_max < 1:
             raise Invalid(f"the frame max must be at least 1, got {self.frame_max}")
         if self.heartbeat < 0:
             raise Invalid(f"the heartbeat must not be negative, got {self.heartbeat}")
+
+    def __repr__(self) -> str:
+        shown = ", ".join(
+            f"{f.name}=<hidden>"
+            if f.name == "password" or (f.name == "management_password" and self.management_password is not None)
+            else f"{f.name}={getattr(self, f.name)!r}"
+            for f in fields(self)
+        )
+        return f"RabbitMQConfig({shown})"
 
     @property
     def stream_port(self) -> int:
@@ -243,7 +295,7 @@ class RabbitMQConfig:
 
     @property
     def management_password_value(self) -> str:
-        """The management API's password (the stream password when none is configured)."""
+        """The management API's password as configured (the stream password when none is), not read from a file."""
         return self.management_password if self.management_password is not None else self.password
 
     @classmethod
@@ -253,33 +305,55 @@ class RabbitMQConfig:
         Reads ``SNODRA_RABBITMQ_HOSTS`` (comma-separated, default ``rabbitmq``),
         ``SNODRA_RABBITMQ_PORT`` (default 5552, or 5551 with TLS), ``SNODRA_RABBITMQ_VIRTUAL_HOST``
         (default ``/``), ``SNODRA_RABBITMQ_USERNAME`` and ``SNODRA_RABBITMQ_PASSWORD`` (default
-        ``guest``), ``SNODRA_RABBITMQ_TLS`` (default false) and ``SNODRA_RABBITMQ_MANAGEMENT_URL``
-        (no default: without it the store declares no ``replay``).
+        ``guest``), ``SNODRA_RABBITMQ_PASSWORD_FILE`` (wins over the password),
+        ``SNODRA_RABBITMQ_TLS`` (default false) and ``SNODRA_RABBITMQ_TLS_CA_FILE`` (required with
+        TLS), ``SNODRA_RABBITMQ_LOAD_BALANCER`` (default false),
+        ``SNODRA_RABBITMQ_OFFSET_STORE_MESSAGES`` (default 10000),
+        ``SNODRA_RABBITMQ_OFFSET_STORE_INTERVAL_MS`` (default 5000),
+        ``SNODRA_RABBITMQ_CONFIRM_TIMEOUT_MS`` (default 30000), ``SNODRA_RABBITMQ_MANAGEMENT_URL``
+        (no default: without it the store declares no ``replay``) and the management API's
+        ``SNODRA_RABBITMQ_MANAGEMENT_USERNAME``, ``_PASSWORD``, ``_PASSWORD_FILE`` and ``_CA_FILE``.
+        A value that does not read raises :class:`~snodra.Invalid` naming its variable.
         """
         hosts = tuple(part.strip() for part in os.getenv(HOSTS_VARIABLE, "").split(",") if part.strip())
         port_text = os.getenv(PORT_VARIABLE, "").strip()
-        try:
-            port = int(port_text) if port_text else 0
-        except ValueError as error:
-            raise Invalid(f"{PORT_VARIABLE} is not a port: {port_text!r}") from error
+        port = 0
+        if port_text:
+            if not port_text.isascii() or not port_text.isdigit() or not 1 <= int(port_text) <= 65535:
+                raise Invalid(f"{PORT_VARIABLE} is not a port: {port_text!r}")
+            port = int(port_text)
         password = os.getenv(PASSWORD_VARIABLE)
+        bounds: dict[str, Any] = {}
+        if (text := _env_text(OFFSET_STORE_MESSAGES_VARIABLE)) is not None:
+            bounds["offset_store_messages"] = _env_positive(OFFSET_STORE_MESSAGES_VARIABLE, text)
+        if (text := _env_text(OFFSET_STORE_INTERVAL_VARIABLE)) is not None:
+            bounds["offset_store_interval"] = _env_positive(OFFSET_STORE_INTERVAL_VARIABLE, text) / 1000
+        if (text := _env_text(CONFIRM_TIMEOUT_VARIABLE)) is not None:
+            bounds["confirm_timeout"] = _env_positive(CONFIRM_TIMEOUT_VARIABLE, text) / 1000
         return cls(
             hosts=hosts or (DEFAULT_HOST,),
             port=port,
             virtual_host=os.getenv(VIRTUAL_HOST_VARIABLE, "").strip() or "/",
             username=os.getenv(USERNAME_VARIABLE, "").strip() or "guest",
             password="guest" if password is None else password,
+            password_file=_env_text(PASSWORD_FILE_VARIABLE),
             tls=_env_bool(TLS_VARIABLE),
-            management_url=os.getenv(MANAGEMENT_URL_VARIABLE, "").strip() or None,
+            tls_ca_file=_env_text(TLS_CA_FILE_VARIABLE),
+            load_balancer=_env_bool(LOAD_BALANCER_VARIABLE),
+            management_url=_env_text(MANAGEMENT_URL_VARIABLE),
+            management_username=_env_text(MANAGEMENT_USERNAME_VARIABLE),
+            management_password=os.getenv(MANAGEMENT_PASSWORD_VARIABLE) or None,
+            management_password_file=_env_text(MANAGEMENT_PASSWORD_FILE_VARIABLE),
+            management_ca_file=_env_text(MANAGEMENT_CA_FILE_VARIABLE),
+            **bounds,
         )
 
     def ssl_context(self) -> ssl.SSLContext | None:
-        """The TLS configuration, or ``None`` without TLS. The system roots verify a server; a
-        ``tls_ca_file`` replaces them."""
+        """The TLS configuration, or ``None`` without TLS: the nodes are verified against
+        ``tls_ca_file`` (PEM), read here."""
         if not self.tls:
             return None
-        context = ssl.create_default_context(cafile=self.tls_ca_file)
-        return context
+        return _ca_context(self.tls_ca_file, TLS_CA_FILE_VARIABLE)
 
     def address_of(self, host: str) -> tuple[str, int]:
         """``host`` as ``(host, port)``, with :attr:`stream_port` when it names none."""
@@ -295,6 +369,46 @@ class RabbitMQConfig:
         if separator and maybe_port.isdigit() and ":" not in name:
             return name, int(maybe_port)
         return host, self.stream_port
+
+
+def _env_text(name: str) -> str | None:
+    return os.getenv(name, "").strip() or None
+
+
+def _env_positive(name: str, text: str) -> int:
+    if not text.isascii() or not text.isdigit() or int(text) < 1:
+        raise Invalid(f"{name} must be a positive integer, got {text!r}")
+    return int(text)
+
+
+def _blank_none(value: str | None) -> str | None:
+    return None if value is None or not value.strip() else value.strip()
+
+
+def _ca_context(ca_file: str | None, variable: str) -> ssl.SSLContext:
+    """A client context (TLS 1.2 or later) verifying against ``ca_file``; :class:`~snodra.Invalid` naming the setting
+    for a file that is not a readable PEM bundle."""
+    try:
+        context = ssl.create_default_context(cafile=ca_file)
+    except (OSError, ssl.SSLError) as error:
+        raise Invalid(f"{variable} {ca_file} cannot be used as a CA: {error}") from None
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    return context
+
+
+def _secret(value: str, file: str | None, variable: str) -> str:
+    """``file``'s content trimmed at both ends when it is set, else ``value``. A file that cannot be read, is not UTF-8
+    or is empty raises :class:`~snodra.Invalid` naming the setting and the file, never its content."""
+    if file is None:
+        return value
+    try:
+        with open(file, encoding="utf-8") as handle:
+            content = handle.read().strip()
+    except (OSError, UnicodeDecodeError) as error:
+        raise Invalid(f"{variable} {file} cannot be read: {type(error).__name__}") from None
+    if not content:
+        raise Invalid(f"{variable} {file} is empty: it must hold the password")
+    return content
 
 
 def _env_bool(name: str) -> bool:
@@ -382,6 +496,8 @@ class RabbitMQEventStore:
     def __init__(self, config: RabbitMQConfig | None = None) -> None:
         self._config = config if config is not None else RabbitMQConfig.from_env()
         self._ssl = self._config.ssl_context()
+        # The password files are read once, here: a file that cannot be used fails the store's construction.
+        self._password = _secret(self._config.password, self._config.password_file, PASSWORD_FILE_VARIABLE)
         self._closed = False
         self._seed: Client | None = None
         self._seed_lock = asyncio.Lock()
@@ -391,17 +507,27 @@ class RabbitMQEventStore:
         self._publishers: dict[tuple[str, int], _PublisherConnection] = {}
         self._next_publishing_id = 1
         self._live: set[tuple[str, str, str]] = set()
-        self._management = (
-            _Management(
+        self._management: _Management | None = None
+        if self._config.management_url is not None:
+            management_password = (
+                self._password if self._config.management_password is None else self._config.management_password
+            )
+            self._management = _Management(
                 self._config.management_url,
                 self._config.management_user,
-                self._config.management_password_value,
+                _secret(
+                    management_password,
+                    self._config.management_password_file,
+                    MANAGEMENT_PASSWORD_FILE_VARIABLE,
+                ),
                 self._config.virtual_host,
                 self._config.management_timeout,
+                context=(
+                    None
+                    if self._config.management_ca_file is None
+                    else _ca_context(self._config.management_ca_file, MANAGEMENT_CA_FILE_VARIABLE)
+                ),
             )
-            if self._config.management_url is not None
-            else None
-        )
 
     @property
     def config(self) -> RabbitMQConfig:
@@ -571,19 +697,48 @@ class RabbitMQEventStore:
                 with contextlib.suppress(Exception):
                     await self._seed.close()
                 self._seed = None
-            last: Exception | None = None
-            for host in self._config.hosts:
-                address = self._config.address_of(host)
-                try:
-                    self._seed = await self._dial(address)
-                    return self._seed
-                except asyncio.CancelledError:
-                    raise
-                except Exception as error:
-                    last = error
-            raise Failed(f"rabbitmq: no host answered: {last}")
+            self._seed = await self._through_hosts(name=STORE_CONNECTION, closed=None)
+            return self._seed
 
     async def _dial(
+        self,
+        address: tuple[str, int],
+        *,
+        name: str = STORE_CONNECTION,
+        closed: Callable[[Any], Any] | None = None,
+    ) -> Client:
+        """A connection to the node ``address`` (a stream's leader as the broker advertises it). Behind a load
+        balancer (:attr:`RabbitMQConfig.load_balancer`) it is opened through the configured hosts until it lands on
+        that node, as the broker's advertised host and port say, :data:`LOAD_BALANCER_TRIES` times at most."""
+        if not self._config.load_balancer:
+            return await self._connect(address, name=name, closed=closed)
+        wanted = (address[0], str(address[1]))
+        for _ in range(LOAD_BALANCER_TRIES):
+            client = await self._through_hosts(name=name, closed=closed)
+            properties = client.server_properties or {}
+            landed = (properties.get("advertised_host"), properties.get("advertised_port"))
+            if landed == wanted:
+                return client
+            with contextlib.suppress(Exception):
+                await client.close()
+        raise Failed(
+            f"rabbitmq: the load balancer did not reach the node {address[0]}:{address[1]} "
+            f"in {LOAD_BALANCER_TRIES} tries"
+        )
+
+    async def _through_hosts(self, *, name: str, closed: Callable[[Any], Any] | None) -> Client:
+        """A connection to the first configured host that answers."""
+        last: Exception | None = None
+        for host in self._config.hosts:
+            try:
+                return await self._connect(self._config.address_of(host), name=name, closed=closed)
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                last = error
+        raise Failed(f"rabbitmq: no host answered: {last}")
+
+    async def _connect(
         self,
         address: tuple[str, int],
         *,
@@ -602,7 +757,7 @@ class RabbitMQEventStore:
         try:
             async with asyncio.timeout(self._config.request_timeout):
                 await client.start()
-                await client.authenticate(self._config.virtual_host, self._config.username, self._config.password)
+                await client.authenticate(self._config.virtual_host, self._config.username, self._password)
         except TimeoutError as error:
             with contextlib.suppress(Exception):
                 await client.close()
@@ -1664,12 +1819,22 @@ class _Management:
     """The RabbitMQ management API, asked who reads a subscription (the stream protocol cannot
     list consumers)."""
 
-    def __init__(self, url: str, username: str, password: str, vhost: str, timeout: float) -> None:
+    def __init__(
+        self,
+        url: str,
+        username: str,
+        password: str,
+        vhost: str,
+        timeout: float,
+        *,
+        context: ssl.SSLContext | None = None,
+    ) -> None:
         self._url = (url or "").rstrip("/")
         self._username = username
         self._password = password
         self._vhost = vhost
         self._timeout = timeout
+        self._context = context
 
     async def members(self, name: str, streams: Sequence[str]) -> list[str]:
         # TODO(spec-gap): SG-40
@@ -1706,7 +1871,7 @@ class _Management:
         credentials = base64.b64encode(f"{self._username}:{self._password}".encode()).decode()
         request.add_header("Authorization", "Basic " + credentials)
         try:
-            with urllib.request.urlopen(request, timeout=self._timeout) as response:
+            with urllib.request.urlopen(request, timeout=self._timeout, context=self._context) as response:
                 if not 200 <= response.status <= 299:
                     raise Failed(f"rabbitmq: the management API ({self._url}): HTTP {response.status}")
                 data = response.read(_MAX_MANAGEMENT_ANSWER + 1)
@@ -1781,18 +1946,29 @@ CAPABILITIES: Final = _CAPABILITIES
 
 __all__ = [
     "CAPABILITIES",
+    "CONFIRM_TIMEOUT_VARIABLE",
     "CONTENT_TYPE",
     "DEFAULT_HOST",
     "DEFAULT_PORT",
     "DEFAULT_TLS_PORT",
     "HOSTS_VARIABLE",
     "KEY_ANNOTATION",
+    "LOAD_BALANCER_TRIES",
+    "LOAD_BALANCER_VARIABLE",
+    "MANAGEMENT_CA_FILE_VARIABLE",
+    "MANAGEMENT_PASSWORD_FILE_VARIABLE",
+    "MANAGEMENT_PASSWORD_VARIABLE",
     "MANAGEMENT_URL_VARIABLE",
+    "MANAGEMENT_USERNAME_VARIABLE",
     "MEMBER_PROPERTY",
     "NAME",
+    "OFFSET_STORE_INTERVAL_VARIABLE",
+    "OFFSET_STORE_MESSAGES_VARIABLE",
+    "PASSWORD_FILE_VARIABLE",
     "PASSWORD_VARIABLE",
     "PORT_VARIABLE",
     "STORE_CONNECTION",
+    "TLS_CA_FILE_VARIABLE",
     "TLS_VARIABLE",
     "USERNAME_VARIABLE",
     "VIRTUAL_HOST_VARIABLE",

@@ -186,9 +186,9 @@ DEFAULT_TIMINGS: Final = Timings(
     saga_stage_max_attempts=5,
     saga_stage_initial_backoff=0.2,
     saga_stage_max_backoff=5.0,
-    saga_dispatch_poll=0.2,
+    saga_dispatch_poll=0.5,
     saga_dispatch_batch=100,
-    saga_dispatch_lease=60.0,
+    saga_dispatch_lease=30.0,
     saga_dispatch_max_attempts=10,
     saga_dispatch_initial_backoff=1.0,
     saga_dispatch_max_backoff=300.0,
@@ -199,4 +199,4 @@ DEFAULT_TIMINGS: Final = Timings(
     deadline_lease=30.0,
     external_call_lease=300.0,
 )
-"""The shipped timings."""
+"""The shipped timings; an app applies its settings' saga, deadline and external-call values to them."""

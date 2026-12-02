@@ -101,7 +101,7 @@ def test_a_config_needs_a_url_a_pool_of_two_and_a_known_driver() -> None:
         SqlConfig(url="postgres://u@h/db", driver="sqlite")
     with pytest.raises(ValueError, match="cannot tell the database"):
         SqlConfig(url="sqlite:///tmp/db")
-    with pytest.raises(ValueError, match="non-negative outbox_retention"):
+    with pytest.raises(ValueError, match="positive outbox_retention"):
         SqlConfig(url="postgres://u@h/db", outbox_retention=-1)
 
 
@@ -231,3 +231,94 @@ async def test_a_partial_mysql_schema_is_completed_by_a_retry(
             assert await store._fetchval(conn, "SELECT COUNT(*) AS n FROM snodra_schema") == 1
     finally:
         await store.close()
+
+
+_RETENTION_VARIABLES = (
+    ("SNODRA_OUTBOX_RETENTION_MS", "outbox_retention"),
+    ("SNODRA_IDEMPOTENCY_RETENTION_MS", "processed_retention"),
+    ("SNODRA_EXTERNAL_CALLS_RETENTION_MS", "external_call_retention"),
+    ("SNODRA_SAGAS_ENDED_RETENTION_MS", "saga_ended_retention"),
+    ("SNODRA_SAGAS_DISPATCH_RETENTION_MS", "saga_dispatch_retention"),
+    ("SNODRA_SAGAS_FAILED_RETENTION_MS", "failed_retention"),
+    ("SNODRA_DEADLINES_RETENTION_MS", "deadline_retention"),
+)
+
+
+@pytest.mark.parametrize(("variable", "name"), _RETENTION_VARIABLES)
+def test_the_retention_variables_are_read(monkeypatch: pytest.MonkeyPatch, variable: str, name: str) -> None:
+    monkeypatch.setenv("SNODRA_STORE_SQL_URL", "postgres://u@h/db")
+    default = getattr(SqlConfig(url="postgres://u@h/db"), name)
+    monkeypatch.setenv(variable, " ")
+    assert getattr(SqlConfig.from_env(), name) == default
+    monkeypatch.setenv(variable, "90500")
+    assert getattr(SqlConfig.from_env(), name) == 90.5
+    for bad in ("0", "-1", "1.5", "a week"):
+        monkeypatch.setenv(variable, bad)
+        with pytest.raises(ValueError, match=variable):
+            SqlConfig.from_env()
+
+
+@pytest.mark.parametrize(("variable", "name"), _RETENTION_VARIABLES)
+def test_every_retention_must_be_positive(variable: str, name: str) -> None:
+    for value in (0.0, -1.0):
+        with pytest.raises(ValueError, match=f"positive {name}"):
+            SqlConfig(url="postgres://u@h/db", **dict[str, Any]({name: value}))
+
+
+@pytest.mark.parametrize(
+    ("variable", "value"),
+    [
+        ("SNODRA_STORE_SQL_DRIVER", "sqlite"),
+        ("SNODRA_STORE_SQL_NOTIFY", "maybe"),
+        ("SNODRA_STORE_SQL_NOTIFY", "off-ish"),
+        ("SNODRA_STORE_SQL_PURGE_INTERVAL_MS", "soon"),
+        ("SNODRA_STORE_SQL_PURGE_INTERVAL_MS", "1.5"),
+    ],
+)
+def test_from_env_refuses_what_it_cannot_read(monkeypatch: pytest.MonkeyPatch, variable: str, value: str) -> None:
+    monkeypatch.setenv("SNODRA_STORE_SQL_URL", "postgres://u@h/db")
+    monkeypatch.setenv(variable, value)
+    with pytest.raises(ValueError, match=variable):
+        SqlConfig.from_env()
+
+
+def test_from_env_reads_the_flags_and_the_purge(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SNODRA_STORE_SQL_URL", "postgres://u@h/db")
+    for text, notify in (("yes", True), ("TRUE", True), ("1", True), ("no", False), ("0", False), ("off", False)):
+        monkeypatch.setenv("SNODRA_STORE_SQL_NOTIFY", text)
+        assert SqlConfig.from_env().notify is notify
+    for text, purge in (("0", -1.0), ("-5", -1.0), ("1500", 1.5)):
+        monkeypatch.setenv("SNODRA_STORE_SQL_PURGE_INTERVAL_MS", text)
+        assert SqlConfig.from_env().purge_interval == purge
+    monkeypatch.setenv("SNODRA_STORE_SQL_DRIVER", "postgresql")
+    assert SqlConfig.from_env().resolved_driver == "postgres"
+
+
+# (connection string, the secret it carries or None, what a printed config shows of it)
+_URL_SHAPES = (
+    ("postgres://orders:s3cret@db:5432/orders", "s3cret", "postgres://<hidden>"),
+    ("postgres://orders@db/orders?password=s3cret", "s3cret", "postgres://<hidden>"),
+    ("postgres:///orders?host=/run/pg&password=s3cret", "s3cret", "postgres://<hidden>"),
+    ("mongodb://db/?tls=true&tlsCertificateKeyFilePassword=s3cret", "s3cret", "mongodb://<hidden>"),
+    ("mongodb+srv://orders:s3cret@cluster.example.test/", "s3cret", "mongodb+srv://<hidden>"),
+    ("mysql://orders:s3/cret@db/orders", "s3/cret", "mysql://<hidden>"),
+    ("orders:s3cret@tcp(db:3306)/orders?x=a://b", "s3cret", "<hidden>"),
+    ("host=db user=orders password=s3cret dbname=orders", "s3cret", "<hidden>"),
+    ("mysql://orders:p@ss@db/orders", "p@ss", "mysql://<hidden>"),
+    ("mysql://orders:p%40ss@db/orders", "p%40ss", "mysql://<hidden>"),
+    ("orders:s3cret@unix(/run/mysqld.sock)/orders", "s3cret", "<hidden>"),
+    ("mongodb://db:27017/", None, "mongodb://<hidden>"),
+    ("://s3cret", "s3cret", "<hidden>"),
+    ("user@host://s3cret", "s3cret", "<hidden>"),
+    ("1db://s3cret", "s3cret", "<hidden>"),
+)
+
+
+@pytest.mark.parametrize(("url", "secret", "shown"), _URL_SHAPES)
+def test_a_config_never_shows_what_the_url_could_hide(url: str, secret: str | None, shown: str) -> None:
+    config = SqlConfig(url=url, driver="postgres")
+    for text in (repr(config), str(config), f"{config}", f"{config!r}"):
+        assert f"url={shown!r}" in text
+        assert "driver='postgres'" in text
+        if secret is not None:
+            assert secret not in text

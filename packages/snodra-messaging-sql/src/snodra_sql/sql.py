@@ -38,10 +38,12 @@ import hashlib
 import inspect
 import json
 import logging
+import math
 import os
+import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from datetime import UTC, datetime, timedelta
 from importlib.resources import files
 from typing import Any, Final
@@ -195,8 +197,9 @@ class SqlConfig:
             "deadline_retention",
             "failed_retention",
         ):
-            if getattr(self, name) < 0:
-                raise ValueError(f"the SQL message store needs a non-negative {name}, has {getattr(self, name)}")
+            value = getattr(self, name)
+            if not math.isfinite(value) or value <= 0:
+                raise ValueError(f"the SQL message store needs a finite, positive {name}, has {value!r}")
         object.__setattr__(self, "url", url)
         object.__setattr__(self, "driver", driver)
         if self.purge_interval == 0:
@@ -207,29 +210,84 @@ class SqlConfig:
         """The driver the store runs on, read from the URL when the config names none."""
         return self.driver or _driver_from_url(self.url)
 
+    def __repr__(self) -> str:
+        # The connection string may carry a password anywhere in it: only its scheme is shown.
+        shown = ", ".join(
+            f"{f.name}={_redacted_url(self.url) if f.name == 'url' else getattr(self, f.name)!r}" for f in fields(self)
+        )
+        return f"SqlConfig({shown})"
+
     @classmethod
     def from_env(cls) -> SqlConfig:
-        """The config from the environment: ``SNODRA_STORE_SQL_URL`` (required), ``SNODRA_STORE_SQL_DRIVER``,
-        ``SNODRA_STORE_SQL_NOTIFY`` (true or false, default true) and ``SNODRA_STORE_SQL_PURGE_INTERVAL_MS``
-        (milliseconds, default 60000; 0 turns the purge off)."""
+        """The config from the environment: ``SNODRA_STORE_SQL_URL`` (required), ``SNODRA_STORE_SQL_DRIVER``
+        (``postgres``, ``postgresql`` or ``mysql``), ``SNODRA_STORE_SQL_NOTIFY`` (true or false, default true),
+        ``SNODRA_STORE_SQL_PURGE_INTERVAL_MS`` (milliseconds, default 60000; 0 or negative turns the purge off) and the
+        retentions in milliseconds, each a positive integer: ``SNODRA_OUTBOX_RETENTION_MS``,
+        ``SNODRA_IDEMPOTENCY_RETENTION_MS``, ``SNODRA_EXTERNAL_CALLS_RETENTION_MS``,
+        ``SNODRA_SAGAS_ENDED_RETENTION_MS``, ``SNODRA_SAGAS_DISPATCH_RETENTION_MS``,
+        ``SNODRA_SAGAS_FAILED_RETENTION_MS`` and ``SNODRA_DEADLINES_RETENTION_MS``. A blank variable keeps the default;
+        a value that does not read raises ``ValueError`` naming the variable."""
         driver = os.environ.get("SNODRA_STORE_SQL_DRIVER", "").strip().lower() or None
         if driver == "postgresql":
             driver = DRIVER_POSTGRES
+        if driver is not None and driver not in (DRIVER_POSTGRES, DRIVER_MYSQL):
+            raise ValueError(f"SNODRA_STORE_SQL_DRIVER must be postgres, postgresql or mysql, got {driver!r}")
         notify = True
-        if os.environ.get("SNODRA_STORE_SQL_NOTIFY", "").strip().lower() in ("false", "0", "no"):
-            notify = False
+        text = os.environ.get("SNODRA_STORE_SQL_NOTIFY", "").strip().lower()
+        if text:
+            if text not in _TRUE | _FALSE:
+                raise ValueError(f"SNODRA_STORE_SQL_NOTIFY must be true or false, got {text!r}")
+            notify = text in _TRUE
         purge = DEFAULT_PURGE_INTERVAL
-        value = os.environ.get("SNODRA_STORE_SQL_PURGE_INTERVAL_MS", "").strip()
-        if value:
-            with contextlib.suppress(ValueError):
-                milliseconds = int(value)
-                purge = -1.0 if milliseconds <= 0 else milliseconds / 1000.0
+        text = os.environ.get("SNODRA_STORE_SQL_PURGE_INTERVAL_MS", "").strip()
+        if text:
+            if not re.fullmatch(r"[+-]?[0-9]+", text):
+                raise ValueError(
+                    f"SNODRA_STORE_SQL_PURGE_INTERVAL_MS must be a whole number of milliseconds, got {text!r}"
+                )
+            milliseconds = int(text)
+            purge = -1.0 if milliseconds <= 0 else milliseconds / 1000.0
+        retentions: dict[str, Any] = {}
+        for name, variable in _RETENTION_VARIABLES:
+            text = os.environ.get(variable, "").strip()
+            if text:
+                if not re.fullmatch(r"[0-9]+", text) or int(text) < 1:
+                    raise ValueError(f"{variable} must be a positive number of milliseconds, got {text!r}")
+                retentions[name] = int(text) / 1000
         return cls(
             url=os.environ.get("SNODRA_STORE_SQL_URL", "").strip(),
             driver=driver,
             notify=notify,
             purge_interval=purge,
+            **retentions,
         )
+
+
+_TRUE: Final = frozenset({"true", "1", "yes", "on"})
+_FALSE: Final = frozenset({"false", "0", "no", "off"})
+
+_RETENTION_VARIABLES: Final = (
+    ("outbox_retention", "SNODRA_OUTBOX_RETENTION_MS"),
+    ("processed_retention", "SNODRA_IDEMPOTENCY_RETENTION_MS"),
+    ("external_call_retention", "SNODRA_EXTERNAL_CALLS_RETENTION_MS"),
+    ("saga_ended_retention", "SNODRA_SAGAS_ENDED_RETENTION_MS"),
+    ("saga_dispatch_retention", "SNODRA_SAGAS_DISPATCH_RETENTION_MS"),
+    ("failed_retention", "SNODRA_SAGAS_FAILED_RETENTION_MS"),
+    ("deadline_retention", "SNODRA_DEADLINES_RETENTION_MS"),
+)
+"""The retention fields of :class:`SqlConfig` and the variables :meth:`SqlConfig.from_env` reads them from."""
+
+
+def _redacted_url(url: str) -> str:
+    """What a printed config shows of a connection string: ``scheme://<hidden>`` when it starts with a plain scheme,
+    else ``<hidden>`` (empty stays empty). Nothing past the scheme is parsed, so no shape of it can leak a password."""
+    if not url:
+        return ""
+    match = _SCHEME.match(url)
+    return f"{match.group(1)}://<hidden>" if match else "<hidden>"
+
+
+_SCHEME: Final = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*)://")
 
 
 def _driver_from_url(url: str) -> str:

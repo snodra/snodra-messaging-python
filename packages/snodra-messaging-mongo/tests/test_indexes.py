@@ -112,7 +112,7 @@ async def test_a_sub_second_retention_is_floored(server: Any, make_config: Any) 
         make_config(
             outbox_retention=90.9,
             processed_retention=0.5,
-            external_call_retention=0.0,
+            external_call_retention=0.2,
         )
     )
     try:
@@ -122,7 +122,7 @@ async def test_a_sub_second_retention_is_floored(server: Any, make_config: Any) 
         external = await store.database["external_calls"].index_information()
         assert outbox["sentAt_ttl"]["expireAfterSeconds"] == 90, "90.9 s floors to 90"
         assert processed["processedAt_ttl"]["expireAfterSeconds"] == 0, "0.5 s floors to 0"
-        assert external["updatedAt_ttl"]["expireAfterSeconds"] == 0, "a zero retention is a real zero TTL"
+        assert external["updatedAt_ttl"]["expireAfterSeconds"] == 0, "0.2 s floors to a real zero TTL"
         await store.check_schema()
     finally:
         await store.close()

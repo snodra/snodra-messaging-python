@@ -95,7 +95,7 @@ def test_config_defaults_and_addresses() -> None:
     assert config.address_of("rabbitmq:5672") == ("rabbitmq", 5672)
     assert config.address_of("[::1]:5672") == ("::1", 5672)
     assert config.address_of("[::1]") == ("::1", 5552)
-    assert RabbitMQConfig(tls=True).stream_port == 5551
+    assert RabbitMQConfig(tls=True, tls_ca_file="ca.pem").stream_port == 5551
     assert RabbitMQConfig(port=5672).address_of("rabbitmq") == ("rabbitmq", 5672)
 
 
@@ -120,6 +120,7 @@ def test_config_reads_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SNODRA_RABBITMQ_USERNAME", "orders")
     monkeypatch.setenv("SNODRA_RABBITMQ_PASSWORD", "secret")
     monkeypatch.setenv("SNODRA_RABBITMQ_TLS", "true")
+    monkeypatch.setenv("SNODRA_RABBITMQ_TLS_CA_FILE", "/run/secrets/rabbitmq-ca.pem")
     monkeypatch.setenv("SNODRA_RABBITMQ_MANAGEMENT_URL", "http://one:15672/")
     config = RabbitMQConfig.from_env()
     assert config.hosts == ("one:5552", "two")
@@ -128,4 +129,5 @@ def test_config_reads_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     assert config.username == "orders"
     assert config.password == "secret"
     assert config.tls is True
+    assert config.tls_ca_file == "/run/secrets/rabbitmq-ca.pem"
     assert config.management_url == "http://one:15672"

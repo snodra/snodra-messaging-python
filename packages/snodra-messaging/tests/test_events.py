@@ -264,8 +264,8 @@ def test_the_timestamp_header_is_rfc3339_in_utc_with_milliseconds() -> None:
 
 def test_the_outbox_lease_must_be_longer_than_a_send() -> None:
     with pytest.raises(ConfigurationError, match="outbox_lease"):
-        Settings(service="orders-service", outbox_lease=40.0)
-    assert Settings(service="orders-service", outbox_lease=41.0).outbox_lease == 41.0
+        Settings(service="orders-service", outbox_lease=45.0)
+    assert Settings(service="orders-service", outbox_lease=46.0).outbox_lease == 46.0
 
 
 async def test_an_event_payload_no_store_holds_is_refused_naming_the_type(hub: FakeHub) -> None:

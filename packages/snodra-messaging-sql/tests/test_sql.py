@@ -253,7 +253,7 @@ async def test_mysql_has_no_listener_and_appends_poll(store: SqlStore) -> None:
 async def test_the_background_purge_removes_what_the_retention_lets_go(
     server: Any, database: str, make_config: MakeConfig
 ) -> None:
-    store = SqlStore(make_config(purge_interval=0.05, outbox_retention=0.0))
+    store = SqlStore(make_config(purge_interval=0.05, outbox_retention=0.001))
     try:
         await store.open()
         await store.init_schema()

@@ -48,11 +48,10 @@ def _cancelling() -> bool:
     return task is not None and task.cancelling() > 0
 
 
-OUTBOX_SEND_TIMEOUT: Final = 40.0
+OUTBOX_SEND_TIMEOUT: Final = 45.0
 """The longest one publish to the event store may take; one still unanswered then counts as a failed attempt.
 
-The specification is silent on it (SG-19); this library follows the Rust reference (Kotlin waits 45 s) and refuses a
-lease no longer than it.
+The specification is silent on it (SG-19); this library refuses a lease no longer than it.
 """
 
 # TODO(spec-gap): SG-19

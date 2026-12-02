@@ -1,7 +1,7 @@
 """The Kafka event store: one record per event on the shared topic, one consumer group per processor.
 
 On Kafka a source is a topic, a segment a partition (its number in decimal) and a position an offset
-(in decimal); a subscription's name is its consumer group, ``<service>.<processor>``. The layout on
+(in decimal); a subscription's name is its consumer group, ``<prefix>.<processor>``. The layout on
 the wire is the one every Snodra library writes
 (https://snodra.damoreira.com/docs/library-authors/event-store-add-ons/#kafka-wire-rules):
 
@@ -12,7 +12,8 @@ the wire is the one every Snodra library writes
   (:func:`snodra_kafka.offsets.partition_for`): murmur2 of the key's bytes, masked positive and taken
   modulo the partitions. An empty key is a key, hashed like any other; an unkeyed record has no
   placement rule.
-- a processor reads in the consumer group ``<service>.<processor>``, on the classic group protocol
+- a processor reads in the consumer group ``<prefix>.<processor>`` (the prefix is the core's
+  ``Settings.subscription_prefix``, the service name by default), on the classic group protocol
   with the ``range`` assignor, so it shares the group with the other official add-ons.
 - the group's committed offset is the next one to read: acknowledging offset ``N`` stores ``N + 1``,
   and a new group starts at the earliest offset.

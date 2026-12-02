@@ -95,7 +95,7 @@ class Settings:
     outbox_max_attempts: int = 10
     """Sends of one outbox entry in all before it is given up (``SNODRA_OUTBOX_MAX_ATTEMPTS``)."""
     outbox_lease: float = 120.0
-    """How long a claimed outbox batch stays one relay's (``SNODRA_OUTBOX_LEASE_MS``); longer than a send (40 s)."""
+    """How long a claimed outbox batch stays one relay's (``SNODRA_OUTBOX_LEASE_MS``); longer than a send (45 s)."""
     consumer_enabled: bool = True
     """Every instance reads its event processors' subscriptions (``SNODRA_CONSUMER_ENABLED``)."""
     consumer_max_attempts: int = 5
@@ -108,6 +108,40 @@ class Settings:
     dead_letter_retention: float = 30 * 24 * 60 * 60.0
     """How long a dead letter is kept, in seconds (``SNODRA_EVENTS_DEAD_LETTER_RETENTION_MS``, 30 days by default, at
     least 1 s): a letter's ``expire_at_ms``; the store's retention removes it."""
+    subscription_prefix: str | None = None
+    """The first part of every event processor's subscription name, ``<prefix>.<processor>``, ``default`` included
+    (``SNODRA_EVENTS_SUBSCRIPTION_PREFIX``); None: the service name. Not blank. On Kafka the consumer group: a changed
+    prefix is a new subscription, which starts from the earliest position."""
+    sagas_enabled: bool = True
+    """Runs the sagas, their dispatch relay and the deadline scheduler (``SNODRA_SAGAS_ENABLED``); with False a
+    registered saga is not run and needs no store."""
+    saga_max_attempts: int = 5
+    """Attempts of one saga event in all, for version conflicts, start-key duplicates and handler failures, before the
+    event is parked (``SNODRA_SAGAS_MAX_ATTEMPTS``, at least 1; a failing handler is tried twice at most)."""
+    saga_relay_poll_interval: float = 0.5
+    """How often the saga dispatch relay looks for due entries (``SNODRA_SAGAS_RELAY_POLL_INTERVAL_MS``)."""
+    saga_relay_lease: float = 30.0
+    """How long one relay holds a saga's dispatch order before another instance may take it over
+    (``SNODRA_SAGAS_RELAY_LEASE_MS``)."""
+    saga_relay_max_attempts: int = 10
+    """Sends of one saga command in all before it fails as ``EXHAUSTED``, and deliveries of one failure notice
+    (``SNODRA_SAGAS_RELAY_MAX_ATTEMPTS``, at least 1)."""
+    saga_relay_initial_backoff: float = 1.0
+    """The wait before a command's second attempt, doubling per attempt (``SNODRA_SAGAS_RELAY_INITIAL_BACKOFF_MS``, 0
+    or more)."""
+    saga_relay_max_backoff: float = 300.0
+    """The cap of that wait (``SNODRA_SAGAS_RELAY_MAX_BACKOFF_MS``, 0 or more)."""
+    saga_relay_send_timeout: float = 60.0
+    """The longest one command send is waited for; a send with no answer by then is a transient failure
+    (``SNODRA_SAGAS_RELAY_SEND_TIMEOUT_MS``)."""
+    deadline_poll_interval: float = 1.0
+    """How often the deadline scheduler looks for due deadlines (``SNODRA_DEADLINES_POLL_INTERVAL_MS``)."""
+    deadline_lease: float = 30.0
+    """How long a claimed deadline stays the claiming instance's; an expired claim lets it fire again
+    (``SNODRA_DEADLINES_LEASE_MS``)."""
+    external_call_lease: float = 300.0
+    """How long an idempotent external call may stay in progress before its outcome counts as unknown
+    (``SNODRA_EXTERNAL_CALLS_LEASE_MS``)."""
     store_init_schema: bool = True
     """The app prepares the message store's schema at start (``SNODRA_STORE_INIT_SCHEMA``, true by default); when
     false it checks the schema the service applies itself instead."""
@@ -185,6 +219,7 @@ class Settings:
                 f"got {status!r}"
             )
         self._check_events()
+        self._check_sagas()
         self._check_identity()
         self._check_credentials()
         for name, variable in (
@@ -237,6 +272,29 @@ class Settings:
                 f"outbox_lease (SNODRA_OUTBOX_LEASE_MS) must be longer than a send ({OUTBOX_SEND_TIMEOUT:g} s), "
                 f"got {self.outbox_lease:g} s"
             )
+
+    def _check_sagas(self) -> None:
+        prefix = self.subscription_prefix
+        if prefix is not None:
+            if not isinstance(prefix, str) or not prefix.strip():
+                raise ConfigurationError(
+                    "subscription_prefix (SNODRA_EVENTS_SUBSCRIPTION_PREFIX) must be a text that is not blank, or None "
+                    f"for the service name, got {prefix!r}"
+                )
+            object.__setattr__(self, "subscription_prefix", prefix.strip())
+        if not isinstance(self.sagas_enabled, bool):
+            raise ConfigurationError(
+                f"sagas_enabled (SNODRA_SAGAS_ENABLED) must be True or False, got {self.sagas_enabled!r}"
+            )
+        for name, variable in _SAGA_COUNTS:
+            value = getattr(self, name)
+            if not _is_int(value) or value < 1:
+                raise ConfigurationError(f"{name} ({variable}) must be a positive integer, got {value!r}")
+        for name, variable, zero in _SAGA_DURATIONS:
+            value = getattr(self, name)
+            if not _is_number(value) or not math.isfinite(value) or value < 0 or (value == 0 and not zero):
+                kind = "a finite number of seconds, 0 or more" if zero else "a positive number of seconds"
+                raise ConfigurationError(f"{name} ({variable}) must be {kind}, got {value!r}")
 
     def _check_identity(self) -> None:
         url, issuer = self.jwks_url, self.issuer
@@ -394,6 +452,16 @@ class Settings:
             values["dead_letter_mode"] = v.lower()
         if (v := get("SNODRA_EVENTS_DEAD_LETTER_RETENTION_MS")) is not None:
             values["dead_letter_retention"] = _env_positive_int("SNODRA_EVENTS_DEAD_LETTER_RETENTION_MS", v) / 1000
+        if (v := get("SNODRA_EVENTS_SUBSCRIPTION_PREFIX")) is not None:
+            values["subscription_prefix"] = v
+        if (v := get("SNODRA_SAGAS_ENABLED")) is not None:
+            values["sagas_enabled"] = _env_bool("SNODRA_SAGAS_ENABLED", v)
+        for name, variable in _SAGA_COUNTS:
+            if (v := get(variable)) is not None:
+                values[name] = _env_positive_int(variable, v)
+        for name, variable, zero in _SAGA_DURATIONS:
+            if (v := get(variable)) is not None:
+                values[name] = (_env_int(variable, v) if zero else _env_positive_int(variable, v)) / 1000
         if (v := get("SNODRA_STORE_INIT_SCHEMA")) is not None:
             values["store_init_schema"] = _env_bool("SNODRA_STORE_INIT_SCHEMA", v)
         grant = _env_credentials(get, values)
@@ -546,6 +614,24 @@ def _env_tls(get: Callable[[str], str | None], values: dict[str, Any]) -> None:
     elif ca is not None or name is not None:
         raise ConfigurationError("SNODRA_SERVER_TLS_CA and SNODRA_SERVER_TLS_SERVER_NAME need SNODRA_SERVER_TLS=true")
 
+
+_SAGA_COUNTS: Final = (
+    ("saga_max_attempts", "SNODRA_SAGAS_MAX_ATTEMPTS"),
+    ("saga_relay_max_attempts", "SNODRA_SAGAS_RELAY_MAX_ATTEMPTS"),
+)
+"""The whole-number settings of the sagas: field, variable."""
+
+_SAGA_DURATIONS: Final = (
+    ("saga_relay_poll_interval", "SNODRA_SAGAS_RELAY_POLL_INTERVAL_MS", False),
+    ("saga_relay_lease", "SNODRA_SAGAS_RELAY_LEASE_MS", False),
+    ("saga_relay_initial_backoff", "SNODRA_SAGAS_RELAY_INITIAL_BACKOFF_MS", True),
+    ("saga_relay_max_backoff", "SNODRA_SAGAS_RELAY_MAX_BACKOFF_MS", True),
+    ("saga_relay_send_timeout", "SNODRA_SAGAS_RELAY_SEND_TIMEOUT_MS", False),
+    ("deadline_poll_interval", "SNODRA_DEADLINES_POLL_INTERVAL_MS", False),
+    ("deadline_lease", "SNODRA_DEADLINES_LEASE_MS", False),
+    ("external_call_lease", "SNODRA_EXTERNAL_CALLS_LEASE_MS", False),
+)
+"""The durations of the sagas, the deadlines and the external calls: field, variable, whether 0 is allowed."""
 
 _OAUTH2: Final = ("TOKEN_URI", "CLIENT_ID", "CLIENT_SECRET", "CLIENT_SECRET_FILE", "SCOPE", "CA")
 

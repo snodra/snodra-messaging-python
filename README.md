@@ -41,7 +41,9 @@ retries and timeouts.
 - **Events through the outbox**: publish inside the same transaction as the service's own writes; a relay publishes what the
   outbox holds, at least once, and event handlers commit their processed-event marker with their work.
 - **Event processors and their status**: handlers run in the `default` processor or in a named one
-  (`processor="orders"`), each with one subscription and `processor:<processor>:<eventId>` markers, so a redelivery is
+  (`processor="orders"`), each with one subscription, `<prefix>.<processor>` (the prefix is
+  `Settings.subscription_prefix`, `SNODRA_EVENTS_SUBSCRIPTION_PREFIX`, the service name by default), and
+  `processor:<processor>:<eventId>` markers, so a redelivery is
   skipped and one processor's failure does not hold another's. Every started processor reports its state, segments,
   counters and dead-letter count to the hub.
 - **Processor control**: the dashboard, or `app.pause_processor` and `app.resume_processor` from code, pauses and
@@ -61,7 +63,10 @@ retries and timeouts.
   which `app.saga_failures` lists, retries (applied once) and discards.
   A handler records through `SagaContext` (`send`, `publish`, `associate_with`, `end`) inside the saga's
   transaction; a relay dispatches each saga's commands and events after it commits, in order under the saga's lease.
-  A command the relay gives up on comes back as the local `SagaCommandFailed` notice.
+  A command the relay gives up on comes back as the local `SagaCommandFailed` notice. `Settings` carries the saga
+  attempts, the relay's poll (0.5 s), lease (30 s), attempts, backoff and send timeout, the deadline scheduler's poll
+  and lease, and the external-call lease (`SNODRA_SAGAS_*`, `SNODRA_DEADLINES_*`, `SNODRA_EXTERNAL_CALLS_LEASE_MS`);
+  `sagas_enabled=False` (`SNODRA_SAGAS_ENABLED`) runs no saga.
 - **Saga deadlines**: `ctx.schedule(...)` records a deadline and returns its id; `ctx.cancel_deadline(id)` and
   `ctx.cancel_deadlines(name)` cancel one or every deadline of a name, and `@saga_deadline("charge-timeout", end=True)`
   handles it. A leased scheduler claims each due deadline, runs its handler and marks it fired in one transaction.
@@ -84,7 +89,11 @@ retries and timeouts.
   then acknowledged; a record that keeps failing is retried, logged and skipped, never dead-lettered.
 - **Event and message stores**: Kafka or RabbitMQ Streams for events; MongoDB, PostgreSQL or MySQL for the outbox, the
   processed-event markers, the dead letters and the processor control state. Each store is a separate package, selected
-  when the service is built.
+  when the service is built, with a `from_env()` of its own: the message stores read the retentions
+  (`SNODRA_OUTBOX_RETENTION_MS`, `SNODRA_IDEMPOTENCY_RETENTION_MS` and the saga, deadline and external-call ones), and
+  the RabbitMQ Streams store reads a password file, TLS with the CA its nodes are verified against, a load balancer in
+  front of the nodes and the management API's own login and CA. A value an add-on cannot read is refused, naming its
+  variable, and a printed configuration shows no password.
 - **The hub connection**: registration, heartbeats, reconnects, flow control, several hubs and an ordered shutdown.
 - **Credentials and identity**: a token (static, or a file read again), an OAuth2 JWT (renewed) or a client
   certificate (rolled over to a renewed pair); the caller's token verified against the issuer's keys, and guards on
@@ -125,7 +134,9 @@ async def place_order(cmd: PlaceOrder) -> OrderReceipt:
 A message is a dataclass with `@snodra.message_type("...")`; its payload is JSON by default (see `snodra.Codec`).
 A handler's return annotation is its response in the contract its `Register` declares to the hub (`-> None` for no
 content, `AsyncIterator[Item]` for a stream handler); a handler without one is refused when it is registered.
-Settings are dataclass options, and `snodra.Settings.from_env()` reads the `SNODRA_*` variables.
+Settings are dataclass options, and `snodra.Settings.from_env()` reads the `SNODRA_*` variables; keyword arguments
+win over the environment (`Settings.from_env(subscription_prefix="orders-v2")` subscribes every processor as
+`orders-v2.<processor>`).
 
 ## An event
 
