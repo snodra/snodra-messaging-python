@@ -62,14 +62,18 @@ retries and timeouts.
   associations, a start key that keeps one live instance per order, an optimistic state version and parked failures,
   which `app.saga_failures` lists, retries (applied once) and discards.
   A handler records through `SagaContext` (`send`, `publish`, `associate_with`, `end`) inside the saga's
-  transaction; a relay dispatches each saga's commands and events after it commits, in order under the saga's lease.
-  A command the relay gives up on comes back as the local `SagaCommandFailed` notice. `Settings` carries the saga
-  attempts, the relay's poll (0.5 s), lease (60 s), attempts, backoff and send timeout, the deadline scheduler's poll
+  transaction; a relay dispatches each saga's commands and events after it commits, in order under the saga's lease,
+  renewed before each entry and while a send runs. A send is waited for at most its send timeout, and through the hub
+  never less than the hub's bound for the command type. A command the relay gives up on comes back as the local
+  `SagaCommandFailed` notice; an event entry is retried until the outbox takes it. A record whose saga stage keeps
+  failing is logged and skipped after the consumer's attempts, never a dead letter. `Settings` carries the saga
+  attempts, the relay's poll (0.5 s), lease (30 s), attempts, backoff and send timeout, the deadline scheduler's poll
   and lease, and the external-call lease (`SNODRA_SAGAS_*`, `SNODRA_DEADLINES_*`, `SNODRA_EXTERNAL_CALLS_LEASE_MS`);
   `sagas_enabled=False` (`SNODRA_SAGAS_ENABLED`) runs no saga.
 - **Saga deadlines**: `ctx.schedule(...)` records a deadline and returns its id; `ctx.cancel_deadline(id)` and
   `ctx.cancel_deadlines(name)` cancel one or every deadline of a name, and `@saga_deadline("charge-timeout", end=True)`
-  handles it. A leased scheduler claims each due deadline, runs its handler and marks it fired in one transaction.
+  handles it. A leased scheduler claims the due deadlines, up to 100 a poll, runs each handler and marks it fired in
+  one transaction.
 - **Idempotent external calls**: `@app.idempotent_command_handler` and `@app.idempotent_event_handler` record each call
   in `external_calls` under its key before the body runs: the `idempotency-key` header, or `key=lambda message, info:
   ...` derived from the message. The first call wins, a repeat after success returns the first reply, a permanent

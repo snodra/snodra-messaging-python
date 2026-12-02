@@ -325,8 +325,10 @@ library does there. Where an entry is settled, its behaviour is this library's r
 - **This library:** `snodra/_consumer.py` (`EventConsumer._handle`) and `snodra/_settings.py`
   (`consumer_max_attempts`, `SNODRA_CONSUMER_MAX_ATTEMPTS`, five by default; `Timings.event_handler_backoff`, 1 s).
   Each attempt runs the stage-1 marker and the handlers in one transaction, so a failed attempt commits nothing (no
-  marker, no published event). After the last attempt the record is logged at error, without its payload, and
-  acknowledged as the level-2 rule says; level 3 uses the configured dead-letter mode instead.
+  marker, no published event), and then, in the `default` processor, the saga stage (level 4), also after stage 1
+  failed. After the last attempt the record is logged at error, without its payload, and acknowledged as the level-2
+  rule says; level 3 uses the configured dead-letter mode instead. A record whose saga stage alone failed every attempt
+  is logged at error and acknowledged in every mode, never a dead letter: stage 1 is done or had nothing to do.
 - **Question:** settled by the level-2 gate: five attempts one second apart is the wait a service sees when its handler
   is down, and the specification should name it.
 - **Wire change:** no.
