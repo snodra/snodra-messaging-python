@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -10,6 +11,7 @@ import pytest
 from snodra import (
     ErrorCode,
     HubError,
+    JsonCodec,
     NeverSent,
     SagaCommandFailed,
     SagaContext,
@@ -58,6 +60,9 @@ class Sender:
             if outcome is not None:
                 raise outcome
 
+    def send_timeout_for(self, type_: str, send_timeout: float) -> float:
+        return send_timeout
+
 
 class RelaySaga:
     calls: int = 0
@@ -101,16 +106,25 @@ def _entry(
     )
 
 
-async def _relay(sender: Sender, clock: Any = None, notice: Any = None) -> tuple[SagaDispatchRelay, MemoryStore]:
-    store = MemoryStore(clock=clock) if clock is not None else MemoryStore()
+async def _relay(
+    sender: Sender,
+    clock: Any = None,
+    notice: Any = None,
+    *,
+    store: MemoryStore | None = None,
+    owner: str = "relay-a",
+    **timings: Any,
+) -> tuple[SagaDispatchRelay, MemoryStore]:
+    if store is None:
+        store = MemoryStore(clock=clock) if clock is not None else MemoryStore()
     relay = SagaDispatchRelay(
         store=store,
         sender=sender,  # type: ignore[arg-type]
         codec=__import__("snodra").JsonCodec(),
         notice=notice or (lambda notice, headers: asyncio.sleep(0, result=True)),
         clock=clock or (lambda: 1_000),
-        timings=_timings(),
-        owner="relay-a",
+        timings=replace(_timings(), **timings),
+        owner=owner,
     )
     return relay, store
 
@@ -474,3 +488,243 @@ async def test_cancelling_the_relay_abandons_a_blocked_send_without_a_task_leak(
     assert not [
         task for task in asyncio.all_tasks() if task.get_name() == "snodra:saga-dispatch:send" and not task.done()
     ]
+
+
+def _retryable(text: str = "the partner is busy") -> HubError:
+    return HubError(ErrorCode.HANDLER_ERROR, text, b'{"snodra":"retryable"}')
+
+
+async def test_a_failed_send_is_logged_once_and_not_as_abandoned(caplog: pytest.LogCaptureFixture) -> None:
+    sender = Sender([_retryable()])
+    relay, store = await _relay(sender)
+    entry = _entry("saga-logged", 0, DispatchKind.COMMAND)
+    async with store.transaction():
+        await store.sagas.dispatch.record([entry])
+    with caplog.at_level(logging.DEBUG, logger="snodra"):
+        await relay.run_once()
+    assert not [r for r in caplog.records if "abandoned" in r.getMessage()], "the send answered: nothing was abandoned"
+    warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert len(warnings) == 1, [r.getMessage() for r in warnings]
+    text = warnings[0].getMessage()
+    assert entry.id in text
+    assert "test.Charge" in text
+    assert "attempt 1 of 3" in text
+    pending = await store.sagas.dispatch.next_pending("saga-logged")
+    assert pending is not None
+    assert pending.next_attempt_at_ms is not None
+    assert "next at" in text
+
+
+async def test_a_send_cut_at_the_timeout_is_logged_as_abandoned(caplog: pytest.LogCaptureFixture) -> None:
+    sender = StubbornSender()
+    relay, store = await _relay(sender)
+    entry = _entry("saga-cut", 0, DispatchKind.COMMAND)
+    async with store.transaction():
+        await store.sagas.dispatch.record([entry])
+    with caplog.at_level(logging.WARNING, logger="snodra"):
+        await relay.run_once()
+    (record,) = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert "abandoned" in record.getMessage()
+    assert entry.id in record.getMessage()
+    sender.release.set()
+    for _ in range(100):
+        if not relay._abandoned:
+            break
+        await asyncio.sleep(0.01)
+    assert not relay._abandoned
+
+
+class _SlowSender(Sender):
+    """A send that takes ``seconds``."""
+
+    def __init__(self, seconds: float, bound: float | None = None) -> None:
+        super().__init__()
+        self.seconds = seconds
+        self.bound = bound
+        self.started = asyncio.Event()
+
+    async def call_payload(self, type_: str, payload: bytes, kind: str = "command", **kwargs: Any) -> None:
+        self.calls.append((type_, dict(kwargs.get("headers") or {}), kwargs.get("routing_key")))
+        self.started.set()
+        await asyncio.sleep(self.seconds)
+
+    def send_timeout_for(self, type_: str, send_timeout: float) -> float:
+        return send_timeout if self.bound is None else self.bound
+
+
+def _counting_renewals(store: MemoryStore, log: list[str], refuse_after: int | None = None) -> None:
+    dispatch = store.sagas.dispatch
+    original = dispatch.renew_lease
+    made = [0]
+
+    async def renew_lease(saga_id: str, owner: str, until_ms: int) -> bool:
+        made[0] += 1
+        log.append("renew")
+        if refuse_after is not None and made[0] > refuse_after:
+            return False
+        return await original(saga_id, owner, until_ms)
+
+    dispatch.renew_lease = renew_lease  # type: ignore[method-assign]
+
+
+async def test_the_lease_is_renewed_while_a_send_runs() -> None:
+    from snodra._store import now_ms
+
+    store = MemoryStore()
+    renewals: list[str] = []
+    _counting_renewals(store, renewals)
+    slow = _SlowSender(0.3)
+    relay, _ = await _relay(slow, clock=now_ms, store=store, saga_dispatch_lease=0.06, saga_dispatch_send_timeout=2.0)
+    other_sender = Sender()
+    other, _ = await _relay(other_sender, clock=now_ms, store=store, owner="relay-b", saga_dispatch_lease=0.06)
+    entry = _entry("saga-long", 0, DispatchKind.COMMAND)
+    async with store.transaction():
+        await store.sagas.dispatch.record([entry])
+    running = asyncio.create_task(relay.run_once())
+    await asyncio.wait_for(slow.started.wait(), 2.0)
+    while not running.done():
+        await other.run_once()
+        await asyncio.sleep(0.01)
+    await running
+    assert len(renewals) >= 3, f"the lease of a send longer than it was renewed: {renewals}"
+    assert other_sender.calls == [], "the second relay never took the saga over while the send ran"
+    assert await store.sagas.dispatch.next_pending("saga-long") is None
+
+
+async def test_the_lease_is_renewed_before_each_entry() -> None:
+    store = MemoryStore()
+    events: list[str] = []
+    _counting_renewals(store, events)
+
+    class Recording(Sender):
+        async def call_payload(self, type_: str, payload: bytes, kind: str = "command", **kwargs: Any) -> None:
+            events.append(f"send:{kwargs['headers']['idempotency-key']}")
+
+    relay, _ = await _relay(Recording(), store=store)
+    entries = [_entry("saga-each", seq, DispatchKind.COMMAND) for seq in range(3)]
+    async with store.transaction():
+        await store.sagas.dispatch.record(entries)
+    await relay.run_once()
+    assert events == ["renew", "send:saga-each:0", "renew", "send:saga-each:1", "renew", "send:saga-each:2"]
+
+    # A lease lost before an entry ends the saga's turn: that entry is not sent.
+    lost = MemoryStore()
+    seen: list[str] = []
+    _counting_renewals(lost, seen, refuse_after=1)
+    sender = Sender()
+    relay, _ = await _relay(sender, store=lost)
+    async with lost.transaction():
+        await lost.sagas.dispatch.record([_entry("saga-lost", seq, DispatchKind.COMMAND) for seq in range(2)])
+    await relay.run_once()
+    assert [call[1]["idempotency-key"] for call in sender.calls] == ["saga-lost:0"]
+    pending = await lost.sagas.dispatch.next_pending("saga-lost")
+    assert pending is not None
+    assert (pending.seq, pending.attempts) == (1, 0), "left untouched for the lease's holder"
+
+
+async def test_a_notice_nobody_handles_is_logged_and_cleared(caplog: pytest.LogCaptureFixture) -> None:
+    from snodra._events import EventRegistry
+    from snodra._local_dispatch import LocalEventDispatcher
+    from snodra._saga_failure import NoticeDispatcher
+
+    store = MemoryStore()
+    local = LocalEventDispatcher(
+        store=store, registry=EventRegistry(), codec=JsonCodec(), sagas=None, clock=lambda: 1_000
+    )
+    dispatcher = NoticeDispatcher(local=local, codec=JsonCodec())
+    calls: list[str] = []
+
+    async def notice(failure: SagaCommandFailed, headers: Any) -> bool:
+        calls.append(failure.idempotency_key)
+        return await dispatcher.dispatch(failure, headers)
+
+    relay, _ = await _relay(Sender([HubError(ErrorCode.PERMISSION_DENIED, "denied")]), store=store, notice=notice)
+    entry = _entry("saga-alone", 0, DispatchKind.COMMAND)
+    async with store.transaction():
+        await store.sagas.dispatch.record([entry])
+    with caplog.at_level(logging.ERROR, logger="snodra"):
+        await relay.run_once()
+        await relay.run_once()
+    assert calls == [entry.id], "one attempt, no retry"
+    row = store._data.dispatch.rows[entry.id]
+    assert not row.notice_pending, "cleared"
+    assert [r for r in caplog.records if "nothing in this service handles SagaCommandFailed" in r.getMessage()]
+
+
+async def test_a_store_failure_on_an_event_entry_leaves_it_untouched(caplog: pytest.LogCaptureFixture) -> None:
+    sender = Sender()
+    relay, store = await _relay(sender)
+    entry = _entry("saga-store", 0, DispatchKind.EVENT, type_name="test.Done", payload='{"done":true}')
+    async with store.transaction():
+        await store.sagas.dispatch.record([entry])
+    append = store.outbox.append
+    down = [True]
+
+    async def failing_append(outbox_entry: Any, *, tx: Any = None) -> None:
+        if down[0]:
+            raise RuntimeError("the database is down")
+        await append(outbox_entry, tx=tx)
+
+    store.outbox.append = failing_append  # type: ignore[method-assign,assignment]
+    notices: list[SagaCommandFailed] = []
+
+    async def notice(failure: SagaCommandFailed, headers: Any) -> bool:
+        notices.append(failure)
+        return True
+
+    relay._notice = notice
+    with caplog.at_level(logging.WARNING, logger="snodra"):
+        for _ in range(5):  # more passes than the attempts: an event entry is never given up
+            await relay.run_once()
+    pending = await store.sagas.dispatch.next_pending("saga-store")
+    assert pending is not None
+    assert (pending.attempts, pending.next_attempt_at_ms, pending.failed_at_ms) == (0, None, None), "untouched"
+    assert notices == [], "a notice is about commands"
+    assert [r for r in caplog.records if "saga-store" in r.getMessage()]
+    down[0] = False
+    await relay.run_once()
+    assert await store.sagas.dispatch.next_pending("saga-store") is None, "sent at the next poll"
+    assert len(await store.outbox.claim("check", 60.0, 10)) == 1
+
+
+async def test_a_permanent_failure_keeps_the_attempts_made() -> None:
+    clock = [1_000]
+    sender = Sender([NeverSent("down"), HubError(ErrorCode.PERMISSION_DENIED, "denied")])
+    relay, store = await _relay(sender, clock=lambda: clock[0])
+    entry = _entry("saga-kept", 0, DispatchKind.COMMAND)
+    async with store.transaction():
+        await store.sagas.dispatch.record([entry])
+    await relay.run_once()
+    pending = await store.sagas.dispatch.next_pending("saga-kept")
+    assert pending is not None
+    assert pending.attempts == 1
+    assert pending.next_attempt_at_ms is not None
+    clock[0] = pending.next_attempt_at_ms
+    await relay.run_once()
+    row = store._data.dispatch.rows[entry.id]
+    assert row.failure_reason is FailureReason.DENIED
+    assert row.attempts == 1, "a permanent failure records the attempts made before it, as they were"
+
+
+async def test_the_send_bound_follows_the_hubs_bound(hub: Any) -> None:
+    from fakehub import ack
+    from helpers import eventually, start_app
+
+    # The relay waits as long as the sender says the call may take, not only its own send timeout.
+    slow = _SlowSender(0.1, bound=1.0)
+    relay, store = await _relay(slow, saga_dispatch_send_timeout=0.02)
+    async with store.transaction():
+        await store.sagas.dispatch.record([_entry("saga-bound", 0, DispatchKind.COMMAND)])
+    await relay.run_once()
+    assert await store.sagas.dispatch.next_pending("saga-bound") is None, "not cut at the relay's own bound"
+
+    # Through the hub the bound is the hub's bound for the type, plus the wait for a hub and the guards.
+    app = await start_app(hub)
+    s = await hub.next_stream()
+    await s.recv_register()
+    await s.ack(ack("hub-1", max_ms=60_000, type_timeouts_ms={"test.Charge": 90_000}))
+    await eventually(lambda: app._pool.first_ack() is not None)
+    # The wait for a hub (5 s, no default timeout), the hub's bound for the type, the last hop's guard (1 s), 10 s.
+    assert app._sender.send_timeout_for("test.Charge", 60.0) == 5.0 + 90.0 + 1.0 + 10.0
+    assert app._sender.send_timeout_for("test.Other", 60.0) == 60.0 + 5.0 + 1.0 + 10.0
+    assert app._sender.send_timeout_for("test.Other", 120.0) == 120.0, "never below the relay's own"

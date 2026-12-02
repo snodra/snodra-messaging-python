@@ -120,10 +120,10 @@ class Settings:
     event is parked (``SNODRA_SAGAS_MAX_ATTEMPTS``, at least 1; a failing handler is tried twice at most)."""
     saga_relay_poll_interval: float = 0.5
     """How often the saga dispatch relay looks for due entries (``SNODRA_SAGAS_RELAY_POLL_INTERVAL_MS``)."""
-    saga_relay_lease: float = 60.0
+    saga_relay_lease: float = 30.0
     """How long one relay holds a saga's dispatch order before another instance may take it over
-    (``SNODRA_SAGAS_RELAY_LEASE_MS``). It is not renewed while a command is sent, so it should not be shorter than
-    ``saga_relay_send_timeout``."""
+    (``SNODRA_SAGAS_RELAY_LEASE_MS``). It is renewed before each entry and every third of it while a command is sent,
+    so a send longer than the lease keeps it; also how long a relay reserves a failure notice it claimed."""
     saga_relay_max_attempts: int = 10
     """Sends of one saga command in all before it fails as ``EXHAUSTED``, and deliveries of one failure notice
     (``SNODRA_SAGAS_RELAY_MAX_ATTEMPTS``, at least 1)."""

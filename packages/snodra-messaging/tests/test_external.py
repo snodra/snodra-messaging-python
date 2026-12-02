@@ -832,7 +832,8 @@ async def test_a_saga_command_resent_after_a_lost_mark_runs_the_adapter_once(hub
     await app.start()
     relay = app._saga_dispatch
     assert relay is not None
-    relay.stop()  # the test drives the passes itself
+    assert relay._loop_task is not None
+    relay._loop_task.cancel()  # the test drives the passes itself (a stopped relay dispatches nothing)
     try:
         await events.publish(await _started_event("o-1"))
         live = []

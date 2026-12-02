@@ -34,6 +34,10 @@ log = logging.getLogger(__name__)
 _UINT32_MAX: Final = 2**32 - 1
 _INT32: Final = range(-(2**31), 2**31)
 
+HUB_CALL_GUARD: Final = 10.0
+"""Added to the longest a call through the hub can take when the saga relay bounds its wait: room for scheduling, so
+the relay's bound always falls after the call's own end."""
+
 
 def request_timing(
     ack: hub_pb2.RegisterAck | None,
@@ -162,6 +166,24 @@ class Sender:
             bound = guard - self._timings.guard_margin
             guard = 2 * bound + self._timings.guard_margin
         return guard
+
+    def send_timeout_for(self, type_: str, send_timeout: float) -> float:
+        """How long the saga relay waits for :meth:`call_payload` of the command ``type_`` before it abandons the call,
+        given its own ``send_timeout``. A command this instance answers in-process has no other bound. Through the hub
+        never less than the longest the call can take (the wait for a hub, the hub's bound for the type on any live hub,
+        the local guard's margin) plus :data:`HUB_CALL_GUARD`, so the relay never sends a command again while a hub may
+        still be running the first call."""
+        if self.local is not None and self.local.handler("command", type_) is not None:
+            return send_timeout
+        t = self._timings
+        chosen = self._settings.default_timeout
+        wait = call_deadline(chosen, default=t.default_deadline)
+        acks: list[hub_pb2.RegisterAck | None] = [None] if self.pool is None else list(self.pool.live_acks())
+        hub_bound = max(
+            request_timing(ack, type_, chosen, margin=0.0, fallback_max=t.fallback_max_timeout)[1]
+            for ack in acks or [None]
+        )
+        return max(send_timeout, wait + hub_bound + t.guard_margin + HUB_CALL_GUARD)
 
     def on_answer(self, stream: _Stream, m: hub_pb2.ServerMessage) -> None:
         """A ``Reply``, an ``Error``, a ``ReplyPart`` or a ``ReplyEnd`` from a hub (called by the stream's reader): the

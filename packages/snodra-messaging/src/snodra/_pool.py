@@ -303,6 +303,10 @@ class Pool:
                 return s.ack
         return None
 
+    def live_acks(self) -> list[hub_pb2.RegisterAck]:
+        """The ``RegisterAck`` of every live hub, in target order."""
+        return [s.ack for c in self._live() if (s := c.live_stream()) is not None and s.ack is not None]
+
     def change_signal(self) -> asyncio.Event:
         """Set at the next change of the acknowledged hubs (a stream acknowledged or ended) or when the app starts
         shutting down. Taken before looking at the hubs, it misses no change after that look."""

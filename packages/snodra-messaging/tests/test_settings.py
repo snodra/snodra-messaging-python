@@ -593,11 +593,11 @@ def test_defaults_are_the_documented_ones() -> None:
     s = Settings(service="orders-service")
     assert s.subscription_prefix is None  # the service name
     assert (s.sagas_enabled, s.saga_max_attempts) == (True, 5)
-    assert (s.saga_relay_poll_interval, s.saga_relay_lease, s.saga_relay_max_attempts) == (0.5, 60.0, 10)
+    assert (s.saga_relay_poll_interval, s.saga_relay_lease, s.saga_relay_max_attempts) == (0.5, 30.0, 10)
     assert (s.saga_relay_initial_backoff, s.saga_relay_max_backoff, s.saga_relay_send_timeout) == (1.0, 300.0, 60.0)
     assert (s.deadline_poll_interval, s.deadline_lease, s.external_call_lease) == (1.0, 30.0, 300.0)
     t = DEFAULT_TIMINGS
-    assert (t.saga_dispatch_poll, t.saga_dispatch_lease) == (0.5, 60.0)
+    assert (t.saga_dispatch_poll, t.saga_dispatch_lease) == (0.5, 30.0)
     assert (t.saga_stage_max_attempts, t.saga_dispatch_max_attempts, t.saga_notice_max_attempts) == (5, 10, 10)
     assert (t.saga_dispatch_initial_backoff, t.saga_dispatch_max_backoff, t.saga_dispatch_send_timeout) == (
         1.0,

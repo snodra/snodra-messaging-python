@@ -117,7 +117,8 @@ class Timings:
     saga_dispatch_batch: int
     """The most sagas one dispatch pass takes."""
     saga_dispatch_lease: float
-    """How long one relay holds a saga's dispatch lease."""
+    """How long one relay holds a saga's dispatch lease; renewed before each entry and, every third of it, while a
+    send runs. Also how long a relay reserves a failure notice it claimed."""
     saga_dispatch_max_attempts: int
     """Sends of one dispatch entry in all before it is given up."""
     saga_dispatch_initial_backoff: float
@@ -125,7 +126,7 @@ class Timings:
     saga_dispatch_max_backoff: float
     """The cap of that wait."""
     saga_dispatch_workers: int
-    """How many sagas one instance dispatches at once."""
+    """How many sagas one instance dispatches at once; the others due wait for a worker."""
     saga_dispatch_send_timeout: float
     """The longest one dispatch send may wait; an abandoned local send is transient."""
     saga_notice_max_attempts: int
@@ -134,6 +135,8 @@ class Timings:
     """How often the deadline scheduler looks for due deadlines."""
     deadline_lease: float
     """How long a scheduler's claim on a deadline holds."""
+    deadline_batch: int
+    """The most deadlines one poll of the scheduler claims."""
     external_call_lease: float
     """How long an idempotent external call may stay IN_PROGRESS before its outcome counts as unknown."""
 
@@ -188,7 +191,7 @@ DEFAULT_TIMINGS: Final = Timings(
     saga_stage_max_backoff=5.0,
     saga_dispatch_poll=0.5,
     saga_dispatch_batch=100,
-    saga_dispatch_lease=60.0,
+    saga_dispatch_lease=30.0,
     saga_dispatch_max_attempts=10,
     saga_dispatch_initial_backoff=1.0,
     saga_dispatch_max_backoff=300.0,
@@ -197,6 +200,7 @@ DEFAULT_TIMINGS: Final = Timings(
     saga_notice_max_attempts=10,
     deadline_poll=1.0,
     deadline_lease=30.0,
+    deadline_batch=100,
     external_call_lease=300.0,
 )
 """The shipped timings; an app applies its settings' saga, deadline and external-call values to them."""
