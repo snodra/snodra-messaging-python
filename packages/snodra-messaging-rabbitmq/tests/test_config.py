@@ -193,6 +193,38 @@ def test_the_management_files_are_read_only_with_a_management_url(tmp_path: Path
         RabbitMQEventStore(RabbitMQConfig(management_url="https://rabbitmq:15671", management_ca_file=missing))
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://admin:S3cr3t@mq:15672",
+        "https://admin:S3cr3t@mq:15671/",
+        "http://S3cr3t@mq:15672",
+        "admin:S3cr3t@mq:15672",
+        "ftp://admin:S3cr3t@mq",
+        "http://admin:S3cr3t@",
+    ],
+)
+def test_a_management_url_with_credentials_is_refused_without_showing_them(
+    monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    with pytest.raises(Invalid) as made:
+        RabbitMQConfig(management_url=url)
+    assert "S3cr3t" not in str(made.value)
+    assert "S3cr3t" not in repr(made.value)
+    assert "SNODRA_RABBITMQ_MANAGEMENT_URL" in str(made.value)
+    monkeypatch.setenv("SNODRA_RABBITMQ_MANAGEMENT_URL", url)
+    with pytest.raises(Invalid) as read:
+        RabbitMQConfig.from_env()
+    assert "S3cr3t" not in str(read.value)
+    assert "S3cr3t" not in repr(read.value)
+
+
+def test_a_management_url_needs_a_host() -> None:
+    for url in ("http://", "https://:15671", "http:///api"):
+        with pytest.raises(Invalid, match="SNODRA_RABBITMQ_MANAGEMENT_URL"):
+            RabbitMQConfig(management_url=url)
+
+
 def test_a_config_hides_its_passwords(tmp_path: Path) -> None:
     config = RabbitMQConfig(
         username="orders",

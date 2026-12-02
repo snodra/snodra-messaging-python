@@ -243,10 +243,8 @@ class RabbitMQConfig:
             )
         if self.management_url is not None:
             self.management_url = self.management_url.strip().rstrip("/") or None
-            if self.management_url is not None and not self.management_url.startswith(("http://", "https://")):
-                raise Invalid(
-                    f"the management URL {self.management_url!r} ({MANAGEMENT_URL_VARIABLE}) is not http or https"
-                )
+            if self.management_url is not None:
+                _check_management_url(self.management_url)
         if self.management_timeout <= 0:
             raise Invalid(f"the management timeout must be positive, got {self.management_timeout}")
         if self.confirm_timeout <= 0:
@@ -369,6 +367,24 @@ class RabbitMQConfig:
         if separator and maybe_port.isdigit() and ":" not in name:
             return name, int(maybe_port)
         return host, self.stream_port
+
+
+def _check_management_url(url: str) -> None:
+    """Refuses a management URL that is not ``http(s)://host[:port]`` or that carries credentials. The refusal never
+    quotes the URL: a password may be in it."""
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        host = parsed.hostname
+        _ = parsed.port
+    except ValueError:
+        raise Invalid(f"the management URL ({MANAGEMENT_URL_VARIABLE}) must be http(s)://host:port") from None
+    if "@" in parsed.netloc or "@" in url.split("/", 3)[0]:
+        raise Invalid(
+            f"the management URL ({MANAGEMENT_URL_VARIABLE}) must not carry credentials: set management_username "
+            "and management_password (SNODRA_RABBITMQ_MANAGEMENT_USERNAME, SNODRA_RABBITMQ_MANAGEMENT_PASSWORD)"
+        )
+    if parsed.scheme not in ("http", "https") or not host:
+        raise Invalid(f"the management URL ({MANAGEMENT_URL_VARIABLE}) must be http(s)://host:port")
 
 
 def _env_text(name: str) -> str | None:

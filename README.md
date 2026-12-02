@@ -64,7 +64,7 @@ retries and timeouts.
   A handler records through `SagaContext` (`send`, `publish`, `associate_with`, `end`) inside the saga's
   transaction; a relay dispatches each saga's commands and events after it commits, in order under the saga's lease.
   A command the relay gives up on comes back as the local `SagaCommandFailed` notice. `Settings` carries the saga
-  attempts, the relay's poll (0.5 s), lease (30 s), attempts, backoff and send timeout, the deadline scheduler's poll
+  attempts, the relay's poll (0.5 s), lease (60 s), attempts, backoff and send timeout, the deadline scheduler's poll
   and lease, and the external-call lease (`SNODRA_SAGAS_*`, `SNODRA_DEADLINES_*`, `SNODRA_EXTERNAL_CALLS_LEASE_MS`);
   `sagas_enabled=False` (`SNODRA_SAGAS_ENABLED`) runs no saga.
 - **Saga deadlines**: `ctx.schedule(...)` records a deadline and returns its id; `ctx.cancel_deadline(id)` and

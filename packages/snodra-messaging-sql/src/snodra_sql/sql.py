@@ -2655,7 +2655,16 @@ class _MySQLTarget:
 
     @classmethod
     def parse(cls, url: str) -> _MySQLTarget:
-        parsed = urlsplit(url)
+        """Reads ``url``. A refusal names what is wrong, never a part of the URL: a password can end up anywhere in
+        one that does not parse."""
+        try:
+            parsed = urlsplit(url)
+            port = parsed.port
+        except ValueError:
+            raise ValueError(
+                "the MySQL URL cannot be read: it must be mysql://user:password@host:port/database, with a port from "
+                "1 to 65535 and a password that escapes '/', '@', '?' and '#' as %2F, %40, %3F and %23"
+            ) from None
         if parsed.scheme.lower() != "mysql":
             raise ValueError("the SQL message store reads a MySQL URL as mysql://user:password@host:port/database")
         database = unquote(parsed.path.lstrip("/"))
@@ -2673,11 +2682,12 @@ class _MySQLTarget:
                     continue
             options[name] = value
         charset = str(options.pop("charset", "utf8mb4"))
+        password = str(options.pop("password", unquote(parsed.password or "")))
         return cls(
             host=parsed.hostname or "localhost",
-            port=parsed.port or 3306,
+            port=port or 3306,
             user=unquote(parsed.username or ""),
-            password=unquote(parsed.password or ""),
+            password=password,
             database=database,
             charset=charset,
             options=options,

@@ -306,6 +306,38 @@ def test_the_mysql_password_is_not_in_the_array_repr() -> None:
     assert target.password == "secret"
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "mysql://user:se/cret@localhost/db",
+        "mysql://user:S3cr3t@localhost:S3cr3t/db",
+        "mysql://user:S3cr3t@localhost:99999/db",
+        "mysql://user:S3cr3t@localhost:-1/db",
+        "mysql://user:S3cr3t@[localhost/db",
+    ],
+)
+def test_a_mysql_url_that_cannot_be_read_never_shows_the_password(url: str) -> None:
+    with pytest.raises(ValueError, match="the MySQL URL cannot be read") as refused:
+        _MySQLTarget.parse(url)
+    for text in (str(refused.value), repr(refused.value)):
+        assert "S3cr3t" not in text
+        assert "cret" not in text
+    assert refused.value.__cause__ is None
+    assert refused.value.__suppress_context__
+
+
+def test_a_mysql_password_option_is_not_in_the_repr() -> None:
+    target = _MySQLTarget.parse("mysql://user@localhost/db?password=S3cr3t&connect_timeout=5")
+    assert "S3cr3t" not in repr(target)
+    assert target.kwargs()["password"] == "S3cr3t"
+    assert target.kwargs()["connect_timeout"] == 5
+    assert "connect_timeout" in repr(target)
+    query_wins = _MySQLTarget.parse("mysql://user:inline@localhost/db?password=S3cr3t")
+    assert "S3cr3t" not in repr(query_wins)
+    assert "inline" not in repr(query_wins)
+    assert query_wins.kwargs()["password"] == "S3cr3t"
+
+
 async def test_an_empty_claim_owner_is_refused(store: SqlStore) -> None:
     """SG-31: an empty owner cannot be told apart from nobody in the owner column."""
     with pytest.raises(InvalidMessage, match="non-empty claim owner"):
