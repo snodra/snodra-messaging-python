@@ -1,12 +1,12 @@
 """The deadline scheduler: one instance claims each due deadline under a lease and fires it.
 
-A deadline is recorded and cancelled in the saga's transaction. This scheduler claims one due deadline at a time with
-``deadlines.claim_due``; :class:`~snodra._saga_runtime.SagaRuntime.apply_deadline` loads the saga, runs the handler,
-writes the state and marks the deadline fired in one transaction. A failed or crashed firing leaves the claim to
-expire, so a deadline fires at least once, never before it is due, and never for a cancelled deadline or an ended saga.
+A deadline is recorded and cancelled in the saga's transaction. Every poll this scheduler claims the due deadlines
+one at a time with ``deadlines.claim_due``, at most a batch of them;
+:class:`~snodra._saga_runtime.SagaRuntime.apply_deadline` loads the saga, runs the handler, writes the state and marks
+the deadline fired in one transaction. A failed or crashed firing leaves the claim to expire, so a deadline fires at
+least once, never before it is due, and never for a cancelled deadline or an ended saga.
 
-For a telemetry that asks for the saga gauges, the scheduler counts the overdue deadlines per name after a poll that
-found nothing more to fire, and at most every poll interval while it keeps firing
+For a telemetry that asks for the saga gauges, the scheduler counts the overdue deadlines per name after every poll
 (:attr:`DeadlineScheduler.deadlines_due`).
 
 See https://snodra.damoreira.com/docs/library-authors/writing-a-library/#deadlines.
@@ -48,6 +48,7 @@ class DeadlineScheduler:
         self._timings = timings
         self._owner = f"deadline-{uuid.uuid4()}"
         self._running = False
+        self._stopped = False
         self._task: asyncio.Task[None] | None = None
 
     @property
@@ -61,17 +62,22 @@ class DeadlineScheduler:
 
     def stop(self) -> None:
         self._running = False
+        self._stopped = True
         if self._task is not None:
             self._task.cancel()
 
     async def run_once(self) -> bool:
-        """Claims and fires at most one due deadline; whether one was claimed."""
-        now = self._clock()
-        claimed = await self._deadlines.claim_due(self._owner, now, now + int(self._timings.deadline_lease * 1000))
-        if claimed is None:
-            return False
-        await self._fire(claimed)
-        return True
+        """Claims and fires the due deadlines, one at a time, at most a batch (``deadline_batch``); whether one was
+        claimed."""
+        claimed = 0
+        while claimed < self._timings.deadline_batch and not self._stopped:
+            now = self._clock()
+            deadline = await self._deadlines.claim_due(self._owner, now, now + int(self._timings.deadline_lease * 1000))
+            if deadline is None:
+                break
+            claimed += 1
+            await self._fire(deadline)
+        return claimed > 0
 
     async def _fire(self, deadline: DeadlineDocument) -> None:
         try:
@@ -79,7 +85,7 @@ class DeadlineScheduler:
         except asyncio.CancelledError:
             raise
         except Exception as error:
-            log.error(
+            log.warning(
                 "deadline %s of saga %s failed; its claim expires and it fires again: %s",
                 deadline.id,
                 deadline.saga_id,
@@ -98,23 +104,16 @@ class DeadlineScheduler:
         self.deadlines_due = dict.fromkeys(self.deadlines_due, 0) | overdue
 
     async def _loop(self) -> None:
-        loop = asyncio.get_running_loop()
-        counted_at: float | None = None
         while self._running:
             try:
-                fired = await self.run_once()
+                await self.run_once()
             except asyncio.CancelledError:
                 raise
             except Exception:
                 log.exception("the deadline scheduler pass failed; the next pass retries")
-                fired = False
-            if self._counts_overdue and (
-                not fired or counted_at is None or loop.time() - counted_at >= self._timings.deadline_poll
-            ):
+            if self._counts_overdue:
                 await self.count_overdue()
-                counted_at = loop.time()
-            if not fired:
-                await asyncio.sleep(self._timings.deadline_poll)
+            await asyncio.sleep(self._timings.deadline_poll)
 
 
 __all__ = ["DeadlineScheduler"]

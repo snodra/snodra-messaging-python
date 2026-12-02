@@ -201,6 +201,7 @@ class SagaModel:
         if self._closed:
             raise RegistrationClosed(f"saga {cls.__qualname__}: sagas are registered before the app starts")
         definition = _definition(cls, name)
+        self._check_round_trip(definition)
         if definition.name in self._by_name:
             other = self._by_name[definition.name].cls
             raise SagaError(
@@ -210,6 +211,23 @@ class SagaModel:
         for event_type in definition.event_types:
             self._by_event.setdefault(event_type, []).append(definition)
         return cls
+
+    def _check_round_trip(self, definition: SagaDefinition) -> None:
+        """The stored form (the JSON text of a fresh instance) must be an object that decodes and encodes to the same
+        text: a state that changes when it is read back would change at every handling."""
+        label = definition.cls.__qualname__
+        try:
+            stored = self.encode_state(definition, definition.cls())
+            if not isinstance(json.loads(stored), dict):
+                raise ValueError(f"it is not a JSON object: {stored}")
+            again = self.encode_state(definition, self.decode_state(definition, stored))
+            if again != stored:
+                raise ValueError(f"encoding it again gave a different document: {stored} then {again}")
+        except Exception as error:
+            raise SagaError(
+                f"saga {label} does not round-trip through the library's JSON codec (its state is stored as that JSON "
+                f"text): {error}"
+            ) from error
 
     def definitions(self) -> tuple[SagaDefinition, ...]:
         return tuple(self._by_name.values())

@@ -59,6 +59,20 @@ class Handler:
     key: Callable[[Any, Any], str] | None = None
     """An idempotent command handler's key function over the decoded message and its ``MessageInfo``; None reads the
     ``idempotency-key`` header."""
+    metric: str = ""
+    """The handler's name on the metrics (:func:`metric_name_of`)."""
+
+
+def metric_name_of(fn: object, message_type: str) -> str:
+    """The handler's name on the metrics, computed once at registration: the qualified name of the function, unwrapped
+    through ``__wrapped__`` (a ``functools.wraps`` decorator), without ``<locals>.``; else the handled message's type (a
+    name made from the object's ``repr``, a ``functools.partial`` for one, could change with every start)."""
+    try:
+        target = inspect.unwrap(fn)  # type: ignore[arg-type]
+    except ValueError:  # a __wrapped__ cycle
+        target = fn
+    name = getattr(target, "__qualname__", None)
+    return name.replace("<locals>.", "") if isinstance(name, str) else message_type
 
 
 def label_of(fn: object) -> str:
@@ -148,6 +162,7 @@ class Registry:
             response,
             update,
             key,
+            metric_name_of(fn, name),
         )
         self._handlers[kind][name] = handler
         return handler

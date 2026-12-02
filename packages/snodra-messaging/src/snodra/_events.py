@@ -35,7 +35,7 @@ from snodra._eventstore import EventHeaders as EventHeaders
 from snodra._eventstore import OutgoingEvent as OutgoingEvent
 from snodra._ids import new_id
 from snodra._messages import type_name, type_version
-from snodra._registry import _message_class, label_of
+from snodra._registry import _message_class, label_of, metric_name_of
 from snodra._reset import ResetContext
 from snodra._store import OutboxEntry, check_outbox_payload, now_ms
 
@@ -119,6 +119,8 @@ class EventHandler:
     """An idempotent event handler's key and crash policy; None for an ordinary one."""
     adapter: IdempotentAdapter | None = field(default=None, repr=False, compare=False)
     """What runs an idempotent handler's body under its external-call record."""
+    metric: str = ""
+    """The handler's name on the metrics (:func:`snodra._registry.metric_name_of`)."""
 
     async def run(self, message: object) -> None:
         """Runs the handler on the decoded event: an idempotent one under its external-call record."""
@@ -194,6 +196,7 @@ class EventRegistry:
             replay=replay,
             idempotency=idempotency,
             adapter=adapter,
+            metric=metric_name_of(fn, type_name(message)),
         )
         self._handlers.setdefault(processor, {}).setdefault(handler.type, []).append(handler)
         return handler

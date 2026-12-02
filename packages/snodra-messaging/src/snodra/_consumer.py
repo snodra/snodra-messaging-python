@@ -7,9 +7,11 @@ For every record the event store delivers:
   in one transaction of the message store; the marker and the handlers' writes (an event they publish included) commit
   together, and the record is acknowledged only after the commit. An existing marker makes the delivery a duplicate: the
   handlers are skipped and the record is acknowledged.
-- **The saga stage** of the ``default`` processor runs after stage 1 committed and also when stage 1 exhausted its
-  attempts: every interested saga type applies the event in its own transaction (its marker, state, dispatch entries
-  and deadlines), and the record is acknowledged only after both stages. A replay skips the sagas.
+- **The saga stage** of the ``default`` processor runs in every attempt after stage 1, also when stage 1 failed: every
+  interested saga type applies the event in its own transaction (its marker, state, dispatch entries and deadlines),
+  and the record is acknowledged only after both stages. A replay skips the sagas. A record whose saga stage alone keeps
+  failing is logged and skipped after the record's attempts (counted ``failed``), never a dead letter: stage 1 has
+  nothing to retry.
 - **A failing handler** is retried with the level-1 scaled backoff; a record that exhausts its attempts is parked as a
   dead letter (mode ``collection``), published to the event store's dead-letter source (mode ``event-store``) or logged
   and skipped (mode ``log``), then acknowledged. A malformed record (no type header, a payload that is not a JSON
@@ -447,25 +449,7 @@ class EventConsumer:
         if not is_json_object(delivery.payload):
             await self._invalid(subscription, delivery, type_, "payload is not a JSON object", replay)
             return
-        if not handlers:
-            try:
-                await self._saga_stage(delivery, type_, event_id, replay)
-            except asyncio.CancelledError:
-                raise
-            except Exception as error:
-                log.warning(
-                    "the saga stage of the %s event %s failed, redelivering it: %s",
-                    type_,
-                    event_id,
-                    error,
-                )
-                await self._redeliver(subscription, delivery)
-                await asyncio.sleep(self._backoff)
-                return
-            self._consumed(type_, "handled")
-            await self._ack(subscription, delivery)
-            return
-        if await self._sequenced(subscription, delivery, type_, replay):
+        if handlers and await self._sequenced(subscription, delivery, type_, replay):
             return
         await self._attempt(subscription, delivery, type_, event_id, handlers, replay)
 
@@ -519,59 +503,68 @@ class EventConsumer:
         handlers: tuple[EventHandler, ...],
         replay: bool,
     ) -> None:
-        """Runs stage 1 with its attempts and backoff; an exhausted record goes to the dead letters."""
+        """Runs both stages with the record's attempts and backoff: each attempt runs stage 1 (when the processor has
+        handlers of the type) and then the saga stage, also after stage 1 failed. Stage 1's failure decides the attempt;
+        a saga-stage failure alone fails it too. An exhausted record goes to the dead letters, or, when only the saga
+        stage failed, is logged and skipped."""
         info = event_message(event_id, type_, delivery.headers)
         user_id = delivery.headers.get(EventHeaders.USER_ID, "")
         # TODO(spec-gap): SG-20
         failure: BaseException | None = None
+        saga_only = False
         attempt = 0
         for attempt in range(1, self._max_attempts + 1):
-            try:
-                with event_handling(info, user_id):
-                    started = time.perf_counter()
-                    try:
-                        duplicate = await self._stage_one(delivery, type_, event_id, handlers, replay)
-                    finally:
-                        self._telemetry.event_handled(self._processor, type_, time.perf_counter() - started)
-            except asyncio.CancelledError as error:
-                if _cancelling():
-                    raise
-                failure = error
-            except _Undecodable as error:
-                # TODO(spec-gap): SG-22
-                # The payload does not fit the handler's message class: another attempt cannot change it.
-                failure = error.error
-                break
-            except Exception as error:
-                failure = error
-            else:
+            failure, saga_only = None, False
+            undecodable = False
+            duplicate = False
+            if handlers:
                 try:
-                    await self._saga_stage(delivery, type_, event_id, replay)
-                except asyncio.CancelledError:
-                    raise
+                    with event_handling(info, user_id):
+                        started = time.perf_counter()
+                        try:
+                            duplicate = await self._stage_one(delivery, type_, event_id, handlers, replay)
+                        finally:
+                            self._telemetry.event_handled(self._processor, type_, time.perf_counter() - started)
+                except asyncio.CancelledError as error:
+                    if _cancelling():
+                        raise
+                    failure = error
+                except _Undecodable as error:
+                    # TODO(spec-gap): SG-22
+                    # The payload does not fit the handler's message class: another attempt cannot change it.
+                    failure = error.error
+                    undecodable = True
                 except Exception as error:
                     failure = error
+            try:
+                await self._saga_stage(delivery, type_, event_id, replay)
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                if failure is None:
+                    failure, saga_only = error, True
                 else:
-                    self._processed_total += 1
-                    if duplicate:
-                        log.debug("skipping the duplicate %s event %s", type_, event_id)
-                    # A duplicate the sagas still saw was handled by them.
-                    seen_before = duplicate and not self._sagas_see(type_, replay)
-                    self._consumed(type_, "duplicate" if seen_before else "handled")
-                    await self._ack(subscription, delivery)
-                    return
-            if attempt < self._max_attempts:
-                log.warning(
-                    "the %s event %s failed on attempt %d, retrying: %s",
-                    type_,
-                    event_id,
-                    attempt,
-                    failure,
-                )
-                await asyncio.sleep(self._backoff)
-                continue
-            break
-        await self._exhausted(subscription, delivery, type_, failure, attempt, replay)
+                    log.warning("the saga stage of the failed %s event %s also failed: %s", type_, event_id, error)
+            if failure is None:
+                self._processed_total += 1
+                if duplicate:
+                    log.debug("skipping the duplicate %s event %s", type_, event_id)
+                # A duplicate the sagas still saw was handled by them.
+                seen_before = duplicate and not self._sagas_see(type_, replay)
+                self._consumed(type_, "duplicate" if seen_before else "handled")
+                await self._ack(subscription, delivery)
+                return
+            if undecodable or attempt >= self._max_attempts:
+                break
+            log.warning(
+                "the %s event %s failed on attempt %d, retrying: %s",
+                type_,
+                event_id,
+                attempt,
+                failure,
+            )
+            await asyncio.sleep(self._backoff)
+        await self._exhausted(subscription, delivery, type_, failure, attempt, replay, saga_only=saga_only)
 
     async def _exhausted(
         self,
@@ -581,18 +574,30 @@ class EventConsumer:
         failure: BaseException | None,
         attempts: int,
         replay: bool,
+        *,
+        saga_only: bool = False,
     ) -> None:
-        """A record failed every attempt: park it, publish it to the dead-letter source, or log and skip it."""
+        """A record failed every attempt: park it, publish it to the dead-letter source, or log and skip it. When only
+        the saga stage failed it is logged and skipped in every mode: stage 1 is done (or had nothing to do), so a
+        letter would have nothing to retry."""
         self._failed_total += 1
-        event_id = self._event_id(delivery)
-        try:
-            await self._saga_stage(delivery, type_, event_id, replay)
-        except asyncio.CancelledError:
-            raise
-        except Exception as saga_error:
-            log.warning("the saga stage of the failed %s event %s also failed: %s", type_, event_id, saga_error)
         self._failing(failure) if isinstance(failure, Exception) else self._failing_text(str(failure))
         error = _error_of(failure)
+        if saga_only:
+            log.error(
+                "Giving up on the saga stage of event type=%s id=%s at %s-%s@%s after %d attempts: %s: %s",
+                type_,
+                delivery.headers.get(EventHeaders.ID, ""),
+                self._source,
+                delivery.segment,
+                delivery.position,
+                attempts,
+                error.type_name,
+                error.message,
+            )
+            self._consumed(type_, "failed")
+            await self._ack(subscription, delivery)
+            return
         if self._mode == COLLECTION:
             letter = self._letter(delivery, DeadLetterReason.HANDLER_FAILED, error, attempts, replay=replay)
             log.error(
@@ -761,10 +766,10 @@ class EventConsumer:
             self._consumed(type_, "duplicate")
             await self._ack(subscription, delivery)
             return True
-        # Kotlin's order: a duplicate is acknowledged first; stage 2 then runs before the record is parked behind
-        # another letter, so a saga does not miss an event because its key was blocked in the message store.
+        # A duplicate is acknowledged first; stage 2 then runs before the record is parked behind another letter, so a
+        # saga does not miss an event because its key was blocked in the message store.
         if not replay:
-            await self._saga_stage(delivery, type_, self._event_id(delivery), replay)
+            await self._sequenced_saga_stage(delivery, type_)
         letter = self._letter(
             delivery, DeadLetterReason.SEQUENCED, DeadLetterError.sequenced(head), 0, blocked_by=head, replay=replay
         )
@@ -779,6 +784,36 @@ class EventConsumer:
         )
         await self._to_sink(subscription, delivery, type_, self._park_work(letter))
         return True
+
+    async def _sequenced_saga_stage(self, delivery: Delivery, type_: str) -> None:
+        """The saga stage alone, for a record parked ``SEQUENCED``, with the attempts and backoff of any record: a
+        failure that outlives them is logged and skipped (counted in the processor's failed total), and the record is
+        parked all the same."""
+        event_id = self._event_id(delivery)
+        for attempt in range(1, self._max_attempts + 1):
+            try:
+                await self._saga_stage(delivery, type_, event_id, False)
+                return
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                if attempt >= self._max_attempts:
+                    self._failed_total += 1
+                    self._failing(error)
+                    log.error(
+                        "Giving up on the saga stage of sequenced event type=%s id=%s at %s-%s@%s after %d attempts: "
+                        "%s: %s",
+                        type_,
+                        event_id,
+                        self._source,
+                        delivery.segment,
+                        delivery.position,
+                        attempt,
+                        type(error).__name__,
+                        error,
+                    )
+                    return
+                await asyncio.sleep(self._backoff)
 
     def _park_work(self, letter: DeadLetter) -> Callable[[], Awaitable[str]]:
         """What writes ``letter`` and keeps what the status and the sequencing need when it succeeded; its outcome:

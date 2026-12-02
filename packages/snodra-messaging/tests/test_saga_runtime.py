@@ -283,3 +283,71 @@ async def test_a_failure_then_conflicts_give_up_after_the_attempts_in_all() -> N
     # saga_stage_max_attempts is 5: the conflicts and the failure count together.
     assert calls == 5
     assert gave_up.value.attempts == 5
+
+
+async def test_five_attempts_in_all_whatever_mix_of_conflicts_and_failures() -> None:
+    from snodra._store import Conflict
+
+    runtime, store, model = await _runtime(PaymentSaga)
+    definition = model.definitions()[0]
+    calls = 0
+    original = runtime._attempt
+
+    async def attempt(*args: Any, **kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("the handler failed once")
+        raise Conflict("another instance wrote the saga")
+
+    runtime._attempt = attempt  # type: ignore[method-assign]
+    await runtime.process("test.OrderPlaced", b'{"orderId":"o-1"}', _headers(), "evt-1")
+    assert calls == 5, "parked after the fifth attempt in all, the failure counted with the conflicts"
+    (failure,) = await store.sagas.failures.list(tx=store.plain())
+    assert failure.attempts == 5
+    assert failure.saga_type == definition.name
+    runtime._attempt = original  # type: ignore[method-assign]
+
+
+async def test_a_state_that_does_not_reencode_equal_is_refused_at_registration() -> None:
+    @dataclass
+    class FloatState:
+        amount: float = 1  # the codec writes 1, reads it as 1.0 and writes 1.0
+
+        @saga_start("order_id")
+        async def on(self, event: OrderPlaced) -> None:
+            pass
+
+    with pytest.raises(SagaError, match=r"FloatState.*(again|different)"):
+        _model(FloatState)
+
+    @dataclass
+    class WholeState:
+        amount: float = 1.5
+
+        @saga_start("order_id")
+        async def on(self, event: OrderPlaced) -> None:
+            pass
+
+    _model(WholeState)  # 1.5 is written as 1.5 again: equal text
+
+
+async def test_due_deadlines_are_claimed_in_a_batch() -> None:
+    from snodra._deadline import DeadlineScheduler
+
+    clock = [1_000]
+    store = MemoryStore(clock=lambda: clock[0])
+    model = _model(PaymentSaga)
+    runtime = SagaRuntime(model, store, __import__("snodra").JsonCodec(), clock=lambda: clock[0], timings=_timings())
+    for n in range(10):
+        await runtime.process("test.OrderPlaced", f'{{"orderId":"o-{n}"}}'.encode(), _headers(f"evt-{n}"), f"evt-{n}")
+    definition = model.definitions()[0]
+    assert (await store.sagas.deadlines.count_overdue_by_name(10**12)) == {"timeout": 10}
+    scheduler = DeadlineScheduler(
+        deadlines=store.sagas.deadlines, sagas=runtime, clock=lambda: clock[0], timings=_timings()
+    )
+    clock[0] = 1_000 + 61_000
+    assert await scheduler.run_once()
+    assert (await store.sagas.deadlines.count_overdue_by_name(clock[0])) == {}, "all ten fired in one poll"
+    assert definition.name not in await store.sagas.sagas.count_live_by_type(), "every timeout ended its saga"
+    assert not await scheduler.run_once(), "nothing left"

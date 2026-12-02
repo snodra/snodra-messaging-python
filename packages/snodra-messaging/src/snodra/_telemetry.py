@@ -178,9 +178,10 @@ class Telemetry(Protocol):
         with its caller counts nothing."""
 
     def saga_command_failure(self, command_type: str, reason: str) -> None:
-        """A ``SagaCommandFailed`` for ``command_type`` that nothing in the service handled or whose delivery was given
-        up, with its reason's wire value; or a saga's event the outbox cannot take, ``command_type`` the event's type
-        and ``reason`` ``INVALID``."""
+        """A saga command failure nobody took: its ``SagaCommandFailed`` notice was taken by nothing in the service (no
+        ordinary handler and no live saga instance), or its delivery was given up after its attempts; ``reason`` is the
+        notice's reason (its wire value). Also a saga's event the outbox can never take: ``command_type`` is then the
+        event's type and ``reason`` ``INVALID``."""
 
     @property
     def counts_sagas(self) -> bool:

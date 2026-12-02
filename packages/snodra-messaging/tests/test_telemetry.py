@@ -1503,3 +1503,133 @@ def test_a_raising_telemetry_does_not_stop_the_sagas(caplog: pytest.LogCaptureFi
         guarded.external_call("charge", "succeeded")
         guarded.saga_command_failure("orders.ChargeCard", "FAILED")
     assert len([r for r in caplog.records if r.name == "snodra.telemetry"]) == 7
+
+
+def _wraps(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """A decorator made with functools.wraps, as a service's own logging or retry decorator is."""
+    import functools
+
+    @functools.wraps(fn)
+    async def wrapper(*args: Any, **kwargs: Any) -> Any:
+        return await fn(*args, **kwargs)
+
+    return wrapper
+
+
+async def test_the_handler_label_unwraps_a_decorator_and_names_an_idempotent_event_handler(hub: FakeHub) -> None:
+    rec = TelemetryRecorder()
+    store = MemoryStore()
+    app = new_app(
+        hub,
+        store=store,
+        event_store=snodra.MemoryEventStore(),
+        outbox_enabled=False,
+        consumer_enabled=False,
+        telemetry=rec,
+    )
+
+    @app.idempotent_command_handler
+    @_wraps
+    async def charge(command: ChargeCard) -> CardCharged:
+        return CardCharged(command.order_id)
+
+    @app.idempotent_event_handler(key=lambda event, info: f"stamp:{event.order_id}")
+    async def placed(event: OrderPlaced) -> None:
+        pass
+
+    await app.start()
+    try:
+        await app.send(ChargeCard("o-1"), CardCharged, headers={"idempotency-key": "k-1"})
+        await app.accept_external("test", "e-1", OrderPlaced("o-1"))
+    finally:
+        await app.shutdown()
+    where = "test_the_handler_label_unwraps_a_decorator_and_names_an_idempotent_event_handler"
+    assert rec.external_calls == [
+        (f"{where}.charge", "succeeded"),
+        (f"{where}.placed", "succeeded"),
+    ], "the wrapped function's own name; an idempotent event handler by its registered name"
+
+
+def test_a_handler_without_a_qualified_name_is_labelled_by_its_message_type() -> None:
+    import functools
+
+    from snodra._registry import metric_name_of
+
+    async def stamp(event: OrderPlaced, suffix: str) -> None:
+        pass
+
+    assert metric_name_of(functools.partial(stamp, suffix="x"), "orders.OrderPlaced") == "orders.OrderPlaced"
+    assert metric_name_of(_wraps(stamp), "orders.OrderPlaced") == (
+        "test_a_handler_without_a_qualified_name_is_labelled_by_its_message_type.stamp"
+    ), "the wrapped function, without <locals>"
+
+
+async def test_the_retryable_paths_of_an_external_idempotent_handler_are_counted(hub: FakeHub) -> None:
+    rec = TelemetryRecorder()
+    store = MemoryStore()
+    now = now_ms()
+    await store.external.insert(
+        ExternalCall(
+            key="in-flight",
+            status=ExternalCallStatus.IN_PROGRESS,
+            attempts=1,
+            updated_at_ms=now - 1_000,
+            lease_until_ms=now + 600_000,
+            owner="another-call",
+        )
+    )
+    app = new_app(hub, store=store, outbox_enabled=False, telemetry=rec)
+
+    @app.idempotent_command_handler(external_idempotent=True)
+    async def charge(command: ChargeCard) -> CardCharged:
+        if command.order_id == "busy":
+            raise snodra.Retryable("partner busy")
+        return CardCharged(command.order_id)
+
+    await app.start()
+    try:
+        for key, order_id in (("k-1", "busy"), ("in-flight", "ok")):
+            with contextlib.suppress(HubError):
+                await app.send(ChargeCard(order_id), CardCharged, headers={"idempotency-key": key})
+    finally:
+        await app.shutdown()
+    handler = "test_the_retryable_paths_of_an_external_idempotent_handler_are_counted.charge"
+    assert rec.external_calls == [(handler, "retryable"), (handler, "retryable")], (
+        "a body that asks for a retry, and a key another call holds"
+    )
+    assert await store.external.find("k-1") is None, "the retryable failure reset the record"
+
+
+async def test_the_overdue_deadlines_are_counted_after_every_poll_and_a_failed_count_keeps_the_last() -> None:
+    from snodra._deadline import DeadlineScheduler
+
+    rec = TelemetryRecorder()
+    clock = Clock(1_000)
+    store = MemoryStore(clock=clock)
+    runtime = _saga_runtime(rec, store, {"orders": DeadlineSaga}, clock=clock)
+    for n in range(3):
+        await runtime.process(*_saga_event("orders.OrderPlaced", f"e-{n}", f"o-{n}"))
+    counting = _CountingSagaStores(store)
+    scheduler = DeadlineScheduler(
+        deadlines=store.sagas.deadlines,
+        sagas=runtime,
+        clock=clock,
+        timings=_saga_timings(deadline_poll=0.01, deadline_batch=2),
+        counts_overdue=True,
+    )
+    clock.advance(61)
+    task = scheduler.start()
+    try:
+        await eventually(lambda: scheduler.deadlines_due.get("timeout") == 0 and counting.queries >= 3)
+        assert scheduler.deadlines_due == {"reminder": 0, "timeout": 0}, "every name seen once stays, at 0"
+
+        async def down(now: int) -> dict[str, int]:
+            raise RuntimeError("the store is down")
+
+        store.sagas.deadlines.count_overdue_by_name = down  # type: ignore[method-assign,assignment]
+        before = counting.polls
+        await eventually(lambda: counting.polls >= before + 2)
+        assert scheduler.deadlines_due == {"reminder": 0, "timeout": 0}, "a failed count keeps the last values"
+    finally:
+        scheduler.stop()
+        await asyncio.gather(task, return_exceptions=True)

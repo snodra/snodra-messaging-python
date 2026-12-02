@@ -143,7 +143,7 @@ class IdempotentAdapter:
         return await self._run(
             what="command",
             label=handler.label,
-            handler=_metric_name(handler.fn, handler.label, handler.type),
+            handler=handler.metric or handler.type,
             key_function=handler.key,
             partner=handler.partner_idempotent,
             message=message,
@@ -160,7 +160,7 @@ class IdempotentAdapter:
         await self._run(
             what="event handler",
             label=handler.label,
-            handler=_metric_name(handler.fn, handler.label, handler.type),
+            handler=handler.metric or handler.type,
             key_function=idempotency.key,
             partner=idempotency.external_idempotent,
             message=message,
@@ -455,12 +455,6 @@ def _key_of(what: str, label: str, key_function: IdempotencyKey | None, message:
     if not value.strip():
         raise HandlerError(f"the idempotent {what} {label}: its key is blank for this message")
     return value
-
-
-def _metric_name(fn: object, label: str, message_type: str) -> str:
-    """The handler's name on the metrics: its registered name when its function has a qualified name, else the handled
-    message's type (a name made from the object's ``repr`` could change with every start)."""
-    return label if isinstance(getattr(fn, "__qualname__", None), str) else message_type
 
 
 def _no_reply(result: object) -> bytes:

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
+import logging
 import time
 from collections.abc import Sequence
 from dataclasses import replace
@@ -19,12 +21,23 @@ from eventhelpers import (
 )
 from fakehub import FakeHub, ack
 from helpers import SCALED, eventually, library_tasks, new_app
-from snodra import App, Caller, DecodeError, JsonCodec, MemoryStore, MessageInfo, current_caller, current_message
+from snodra import (
+    App,
+    Caller,
+    DecodeError,
+    JsonCodec,
+    MemoryStore,
+    MessageInfo,
+    current_caller,
+    current_message,
+    saga_start,
+)
 from snodra._consumer import EventConsumer
 from snodra._events import EventRegistry
 from snodra._eventstore import ReplayRange, SubscriptionSpec
 from snodra._store import ProcessedMarker, ProcessedStore, Tx
 from snodra._timings import Timings
+from telemetryhelpers import TelemetryRecorder
 
 
 def _fast_timings(**changes: object) -> Timings:
@@ -596,3 +609,68 @@ async def test_an_old_consumer_task_does_not_report_a_new_one_stopped() -> None:
     second.cancel()
     await asyncio.gather(second, return_exceptions=True)
     assert consumer.running is False
+
+
+class _PlacedSaga:
+    @saga_start("order_id")
+    async def placed(self, event: OrderPlaced) -> None:
+        pass
+
+
+async def _failing_saga_stage(app: App) -> list[float]:
+    """Makes the app's saga stage fail on every record; the times of its calls."""
+    runtime = app._saga_runtime
+    assert runtime is not None
+    times: list[float] = []
+
+    async def process(*args: object, **kwargs: object) -> bool:
+        times.append(time.monotonic())
+        raise RuntimeError("the saga store is down")
+
+    runtime.process = process  # type: ignore[method-assign]
+    return times
+
+
+async def test_a_failing_saga_stage_is_given_up_after_the_consumers_attempts(
+    hub: FakeHub, caplog: pytest.LogCaptureFixture
+) -> None:
+    store = MemoryStore()
+    events = ScriptedEventStore()
+    rec = TelemetryRecorder()
+    app = new_app(hub, store=store, event_store=events, outbox_enabled=False, telemetry=rec, _timings=_fast_timings())
+    app.saga("test.PlacedSaga")(_PlacedSaga)  # only sagas handle orders.OrderPlaced here
+    sub = await _started(hub, app, events)
+    times = await _failing_saga_stage(app)
+    with caplog.at_level(logging.ERROR, logger="snodra"):
+        sub.deliver(delivery())
+        await _acked(sub)
+    assert len(times) == 5, "the consumer's five attempts"
+    assert all(later - earlier >= 0.009 for earlier, later in itertools.pairwise(times)), "the handler backoff apart"
+    assert sub.redeliveries == []
+    assert await store.dead_letters.count("default") == 0, "no letter: stage 1 has nothing to retry"
+    (record,) = [r for r in caplog.records if "saga stage" in r.getMessage() and r.levelno == logging.ERROR]
+    assert "e-1" in record.getMessage()
+    assert "5 attempts" in record.getMessage()
+    assert ("default", "orders.OrderPlaced", "failed") in rec.consumed
+
+
+async def test_a_saga_stage_that_fails_after_stage_one_parks_no_letter(hub: FakeHub) -> None:
+    store = MemoryStore()
+    events = ScriptedEventStore()
+    rec = TelemetryRecorder()
+    app = new_app(hub, store=store, event_store=events, outbox_enabled=False, telemetry=rec, _timings=_fast_timings())
+    handled: list[str] = []
+
+    @app.event_handler
+    async def on_placed(event: OrderPlaced) -> None:
+        handled.append(event.order_id)
+
+    app.saga("test.PlacedSaga")(_PlacedSaga)
+    sub = await _started(hub, app, events)
+    times = await _failing_saga_stage(app)
+    sub.deliver(delivery())
+    await _acked(sub)
+    assert len(times) == 5
+    assert handled == ["o-1"], "stage 1 committed once; its marker makes the later attempts duplicates"
+    assert await store.dead_letters.count("default") == 0, "no letter: stage 1 has nothing to retry"
+    assert ("default", "orders.OrderPlaced", "failed") in rec.consumed
