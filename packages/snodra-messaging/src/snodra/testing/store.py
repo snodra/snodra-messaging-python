@@ -1033,7 +1033,8 @@ async def external_call_idempotency_returns_first_result(store: MessageStore) ->
 
 
 async def saga_ports_round_trip(store: MessageStore) -> None:
-    """Each saga port writes what it reads back, in a committed transaction; an aborted one leaves nothing."""
+    """Each saga port writes what it reads back, in a committed transaction; an aborted one leaves nothing. The live
+    instances of an association come back oldest first (creation time, then id)."""
     sagas = store.sagas
     txs = store
     now = now_ms()
@@ -1075,6 +1076,26 @@ async def saga_ports_round_trip(store: MessageStore) -> None:
     except _Rollback:
         pass
     assert await sagas.sagas.find_by_id(rolled_back.id, tx=txs.plain()) is None
+
+    # Live instances run oldest first: by creation time, then by id. Inserted newest first, with a tie on the time.
+    order_type = f"conformance.Order{uuid.uuid4().hex}"
+    association = (Association("orderId", "o-9"),)
+    tie = [f"b-{uuid.uuid4()}", f"a-{uuid.uuid4()}"]
+    inserted = [
+        _saga(order_type, f"c-{uuid.uuid4()}", start_key=None, now=now + 2_000, associations=association),
+        _saga(order_type, tie[0], start_key=None, now=now + 1_000, associations=association),
+        _saga(order_type, tie[1], start_key=None, now=now + 1_000, associations=association),
+        _saga(order_type, f"d-{uuid.uuid4()}", start_key=None, now=now, associations=association),
+    ]
+    async with txs.transaction():
+        for live in inserted:
+            await sagas.sagas.insert(live)
+    found = [live.id for live in await sagas.sagas.find_live(order_type, "orderId", "o-9", tx=txs.plain())]
+    expected = [inserted[3].id, *sorted(tie), inserted[0].id]
+    assert found == expected, f"oldest first, then by id: {found}"
+    async with txs.transaction():
+        for live in inserted:
+            assert await sagas.sagas.update(replace(live, ended=True, ended_at_ms=now, version=1), 0)
 
     dispatch = replace(
         _dispatch_entry(saga.id, 1000, DispatchKind.COMMAND, now),
