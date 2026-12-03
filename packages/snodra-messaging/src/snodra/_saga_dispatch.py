@@ -106,9 +106,10 @@ class SagaDispatchRelay:
         """Stops the polling loop and the sagas in flight, and their sends.
 
         A send in flight is cancelled and its attempt is not counted: the entry stays due and is sent again with the
-        same idempotency key. The saga's lease is released as its turn ends, so another instance may claim the entry and
-        send it at once, while a handler that ignores the cancellation may still be running: every handler of a saga
-        command must be idempotent by its ``idempotency-key``. A lease renewal of the stopped send ends with it."""
+        same idempotency key. The saga's lease is normally released as its turn ends (when the release itself fails it
+        expires), so another instance may claim the entry and send it at once, while a handler that ignores the
+        cancellation may still be running: every handler of a saga command must be idempotent by its
+        ``idempotency-key``. A lease renewal of the stopped send ends with it."""
         self._running = False
         self._stopped = True
         if self._loop_task is not None:
@@ -436,16 +437,19 @@ class SagaDispatchRelay:
         most a batch per pass), so a slow notice handler holds one worker and not the poll."""
         if self._stopped:
             return
-        for _ in range(self._timings.saga_dispatch_batch):
+        claimed_count = 0
+        while claimed_count < self._timings.saga_dispatch_batch:
             now = self._clock()
             claimed = await self._store.sagas.dispatch.claim_due_notice(now, now + self._lease_ms())
             if claimed is None:
                 return
             if claimed.id in self._notices_in_flight:
+                # Its claim moved its next time a lease ahead, so the next claim is another notice: no slot spent.
                 continue
             task = asyncio.create_task(self._run_notice(claimed), name=f"snodra:saga-notice:{claimed.id}")
             self._notice_tasks.add(task)
             task.add_done_callback(self._notice_tasks.discard)
+            claimed_count += 1
 
     async def _run_notice(self, entry: SagaDispatchDocument) -> None:
         """Delivers one claimed notice on a worker of the pool."""
