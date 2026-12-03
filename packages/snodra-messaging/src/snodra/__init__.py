@@ -17,6 +17,8 @@ manager uses to bind the transaction the core sees. ``StoreLifecycle`` is the op
 from importlib.metadata import version
 
 from snodra._app import App
+from snodra._auth_status import AuthStatus
+from snodra._catalogue import Contracts, EventContract, MessageContract
 from snodra._codec import Codec, JsonCodec, RawJson
 from snodra._connection import Rejection
 from snodra._context import MessageInfo, current_caller, current_message
@@ -37,6 +39,7 @@ from snodra._errors import (
     OutcomeUnknown,
     PermissionDenied,
     RegistrationClosed,
+    RegistrationRejected,
     ReservedHeader,
     Retryable,
     SnodraError,
@@ -82,7 +85,7 @@ from snodra._eventstore import (
 from snodra._eventstore_memory import MemoryEventStore
 from snodra._external import IDEMPOTENCY_KEY_HEADER
 from snodra._gather import Gathered, Part
-from snodra._identity import Caller, Guard, authenticated, caller_matches, role
+from snodra._identity import Caller, Guard, authenticated, caller_matches, message_matches, role
 from snodra._ingress import INGRESS_MARKER_PREFIX, IngressResult
 from snodra._messages import message_type
 from snodra._reset import ResetContext
@@ -178,6 +181,7 @@ __all__ = [
     "AppendListener",
     "Assigned",
     "Association",
+    "AuthStatus",
     "Caller",
     "Capability",
     "ClientCertificate",
@@ -185,6 +189,7 @@ __all__ = [
     "Codec",
     "ConfigurationError",
     "Conflict",
+    "Contracts",
     "ControlOperation",
     "DeadLetter",
     "DeadLetterError",
@@ -202,6 +207,7 @@ __all__ = [
     "DispatchKind",
     "Earliest",
     "ErrorCode",
+    "EventContract",
     "EventHeaders",
     "EventStore",
     "EventStoreAdmin",
@@ -233,6 +239,7 @@ __all__ = [
     "LostParts",
     "MemoryEventStore",
     "MemoryStore",
+    "MessageContract",
     "MessageInfo",
     "MessageStore",
     "MessageStoreError",
@@ -257,6 +264,7 @@ __all__ = [
     "ProcessorGauges",
     "RawJson",
     "RegistrationClosed",
+    "RegistrationRejected",
     "Rejected",
     "Rejection",
     "ReplayRange",
@@ -315,6 +323,7 @@ __all__ = [
     "is_retryable",
     "is_unknown_outcome",
     "letter_id",
+    "message_matches",
     "message_type",
     "now_ms",
     "role",

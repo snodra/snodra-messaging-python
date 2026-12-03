@@ -41,6 +41,11 @@ class Settings:
     hubs: tuple[str, ...] = ("static://snodra-server:7000",)
     """The hubs (``SNODRA_SERVER_ADDRESS``): ``host:port`` entries (``static://`` optional), or one
     ``dns:///name:port``."""
+    hub_enabled: bool = True
+    """Connect to the hubs (``SNODRA_SERVER_ENABLED``). Off: no stream is opened, every command and point query of a
+    type this service handles itself (a shared query type too) is answered in-process, any other type fails as no
+    handler, and a scatter-gather, stream or subscription needs a hub. Off cannot be combined with
+    ``always_route_through_hub``."""
     max_concurrent: int = 256
     """Handlers run at once (``SNODRA_MAX_CONCURRENT_HANDLERS``): ``Register.initial_permits``."""
     max_subscriptions: int = 1024
@@ -168,7 +173,8 @@ class Settings:
                 f"hubs (SNODRA_SERVER_ADDRESS) is a sequence of addresses, not one text: {self.hubs!r}"
             )
         object.__setattr__(self, "hubs", tuple(self.hubs))
-        hub_targets(self.hubs)
+        if self.hub_enabled:
+            hub_targets(self.hubs)  # a hub-enabled service needs at least one address that parses
         if not _is_int(self.max_concurrent) or not 1 <= self.max_concurrent <= _UINT32_MAX:
             raise ConfigurationError(
                 f"max_concurrent (SNODRA_MAX_CONCURRENT_HANDLERS) must be an integer from 1 to {_UINT32_MAX}, "
@@ -224,11 +230,18 @@ class Settings:
         self._check_identity()
         self._check_credentials()
         for name, variable in (
+            ("hub_enabled", "SNODRA_SERVER_ENABLED"),
             ("forward_jwt", "SNODRA_FORWARD_JWT"),
             ("always_route_through_hub", "SNODRA_SERVER_ALWAYS_ROUTE_THROUGH_HUB"),
         ):
             if not isinstance(getattr(self, name), bool):
                 raise ConfigurationError(f"{name} ({variable}) must be True or False, got {getattr(self, name)!r}")
+        if not self.hub_enabled and self.always_route_through_hub:
+            raise ConfigurationError(
+                "hub_enabled (SNODRA_SERVER_ENABLED) is false and always_route_through_hub "
+                "(SNODRA_SERVER_ALWAYS_ROUTE_THROUGH_HUB) is true: a service without a hub cannot route every "
+                "request through one, so turn one of them off"
+            )
 
     def _check_events(self) -> None:
         source = self.events_source
@@ -395,6 +408,8 @@ class Settings:
             values["instance"] = v
         if (v := get("SNODRA_SERVER_ADDRESS")) is not None:
             values["hubs"] = tuple(e.strip() for e in v.split(",") if e.strip())
+        if (v := get("SNODRA_SERVER_ENABLED")) is not None:
+            values["hub_enabled"] = _env_bool("SNODRA_SERVER_ENABLED", v)
         if (v := get("SNODRA_MAX_CONCURRENT_HANDLERS")) is not None:
             values["max_concurrent"] = _env_int("SNODRA_MAX_CONCURRENT_HANDLERS", v)
         if (v := get("SNODRA_SERVER_MAX_SUBSCRIPTIONS")) is not None:

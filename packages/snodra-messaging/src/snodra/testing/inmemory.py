@@ -20,8 +20,9 @@ an explicit ``source`` header still wins. :meth:`published` reads what
 the service published, :meth:`dead_letters` what its processors parked, and :meth:`processed` their processed-event
 markers. The ``await`` variants poll until the condition holds, at most a timeout, and fail with what they saw.
 
-The app connects to no hub: local commands and point queries (including shared queries) run in-process. Unknown types
-fail as no handler. Gather, stream, subscription and :meth:`~snodra.App.ready` require a hub and fail promptly.
+The app runs with `Settings.hub_enabled=False` (no hub): local commands and point queries (including shared queries)
+run in-process. Unknown types fail as no handler. Gather, stream, subscription and :meth:`~snodra.App.ready` require a
+hub and fail promptly.
 """
 
 from __future__ import annotations
@@ -60,13 +61,13 @@ class InMemory:
         register: Callable[[App], None] | None = None,
         **settings: Any,
     ) -> None:
-        self._settings = Settings(service=service, **settings)
+        self._settings = Settings(service=service, **(settings | {"hub_enabled": False}))
         self._store = MemoryStore()
         self._events = MemoryEventStore()
         self._codec = JsonCodec()
         self._service = service
         self._started = False
-        self.app = App(self._settings, store=self._store, event_store=self._events, _without_hubs=True)
+        self.app = App(self._settings, store=self._store, event_store=self._events)
         if register is not None:
             register(self.app)
 

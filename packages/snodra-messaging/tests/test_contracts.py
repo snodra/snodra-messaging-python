@@ -913,3 +913,76 @@ async def test_start_leaves_a_started_app_with_contracts_in_every_hub(hub: FakeH
     del app
     first, second = await hub.next_stream(), await hub2.next_stream()
     assert (await first.recv_register()).contracts == (await second.recv_register()).contracts
+
+
+# What the app declares, read from code (G-33).
+
+
+def _contracts_app(hub: FakeHub) -> App:
+    app = _app(hub)
+    _register(app)
+    _events(app)
+    app.saga("payment")(PaymentSaga)
+    return app
+
+
+def test_contracts_list_every_handled_type_and_consumed_event(hub: FakeHub) -> None:
+    contracts = _contracts_app(hub).contracts()
+    assert isinstance(contracts.messages, tuple)
+    assert [m.type for m in contracts.messages] == [
+        "ct.Cancel",
+        "ct.Export",
+        "ct.GetOrder",
+        "ct.PlaceOrder",
+        "ct.Prices",
+        "ct.Watch",
+        "ct.WatchAll",
+    ]
+    kinds = {m.type: m.kind for m in contracts.messages}
+    assert kinds == {
+        "ct.Cancel": "command",
+        "ct.Export": "streaming-query",
+        "ct.GetOrder": "query",
+        "ct.PlaceOrder": "command",
+        "ct.Prices": "query",
+        "ct.Watch": "subscription-query",
+        "ct.WatchAll": "subscription-query",
+    }
+    by_type = {m.type: m for m in contracts.messages}
+    place = by_type["ct.PlaceOrder"]
+    assert place.version == 2
+    assert place.schema["title"] == "ct.PlaceOrder"
+    assert place.response_schema is not None
+    assert place.response_schema["title"] == "ct.OrderPlaced"
+    assert by_type["ct.Cancel"].response_schema is not None
+    assert by_type["ct.Cancel"].response_schema["title"] == "ct.Cancel.Response"
+    export = by_type["ct.Export"]
+    assert export.version == 5
+    assert export.response_schema is not None
+    assert export.response_schema["title"] == "ct.Row"
+    watch = by_type["ct.Watch"]
+    assert watch.response_schema is not None
+    assert watch.response_schema["title"] == "ct.Watch.Response"
+    assert isinstance(contracts.events, tuple)
+    assert {e.type: e.version for e in contracts.events} == {
+        "ct.Paid": 2,
+        "ct.SagaStarted": 7,
+        "ct.Shipped": 1,
+    }
+    assert all(e.schema["title"] == e.type for e in contracts.events)
+    assert "snodra.SagaCommandFailed" not in {e.type for e in contracts.events}
+
+
+async def test_contracts_are_the_ones_every_register_carries(hub: FakeHub) -> None:
+    app = _contracts_app(hub)
+    before = app.contracts()
+    await app.start()
+    s = await hub.next_stream()
+    register = await s.recv_register()
+    await s.ack(ack("hub-1"))
+    after = app.contracts()
+    assert before == after
+    assert {(m.type, m.version) for m in after.messages} == {(c.type, c.payload_version) for c in register.contracts}
+    assert {(e.type, e.version) for e in after.events} == {
+        (e.type, e.payload_version) for e in register.event_contracts
+    }

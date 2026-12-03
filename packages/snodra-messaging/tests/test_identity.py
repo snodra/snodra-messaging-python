@@ -39,6 +39,7 @@ from snodra import (
     authenticated,
     caller_matches,
     current_caller,
+    message_matches,
     message_type,
     role,
 )
@@ -463,3 +464,68 @@ async def test_a_slow_jwks_never_delays_heartbeats(hub: FakeHub, jwks: Jwks) -> 
     assert max(gaps) <= 0.15, gaps
     await s.nothing(0.15, "reply")  # nothing for the cancelled request
     assert jwks.fetches == 1
+
+
+# A guard that reads the decoded message (G-35).
+
+
+async def test_a_message_guard_reads_the_decoded_message(hub: FakeHub, jwks: Jwks) -> None:
+    app = new_app(hub, jwks_url=jwks.url, issuer=ISSUER)
+    seen: list[str] = []
+
+    @app.command_handler(
+        guard=message_matches(lambda caller, command: caller.subject == "u-1" and command.order_id == "o-1")
+    )
+    async def place_order(command: PlaceOrder) -> Placed:
+        seen.append(command.order_id)
+        return Placed(command.order_id, 1)
+
+    await app.start()
+    s = await acknowledged(hub)
+    token = f"Bearer {jwks.mint()}"
+    # The caller passes, the message does not: refused after decoding, the handler never runs.
+    await s.send(_request("a", payload=b'{"orderId":"o-2","lines":[]}', authorization=token))
+    assert _error(await next_reply(s)) == (
+        hub_pb2.PERMISSION_DENIED,
+        "handler test_a_message_guard_reads_the_decoded_message.place_order: access denied",
+    )
+    assert seen == []
+    # An anonymous caller is refused before the payload is decoded, as for any guard.
+    await s.send(_request("b", payload=b"not json"))
+    assert _error(await next_reply(s))[0] == hub_pb2.UNAUTHENTICATED
+    await s.send(_request("c", authorization=token))
+    assert (await next_reply(s)).WhichOneof("result") == "payload"
+    assert seen == ["o-1"]
+
+
+async def test_a_message_rule_that_raises_refuses_the_caller(hub: FakeHub, jwks: Jwks) -> None:
+    app = new_app(hub, jwks_url=jwks.url, issuer=ISSUER)
+
+    def rule(caller: Caller, command: PlaceOrder) -> bool:
+        return command.lines[0] == "x"  # an empty list raises
+
+    @app.command_handler(guard=message_matches(rule))
+    async def place_order(command: PlaceOrder) -> Placed:
+        return Placed(command.order_id, 1)
+
+    await app.start()
+    s = await acknowledged(hub)
+    await s.send(_request("a", payload=b'{"orderId":"o-1","lines":[]}', authorization=f"Bearer {jwks.mint()}"))
+    assert _error(await next_reply(s)) == (
+        hub_pb2.PERMISSION_DENIED,
+        "handler test_a_message_rule_that_raises_refuses_the_caller.place_order: access denied (IndexError)",
+    )
+
+
+def test_a_message_rule_is_a_plain_function() -> None:
+    async def later(caller: Caller, message: object) -> bool:
+        return True
+
+    with pytest.raises(TypeError, match="plain function"):
+        message_matches(later)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="function of the caller and the message"):
+        message_matches("not a function")  # type: ignore[arg-type]
+    guard = message_matches(lambda caller, message: True)
+    with pytest.raises(TypeError, match="decoded message"):
+        guard.allows(Caller("u-1", (), {}))
+    assert guard.allows_message(Caller("u-1", (), {}), PlaceOrder("o-1", [])) is True

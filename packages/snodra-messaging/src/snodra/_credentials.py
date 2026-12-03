@@ -159,6 +159,23 @@ class HubCredentials:
 
     kind: str = "token"
     """How the credential is named in a log line (never its value)."""
+    auth_kind: str = "token"
+    """How :class:`snodra.AuthStatus` names it: ``"token"`` or ``"jwt"``."""
+
+    @property
+    def token_expires_at(self) -> float | None:
+        """The end of the access token the streams register with; None for a static token."""
+        return None
+
+    @property
+    def last_token_error(self) -> str | None:
+        """Why the last fetch of an access token failed; None when it gave a token."""
+        return None
+
+    @property
+    def token_fetches(self) -> int:
+        """How many times the token source answered, with a token or a failure."""
+        return 0
 
     async def for_register(self) -> hub_pb2.Credentials:
         """The credentials of the next stream's ``Register``; :class:`NoToken` when there is none to give."""
@@ -304,9 +321,22 @@ class JwtCredentials(HubCredentials):
     """A JWT from a :class:`TokenProvider`."""
 
     kind = "access token"
+    auth_kind = "jwt"
 
     def __init__(self, provider: TokenProvider) -> None:
         self._provider = provider
+
+    @property
+    def token_expires_at(self) -> float | None:
+        return self._provider.current_expires_at
+
+    @property
+    def last_token_error(self) -> str | None:
+        return self._provider.last_error
+
+    @property
+    def token_fetches(self) -> int:
+        return self._provider.fetches
 
     async def for_register(self) -> hub_pb2.Credentials:
         try:
@@ -406,11 +436,29 @@ class TokenProvider:
         self._renewer: asyncio.Task[None] | None = None
         self._closed = False
         self._no_expiry_warned = False
+        self._fetches = 0
+        self._last_error: str | None = None
 
     @property
     def published(self) -> _Issued | None:
         """The newest token fetched, which the registered streams follow; None before the first."""
         return self._published
+
+    @property
+    def current_expires_at(self) -> float | None:
+        """The end of the token a stream registers with now; None before the first fetch and while a refused token is
+        not renewed yet."""
+        return None if self._current is None else self._current.expires_at
+
+    @property
+    def last_error(self) -> str | None:
+        """Why the last fetch failed; None when it gave a token, and before the first."""
+        return self._last_error
+
+    @property
+    def fetches(self) -> int:
+        """How many times the source answered, with a token or a failure."""
+        return self._fetches
 
     def listen(self, changed: Callable[[], None]) -> None:
         self._listeners.append(changed)
@@ -458,16 +506,23 @@ class TokenProvider:
             task.exception()  # read here: a failure is its waiters'
 
     async def _fetch_once(self) -> _Issued:
+        self._fetches += 1
         try:
-            async with asyncio.timeout(self._timeout):
-                token = await self._source.token()
-        except TokenError:
+            try:
+                async with asyncio.timeout(self._timeout):
+                    token = await self._source.token()
+            except TokenError:
+                raise
+            except TimeoutError:
+                raise TokenError(f"no access token within {self._timeout:g} s") from None
+            except Exception as e:
+                raise TokenError(clip(f"the token source failed: {type(e).__name__}: {e}")) from None
+            issued = self._publish(token)
+        except TokenError as e:
+            self._last_error = str(e)
             raise
-        except TimeoutError:
-            raise TokenError(f"no access token within {self._timeout:g} s") from None
-        except Exception as e:
-            raise TokenError(clip(f"the token source failed: {type(e).__name__}: {e}")) from None
-        return self._publish(token)
+        self._last_error = None
+        return issued
 
     def _publish(self, token: AccessToken) -> _Issued:
         if not isinstance(token, AccessToken) or not isinstance(token.value, str) or not token.value.strip():

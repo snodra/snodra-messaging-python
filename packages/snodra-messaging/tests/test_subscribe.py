@@ -284,3 +284,20 @@ async def test_the_subscriptions_guard_and_retries(hub: FakeHub) -> None:
         await call
     assert (raised.value.code, raised.value.message) == (ErrorCode.HANDLER_ERROR, "feed closed")
     await s.nothing(0.3, "request")
+
+
+async def test_a_refused_subscription_keeps_the_hubs_reason(hub: FakeHub) -> None:
+    """G-32: a subscription the hub refuses with RESOURCE_EXHAUSTED keeps its text (a buffer overflow, an instance's
+    limit) as the error's detail."""
+    reason = "this instance serves 1024 subscriptions already"
+    app = new_app(hub)
+    await app.start()
+    s = await acknowledged(hub)
+    call = asyncio.create_task(_collect(app))
+    r = await s.recv_request()
+    await s.send(_end(r.id, 0, code=hub_pb2.RESOURCE_EXHAUSTED, message=reason))
+    with pytest.raises(HubError) as raised:
+        await call
+    assert raised.value.code is ErrorCode.RESOURCE_EXHAUSTED
+    assert raised.value.detail == reason
+    assert "busy" in str(raised.value)

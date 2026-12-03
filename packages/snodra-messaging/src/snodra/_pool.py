@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Final
 from snodra._connection import _TYPE_LISTS, HubConnection, Rejection, _Stream, settle
 from snodra._credentials import HubCredentials
 from snodra._dispatch import Dispatcher
+from snodra._errors import RegistrationRejected
 from snodra._hubpb import hub_pb2
 from snodra._meta import client_version
 from snodra._rendezvous import rank
@@ -31,6 +32,9 @@ log = logging.getLogger(__name__)
 
 _DRAIN_POLL: Final = 0.05
 """How often a drained address looks whether anything of the instance is still in flight on it."""
+
+_REGISTRATION_POLL: Final = 0.02
+"""How often the wait for every hub looks again when no change woke it (the interval ``awaitRegistered`` uses)."""
 
 
 def build_register(settings: Settings) -> hub_pb2.Register:
@@ -65,7 +69,6 @@ class Pool:
         on_cert_presented: Callable[[str], None] | None = None,
         on_control: Callable[[hub_pb2.ControlRequest, Callable[[hub_pb2.ClientMessage], bool]], None] | None = None,
         processors: Callable[[], Sequence[hub_pb2.ProcessorStatus]] | None = None,
-        hubless: bool = False,
     ) -> None:
         self._timings = timings
         self._dispatcher = dispatcher
@@ -80,9 +83,12 @@ class Pool:
         self._tls = settings.tls
         self._max_concurrent = settings.max_concurrent
         self._register = build_register(settings)
-        self.hubless = hubless
-        self._targets = [] if hubless else parse_targets(settings.hubs)
+        self.hubless = not settings.hub_enabled
+        """The service runs without a hub (``Settings.hub_enabled`` false): no stream is opened, own commands and
+        point queries (shared ones included) are answered in-process, and :meth:`ready` fails at once."""
+        self._targets = [] if self.hubless else parse_targets(settings.hubs)
         self._dns = next((t for t in self._targets if t.dns), None)
+        self._refreshes_sent = 0  # ClientMessage.credentials written to registered streams, every hub
         self._active: list[HubConnection] = []  # kept and in the routing, split and status
         self._draining: dict[HubConnection, asyncio.Task[None]] = {}  # left the DNS answer: out, closed once idle
         self._parked: dict[str, str] = {}  # address -> the hub id it answered: a duplicate, closed until unowned
@@ -93,7 +99,6 @@ class Pool:
         self._watch: asyncio.Task[None] | None = None
         self._status_task: asyncio.Task[None] | None = None
         self._dns_task: asyncio.Task[None] | None = None
-        self._acknowledged = asyncio.Event()
         self._change = asyncio.Event()  # set, and replaced, whenever the acknowledged hubs change
         self.rejection: Rejection | None = None
         """The latest refusal by any hub; never cleared."""
@@ -107,6 +112,15 @@ class Pool:
         """The kept connections (live or reconnecting), the ones whose address left the DNS answer included; duplicates
         and stopped ones excluded."""
         return list(self._active) + list(self._draining)
+
+    @property
+    def credentials_refreshes_sent(self) -> int:
+        """The ``ClientMessage.credentials`` written to registered streams since the app was built, over every hub: one
+        shared count, so a connection that goes away never makes it drop."""
+        return self._refreshes_sent
+
+    def _credentials_sent(self) -> None:
+        self._refreshes_sent += 1
 
     def declare(
         self,
@@ -194,6 +208,7 @@ class Pool:
             telemetry=self._telemetry,
             on_cert_presented=self._on_cert_presented,
             on_control=None if self._on_control is None else self._control_frame,
+            on_credentials_sent=self._credentials_sent,
         )
 
     def _control_frame(self, stream: _Stream, request: hub_pb2.ControlRequest) -> None:
@@ -205,8 +220,6 @@ class Pool:
         """A stream was acknowledged or ended, or a rollover began or ended: dedupe, revive a parked address, raise the
         permit shares and wake the calls waiting for a hub; the status loop reports the change at once, once."""
         self._dedupe()
-        if self.hub_ids():
-            self._acknowledged.set()
         self._top_up()
         self._signal_change()
 
@@ -322,12 +335,38 @@ class Pool:
         return sorted({hub for c in self._live() if not c.rolling and (hub := self._hub_id(c)) is not None})
 
     async def ready(self) -> None:
-        """Returns once a hub has acknowledged a stream."""
+        """Returns once **every** kept hub connection acknowledged the latest ``Register``, so the instance is
+        registered everywhere it is configured to be. A hub still connecting holds the wait; a hub that refused the
+        registration (a token failure included) ends it at once with :class:`~snodra.RegistrationRejected`. Parked
+        duplicates and drained DNS targets are not kept and are not waited for. Without a hub the wait fails at once:
+        nothing can ever acknowledge the registration."""
         if self.hubless:
             raise RuntimeError("this app connects to no hub")
-        while not self.hub_ids():
-            self._acknowledged.clear()
-            await self._acknowledged.wait()
+        while True:
+            changed = self.change_signal()  # taken before the look: a change after it wakes this wait
+            waiting = [c for c in self._active if not c.registered]
+            for connection in waiting:
+                rejection = connection.last_rejection
+                if rejection is not None:
+                    raise RegistrationRejected(rejection, self._registration_message(connection, rejection))
+            if self._active and not waiting:
+                return
+            try:
+                async with asyncio.timeout(_REGISTRATION_POLL):
+                    await changed.wait()
+            except TimeoutError:
+                pass
+
+    def _registration_message(self, connection: HubConnection, rejection: Rejection) -> str:
+        """The text of a refusal that ended :meth:`ready`: the token failure's own message, else the hub's refusal
+        naming the target, the service and its instance (the Kotlin texts)."""
+        if connection.token_refused:
+            return rejection.message
+        reason = f" ({rejection.message})" if rejection.message else ""
+        return (
+            f"hub {connection.address} rejected the registration of {self._register.service_name} "
+            f"({self._register.instance_id}): {rejection.code}{reason}"
+        )
 
     # The permit split.
 

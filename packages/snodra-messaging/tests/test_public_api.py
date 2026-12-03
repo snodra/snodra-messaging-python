@@ -11,7 +11,14 @@ import snodra
 
 PUBLIC_NAMES = (
     # Message contracts.
+    "Contracts",
+    "EventContract",
     "InvalidContract",
+    "MessageContract",
+    # Connection status.
+    "AuthStatus",
+    "RegistrationRejected",
+    "message_matches",
     # Event store.
     "Assigned",
     "Capability",

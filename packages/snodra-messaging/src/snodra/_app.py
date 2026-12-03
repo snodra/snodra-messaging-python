@@ -13,7 +13,8 @@ from dataclasses import replace
 from typing import Any, Literal, TypeVar, overload
 
 from snodra import _credentials, _tls
-from snodra._catalogue import declare
+from snodra._auth_status import AuthStatus
+from snodra._catalogue import Contracts, contracts_of, declare
 from snodra._codec import Codec, JsonCodec
 from snodra._connection import HubConnection, Rejection
 from snodra._control import ControlPlane
@@ -91,10 +92,7 @@ class App:
         telemetry: Telemetry | None = None,
         _timings: Timings | None = None,
         _clock: Callable[[], int] | None = None,
-        _without_hubs: bool = False,
     ) -> None:
-        if _without_hubs and settings.always_route_through_hub:
-            raise ConfigurationError("always_route_through_hub cannot be enabled with the hub disabled")
         self._settings = settings
         self._store = store
         self._event_store = event_store
@@ -131,7 +129,8 @@ class App:
         certificates = None
         if settings.client_certificate is not None:
             certificates = _tls.Certificates(settings.client_certificate, settings.service)
-        if self._credentials is not None and settings.tls is None:
+        self._certificates = certificates
+        if self._credentials is not None and settings.tls is None and settings.hub_enabled:
             log.warning(
                 "The hub %s of %s goes to %s without TLS: it travels unencrypted "
                 "(configure tls, SNODRA_SERVER_TLS=true)",
@@ -200,7 +199,6 @@ class App:
             on_cert_presented=self._cert_presented,
             on_control=self._control.handle,
             processors=self._processor_statuses,
-            hubless=_without_hubs,
         )
         self._sender.pool = self._pool
         self._sender.local = LocalCalls(self._registry, self._dispatcher, self._codec, settings)
@@ -265,6 +263,43 @@ class App:
         return self._pool.rejection
 
     @property
+    def auth_status(self) -> AuthStatus:
+        """How this instance authenticates to the hubs and the health of that credential: the kind, an access token's
+        expiry, the last token fetch error, the fetches and refreshes so far, and the client certificate with its
+        rotations. Read-only and cheap: safe to call from a health endpoint, and it holds no token, secret or key. See
+        :class:`AuthStatus`."""
+        refreshes = self._pool.credentials_refreshes_sent
+        certificates = self._certificates
+        if certificates is not None:
+            pair = certificates.current
+            return AuthStatus(
+                "certificate",
+                credentials_refreshes_sent=refreshes,
+                certificate_fingerprint=pair.fingerprint,
+                certificate_not_after=pair.not_after,
+                certificate_rotations=certificates.generation,
+            )
+        credential = self._credentials
+        if credential is None:
+            return AuthStatus("none", credentials_refreshes_sent=refreshes)
+        return AuthStatus(
+            credential.auth_kind,
+            token_expires_at=credential.token_expires_at,
+            last_token_error=credential.last_token_error,
+            token_fetches=credential.token_fetches,
+            credentials_refreshes_sent=refreshes,
+        )
+
+    def contracts(self) -> Contracts:
+        """The message and event contracts this app declares to a hub, sorted by type, before or after :meth:`start`:
+        one :class:`MessageContract` per handled command or query type and one :class:`EventContract` per consumed
+        event type. A schema that cannot be generated or breaks the hub's limits, two handlers of one event type that
+        disagree, or a saga stage that names an event type without its class raises :class:`InvalidContract`, as
+        :meth:`start` would. The saga failure notice ``snodra.SagaCommandFailed`` is dispatched inside the instance and
+        has no event contract. See :class:`Contracts`."""
+        return contracts_of(self._registry, self._events, self._sagas)
+
+    @property
     def dead_letters(self) -> DeadLetters:
         """The dead letters of the processors this instance runs (mode ``collection``): list, get, count, retry, retry
         all and discard, for the service's own admin endpoints. The hub's control actions run the same code. See
@@ -310,10 +345,11 @@ class App:
         returns is the reply (``None`` answers ``{}``). Raises ``TypeError`` for what cannot be served and
         :class:`RegistrationClosed` after ``start``, naming the handler. Returns the function unchanged.
 
-        ``guard`` (:func:`authenticated`, :func:`role`, :func:`caller_matches`) says who may call it: a request
-        without a verified caller is answered ``UNAUTHENTICATED`` before its payload is decoded, a caller the rule
-        refuses ``PERMISSION_DENIED`` once it decoded. A guard needs ``Settings.jwks_url``: without it, a guarded
-        handler is a :class:`ConfigurationError` naming it."""
+        ``guard`` (:func:`authenticated`, :func:`role`, :func:`caller_matches`, :func:`message_matches`) says who may
+        call it: a request without a verified caller is answered ``UNAUTHENTICATED`` before its payload is decoded, a
+        caller the rule refuses ``PERMISSION_DENIED`` once it decoded (a :func:`message_matches` rule reads that decoded
+        message too). A guard needs ``Settings.jwks_url``: without it, a guarded handler is a
+        :class:`ConfigurationError` naming it."""
         return self._handler("command", fn, guard)
 
     @overload
@@ -1043,6 +1079,19 @@ class App:
         included)."""
         return self._dispatcher.subscriptions_served
 
+    @property
+    def handlers_in_flight(self) -> int:
+        """The handlers of hub requests running now, over every hub: a request waiting for its local permit
+        included."""
+        return self._dispatcher.handlers_in_flight
+
+    async def handlers_idle(self, timeout: float | None = None) -> None:  # noqa: ASYNC109 (the API takes a timeout)
+        """Returns once no handler of a hub request is running; ``TimeoutError`` after ``timeout`` (None: no
+        bound)."""
+        async with asyncio.timeout(timeout):
+            while self._dispatcher.handlers_in_flight:  # noqa: ASYNC110 (no event tells when the last one ended)
+                await asyncio.sleep(0.02)
+
     async def start(self) -> None:
         """Opens a connection per hub and returns at once; the connections register and reconnect on their own."""
         if self._shutting_down:
@@ -1362,7 +1411,14 @@ class App:
                 log.error("an event task ended with an error: %s", outcome)
 
     async def ready(self, timeout: float | None = None) -> None:  # noqa: ASYNC109 (the API takes a timeout)
-        """Returns once a hub has acknowledged this instance's registration; ``TimeoutError`` after ``timeout``."""
+        """Returns once **every** hub acknowledged this instance's registration; ``TimeoutError`` after ``timeout``.
+
+        One hub being enough to serve is not enough here: while a configured hub is down, the wait runs to its timeout
+        although the instance is reachable through the others (``hub_ids()`` tells that). A hub that refuses the
+        registration while waiting ends it at once with :class:`~snodra.RegistrationRejected`, whose ``rejection`` is
+        the hub, its code and its reason (a token failure included). Parked duplicate addresses and drained DNS targets
+        are not kept and are not waited for. Without a hub (``Settings.hub_enabled=False``) the wait fails at once with
+        ``RuntimeError``: nothing can ever acknowledge the registration."""
         async with asyncio.timeout(timeout):
             await self._pool.ready()
 

@@ -4,13 +4,54 @@ import asyncio
 import logging
 import signal
 import time
+from dataclasses import dataclass
+from pathlib import Path
 
 import grpc
 import pytest
-from fakehub import FakeHub, FakeStream, ack
-from helpers import assert_no_library_tasks, eventually, new_app, start_app, within
-from snodra import AccessToken, App, Settings, _connection
+from certs import make_ca
+from fakehub import FakeHub, FakeStream, ack, forward
+from helpers import (
+    GetOrder,
+    GetStock,
+    ListOrders,
+    Placed,
+    PlaceOrder,
+    Stock,
+    TokenAnswer,
+    TokenEndpoint,
+    WatchInitial,
+    WatchOrders,
+    WatchUpdate,
+    acknowledged,
+    assert_no_library_tasks,
+    eventually,
+    new_app,
+    start_app,
+    within,
+)
+from snodra import (
+    AccessToken,
+    App,
+    AuthStatus,
+    ClientCertificate,
+    ClientCredentials,
+    ConfigurationError,
+    ErrorCode,
+    HubError,
+    NeverSent,
+    RegistrationRejected,
+    SagaContext,
+    Settings,
+    Token,
+    TokenFile,
+    _connection,
+    _tls,
+    message_type,
+    saga_start,
+)
 from snodra._hubpb import hub_pb2
+from snodra.testing import InMemory
 
 
 def _kind(m: hub_pb2.ClientMessage) -> str:
@@ -363,3 +404,313 @@ async def test_shutdown_ends_the_token_tasks_when_the_jwks_close_fails(
     with pytest.raises(RuntimeError, match="closing the JWKS failed"):
         await app.shutdown(timeout=2.0)
     assert_no_library_tasks()  # the token renewal ended all the same
+
+
+# The wait for every hub.
+
+
+async def test_ready_waits_for_every_hub(hub: FakeHub, hub2: FakeHub) -> None:
+    """One acknowledged hub is not enough: a configured hub still connecting holds the wait."""
+    app = await start_app([hub, hub2])
+    first = await acknowledged(hub, "hub-1")
+    await eventually(lambda: app.hub_ids() == ["hub-1"])
+    with pytest.raises(TimeoutError):
+        await app.ready(0.05)
+    second = await hub2.next_stream()
+    await second.recv_register()
+    await second.ack(ack("hub-2"))
+    await app.ready(1.0)
+    assert first is not None
+
+
+async def test_a_refusal_ends_the_wait(hub: FakeHub, hub2: FakeHub) -> None:
+    """A hub that refuses the registration ends the wait at once with the refusal, not at the timeout."""
+    refusal = "type orders.PlaceOrder is owned by billing-service"
+    hub2.refuse(grpc.StatusCode.PERMISSION_DENIED, refusal)
+    app = await start_app([hub, hub2])
+    await acknowledged(hub, "hub-1")
+    started = time.monotonic()
+    with pytest.raises(RegistrationRejected) as raised:
+        await app.ready(5.0)
+    within(time.monotonic() - started, 0.0, 1.0)
+    rejection = raised.value.rejection
+    assert (rejection.hub, rejection.code, rejection.message) == (
+        hub2.address,
+        "PERMISSION_DENIED",
+        refusal,
+    )
+    assert str(raised.value) == (
+        f"hub {hub2.address} rejected the registration of orders-service (i-1): PERMISSION_DENIED ({refusal})"
+    )
+
+
+async def test_a_token_failure_ends_the_wait_naming_the_credential(hub: FakeHub, token_endpoint: TokenEndpoint) -> None:
+    """A stream never opened for want of an access token is a refusal of the wait, with the hub's address."""
+    token_endpoint.script = [TokenAnswer(status=500, error="server_error")]
+    app = new_app(
+        hub,
+        credentials=ClientCredentials(token_endpoint.url, "orders-service", client_secret="s3cr3t"),
+    )
+    await app.start()
+    with pytest.raises(RegistrationRejected) as raised:
+        await app.ready(5.0)
+    rejection = raised.value.rejection
+    assert (rejection.hub, rejection.code) == (hub.address, "UNAUTHENTICATED")
+    assert str(raised.value).startswith("no access token for orders-service (i-1), not connecting to ")
+    assert "500" in str(raised.value)
+    assert "s3cr3t" not in str(raised.value)
+
+
+# Handlers in flight.
+
+
+async def test_handlers_in_flight_and_the_idle_wait(hub: FakeHub) -> None:
+    app = new_app(hub)
+    gate = asyncio.Event()
+    ran = asyncio.Event()
+
+    @app.command_handler
+    async def hold(command: PlaceOrder) -> None:
+        ran.set()
+        await gate.wait()
+
+    await app.start()
+    s = await acknowledged(hub)
+    assert app.handlers_in_flight == 0
+    await s.send(
+        forward(
+            hub_pb2.Request(
+                id="r-1",
+                kind=hub_pb2.COMMAND,
+                type="orders.PlaceOrder",
+                payload=b'{"orderId":"o-1","lines":[]}',
+            )
+        )
+    )
+    await ran.wait()
+    assert app.handlers_in_flight == 1
+    with pytest.raises(TimeoutError):
+        await app.handlers_idle(0.05)
+    gate.set()
+    await app.handlers_idle(1.0)
+    assert app.handlers_in_flight == 0
+    assert (await s.recv_reply()).WhichOneof("result") == "payload"
+
+
+# The credential status.
+
+
+def test_auth_status_of_an_app_without_a_credential(hub: FakeHub) -> None:
+    assert new_app(hub).auth_status == AuthStatus(kind="none")
+
+
+def test_auth_status_reports_a_static_token_without_showing_it(hub: FakeHub) -> None:
+    app = new_app(hub, credentials=Token("s3cr3t-token"))
+    status = app.auth_status
+    assert (status.kind, status.token_expires_at, status.last_token_error, status.token_fetches) == (
+        "token",
+        None,
+        None,
+        0,
+    )
+    assert "s3cr3t-token" not in repr(status)
+    assert "s3cr3t-token" not in str(status)
+
+
+async def test_auth_status_reports_the_access_token_and_its_fetches(
+    hub: FakeHub, token_endpoint: TokenEndpoint
+) -> None:
+    app = await start_app(
+        hub,
+        credentials=ClientCredentials(token_endpoint.url, "orders-service", client_secret="s3cr3t"),
+    )
+    s = await hub.next_stream()
+    await s.recv_register()
+    await s.ack(ack("hub-1"))
+    await eventually(lambda: app.auth_status.token_expires_at is not None)
+    status = app.auth_status
+    assert status.kind == "jwt"
+    assert status.last_token_error is None
+    assert status.token_fetches >= 1
+    assert status.token_fetches == len(token_endpoint.requests)
+    assert status.token_expires_at is not None
+    assert status.token_expires_at > time.time()
+    assert status.credentials_refreshes_sent == 0
+    assert "s3cr3t" not in repr(status)
+
+
+async def test_auth_status_keeps_the_last_token_error_and_clears_it_again(
+    hub: FakeHub, token_endpoint: TokenEndpoint
+) -> None:
+    token_endpoint.script = [TokenAnswer(status=500, error="server_error")]
+    token_endpoint.default = TokenAnswer(expires_in=600)
+    app = await start_app(
+        hub,
+        credentials=ClientCredentials(token_endpoint.url, "orders-service", client_secret="s3cr3t"),
+    )
+    await eventually(lambda: app.auth_status.last_token_error is not None, within=3.0)
+    failed = app.auth_status
+    assert failed.kind == "jwt"
+    assert failed.token_expires_at is None
+    assert failed.token_fetches >= 1
+    assert failed.last_token_error is not None
+    assert "500" in failed.last_token_error
+    await eventually(lambda: app.auth_status.token_expires_at is not None, within=3.0)
+    assert app.auth_status.last_token_error is None
+
+
+async def test_auth_status_counts_the_credentials_written_to_a_stream(hub: FakeHub, tmp_path: Path) -> None:
+    file = tmp_path / "hub-token"
+    file.write_text("token-initial\n")
+    app = await start_app(hub, credentials=TokenFile(str(file)))
+    s = await hub.next_stream()
+    await s.recv_register()
+    await s.ack(ack("hub-1", interval_ms=100))
+    assert app.auth_status.credentials_refreshes_sent == 0
+    file.write_text("token-renewed\n")
+    credentials = await s.recv_credentials(within=2.0)
+    assert credentials.token == "token-renewed"
+    await eventually(lambda: app.auth_status.credentials_refreshes_sent == 1)
+
+
+def test_auth_status_reports_the_client_certificate(hub: FakeHub, tmp_path: Path) -> None:
+    ca = make_ca("operators")
+    pair = ca.issue_client("orders-service")
+    cert, key = tmp_path / "client.pem", tmp_path / "client-key.pem"
+    key.write_bytes(pair.key_pem)
+    cert.write_bytes(pair.cert_pem)
+    files = ClientCertificate(str(cert), str(key))
+    app = new_app(hub, client_certificate=files)
+    pair_read = _tls.parse_pair(files, _tls.read_files(files), "orders-service")
+    status = app.auth_status
+    assert status.kind == "certificate"
+    assert status.certificate_fingerprint == pair_read.fingerprint
+    assert status.certificate_not_after == pair_read.not_after
+    assert status.certificate_rotations == 0
+    renewed = ca.issue_client("orders-service")
+    key.write_bytes(renewed.key_pem)
+    cert.write_bytes(renewed.cert_pem)
+    assert app._certificates is not None
+    app._certificates.refresh()
+    rotated = app.auth_status
+    assert rotated.certificate_rotations == 1
+    assert rotated.certificate_fingerprint != status.certificate_fingerprint
+
+
+# A service without a hub (D-29).
+
+
+@message_type("test.HublessUnknown")
+@dataclass
+class HublessUnknown:
+    value: str
+
+
+@message_type("test.HublessStarted")
+@dataclass
+class HublessStarted:
+    order_id: str
+
+
+@message_type("test.HublessCharge")
+@dataclass
+class HublessCharge:
+    order_id: str
+
+
+class HublessChargeSaga:
+    @saga_start("order_id")
+    async def started(self, event: HublessStarted, ctx: SagaContext) -> None:
+        ctx.send(HublessCharge(event.order_id))
+
+
+def test_always_route_through_hub_needs_the_hub() -> None:
+    with pytest.raises(ConfigurationError) as raised:
+        Settings(service="orders-service", hub_enabled=False, always_route_through_hub=True)
+    text = str(raised.value)
+    for name in (
+        "hub_enabled",
+        "SNODRA_SERVER_ENABLED",
+        "always_route_through_hub",
+        "SNODRA_SERVER_ALWAYS_ROUTE_THROUGH_HUB",
+    ):
+        assert name in text
+    with pytest.raises(ConfigurationError, match="SNODRA_SERVER_ENABLED"):
+        Settings.from_env(
+            {
+                "SNODRA_SERVICE_NAME": "orders-service",
+                "SNODRA_SERVER_ENABLED": "false",
+                "SNODRA_SERVER_ALWAYS_ROUTE_THROUGH_HUB": "true",
+            }
+        )
+    # Either setting alone is accepted, and a service without a hub needs no address.
+    assert Settings(service="orders-service", hub_enabled=False).hub_enabled is False
+    assert Settings(service="orders-service", hub_enabled=False, hubs=()).hubs == ()
+    assert Settings(service="orders-service", always_route_through_hub=True).hub_enabled is True
+
+
+def test_the_hub_switch_is_read_from_the_environment() -> None:
+    assert Settings.from_env({"SNODRA_SERVICE_NAME": "orders-service"}).hub_enabled is True
+    off = Settings.from_env({"SNODRA_SERVICE_NAME": "orders-service", "SNODRA_SERVER_ENABLED": "false"})
+    assert off.hub_enabled is False
+
+
+async def test_a_service_without_a_hub_answers_its_own_types_in_process() -> None:
+    """D-29: with the hub off, own commands, point queries and shared queries run here; nothing else does."""
+    app = App(Settings(service="orders-service", instance="i-1", hub_enabled=False, hubs=()))
+    seen: list[str] = []
+
+    @app.command_handler
+    async def place(command: PlaceOrder) -> Placed:
+        seen.append(command.order_id)
+        return Placed(command.order_id, 1)
+
+    @app.query_handler
+    async def get(query: GetOrder) -> Placed:
+        return Placed(query.order_id, 2)
+
+    @app.query_handler(shared=True)
+    async def stock(query: GetStock) -> Stock:
+        return Stock(3)
+
+    await app.start()
+    try:
+        assert await app.send(PlaceOrder("o-1", ["x"]), Placed) == Placed("o-1", 1)
+        assert await app.query(GetOrder("o-1"), Placed) == Placed("o-1", 2)
+        assert await app.query(GetStock("sku-1"), Stock) == Stock(3)  # shared, answered here
+        assert seen == ["o-1"]
+        with pytest.raises(HubError) as raised:
+            await app.send(HublessUnknown("x"))
+        assert raised.value.code is ErrorCode.NO_HANDLER
+        with pytest.raises(HubError) as raised:
+            await app.query(HublessUnknown("x"), HublessUnknown)
+        assert raised.value.code is ErrorCode.NO_HANDLER
+        started = time.monotonic()
+        with pytest.raises(NeverSent, match="no hub"):
+            await app.gather(GetStock("sku-1"), Stock)
+        with pytest.raises(NeverSent, match="no hub"):
+            async with app.stream(ListOrders("o-1"), Placed):
+                pass
+        with pytest.raises(NeverSent, match="no hub"):
+            async with app.subscribe(WatchOrders("t"), WatchInitial, WatchUpdate):
+                pass
+        within(time.monotonic() - started, 0.0, 0.5)
+        with pytest.raises(RuntimeError, match="no hub"):
+            await app.ready(0.1)
+    finally:
+        await app.shutdown()
+
+
+async def test_a_saga_command_to_an_own_type_is_answered_in_process() -> None:
+    charged: list[str] = []
+
+    def register(app: App) -> None:
+        app.saga("hubless-charge")(HublessChargeSaga)
+
+        @app.command_handler
+        async def charge(command: HublessCharge) -> None:
+            charged.append(command.order_id)
+
+    async with InMemory("audit", register=register) as memory:
+        await memory.publish(HublessStarted("o-1"))
+        await eventually(lambda: charged == ["o-1"], within=3.0)

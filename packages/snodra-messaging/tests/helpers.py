@@ -156,6 +156,13 @@ async def acknowledged(hub: FakeHub, hub_id: str = "hub-1") -> FakeStream:
     return s
 
 
+async def all_registered(app: App, within: float = 1.0) -> None:
+    """Waits until every kept connection of app has its latest ``Register`` acknowledged: what ``App.ready`` waits for,
+    and what clears a refusal kept from an earlier stream of a connection (its ack reaches the app a moment after the
+    hub wrote it)."""
+    await eventually(lambda: all(c.registered for c in app._connections()), within=within)
+
+
 _BESIDE_ANSWERS: Final = frozenset({"heartbeat", "status", "permits"})
 
 

@@ -145,8 +145,10 @@ class Sender:
 
     @property
     def has_configured_hubs(self) -> bool:
-        """Whether the app has hub addresses; without one a command must be answered by a local handler."""
-        return not self.pool.hubless if self.pool is not None else bool(self._settings.hubs)
+        """Whether the app runs with a hub; without one a command must be answered by a local handler."""
+        if self.pool is not None:
+            return not self.pool.hubless
+        return self._settings.hub_enabled and bool(self._settings.hubs)
 
     @property
     def default_credit(self) -> int:

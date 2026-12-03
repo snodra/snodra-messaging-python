@@ -313,6 +313,12 @@ class _Stream:
             self._ack_waiters.append((self._registers, waiter))
         return waiter
 
+    @property
+    def registered(self) -> bool:
+        """True when the hub acknowledged every ``Register`` written on this stream so far (its latest types are
+        live)."""
+        return self.ack is not None and self._acks >= self._registers
+
     def on_ack(self, ack: hub_pb2.RegisterAck, now: float) -> bool:
         """Takes a ``RegisterAck``; True for the stream's first (the handshake)."""
         first = self.ack is None
@@ -391,6 +397,7 @@ class HubConnection:
         server_name: str | None = None,
         telemetry: Telemetry | None = None,
         on_cert_presented: Callable[[str], None] | None = None,
+        on_credentials_sent: Callable[[], None] | None = None,
     ) -> None:
         self.address = address
         self._register = register
@@ -398,6 +405,7 @@ class HubConnection:
         self._server_name = server_name
         self._telemetry = telemetry
         self._on_cert_presented = on_cert_presented
+        self._on_credentials_sent = on_credentials_sent
         """The name a TLS hub certificate is checked against when the configuration names none (a resolved address's
         DNS name)."""
         self._withdrawn = False
@@ -427,6 +435,12 @@ class HubConnection:
             credentials.listen(self._credentials_changed)
         self.rolling = False
         """Being rolled over to a renewed client certificate: requests go to another hub while one is live."""
+        self.last_rejection: Rejection | None = None
+        """The refusal of this connection's latest attempt, kept until a stream is acknowledged (or a token is had
+        again): what :meth:`snodra.App.ready` ends the wait with. ``Pool.rejection`` keeps the newest of every
+        connection, never cleared."""
+        self.token_refused = False
+        """The last refusal was no access token, not the hub's answer: the next stream is not opened without one."""
         self._stream: _Stream | None = None
         self._last_hub_id: str | None = None  # from every RegisterAck, kept after its stream ended
         self._reached_ack = False  # the last attempt's stream got its RegisterAck
@@ -455,6 +469,20 @@ class HubConnection:
     def first_attempt(self) -> bool:
         """True until the first connect attempt has ended: such a hub is counted in the permits' N."""
         return not self._first_attempt_ended
+
+    @property
+    def registered(self) -> bool:
+        """True once the current stream is acknowledged and its latest ``Register`` too (the hub routes this
+        instance's types there); False while connecting, reconnecting or before a re-registration was acknowledged."""
+        s = self._stream
+        return s is not None and s.registered
+
+    def _record_rejection(self, rejection: Rejection, *, token: bool) -> None:
+        """Keeps rejection as this connection's latest and reports it to the pool: a stream that is acknowledged
+        clears it, and a token had again clears a token failure."""
+        self.last_rejection = rejection
+        self.token_refused = token
+        self._on_rejection(rejection)
 
     @property
     def pending(self) -> int:
@@ -554,6 +582,8 @@ class HubConnection:
             s.presented = wanted
             if self._telemetry is not None:
                 self._telemetry.credentials_refresh_sent()
+            if self._on_credentials_sent is not None:
+                self._on_credentials_sent()
             log.debug("Credentials refreshed on the hub stream of %s to %s", self._register.service_name, self.address)
 
     async def roll_over(self, idle: Callable[[_Stream], bool]) -> bool:
@@ -701,10 +731,11 @@ class HubConnection:
             if no_token is not None:
                 # No stream was opened: no access token could be had. Not the hub's refusal: the ordinary backoff.
                 message = (
-                    f"no access token for {self._register.service_name} ({self._register.instance_id}): {no_token}"
+                    f"no access token for {self._register.service_name} ({self._register.instance_id}), "
+                    f"not connecting to {self.address}: {no_token}"
                 )
-                self._on_rejection(
-                    Rejection(self._last_hub_id or self.address, "UNAUTHENTICATED", message, time.time())
+                self._record_rejection(
+                    Rejection(self._last_hub_id or self.address, "UNAUTHENTICATED", message, time.time()), token=True
                 )
                 wait = jitter(backoff, hi, random.random())
                 backoff = next_wait(backoff, lo, hi)
@@ -725,7 +756,7 @@ class HubConnection:
                 )
             elif end.code in REFUSALS:
                 hub = self._last_hub_id or self.address
-                self._on_rejection(Rejection(hub, end.code.name, end.message, time.time()))
+                self._record_rejection(Rejection(hub, end.code.name, end.message, time.time()), token=False)
                 wait = jitter(hi, hi, random.random())
                 # The same refusal repeats at every attempt: one ERROR line, then DEBUG.
                 key = (end.code.name, end.message)
@@ -773,6 +804,11 @@ class HubConnection:
         """One stream, from its opening to its end; why it ended. Its clean-up records whether it reached its ack.
         :class:`NoToken` when no stream is opened for want of an access token."""
         credentials = None if self._credentials is None else await self._credentials.for_register()
+        if self.token_refused:
+            # The endpoint answers again: a token failure no longer describes this connection (Kotlin clears its
+            # rejection here too). The pool's latest rejection is untouched.
+            self.token_refused = False
+            self.last_rejection = None
         certificate = None if self._certificates is None else await self._certificates.at_connect()
         if certificate is not None and certificate[1].not_after <= time.time():
             pair = certificate[1]
@@ -889,6 +925,10 @@ class HubConnection:
                                 self._register.instance_id,
                                 round(stream.interval * 1000),
                             )
+                            # An acknowledged stream answers for the latest refusal (Kotlin clears its rejection at
+                            # the ack too); the pool's latest rejection is never cleared.
+                            self.last_rejection = None
+                            self.token_refused = False
                             if stream.certificate is not None and self._on_cert_presented is not None:
                                 self._on_cert_presented(stream.certificate[1].fingerprint)
                             if self._credentials is not None:  # one renewed between the Register and the ack

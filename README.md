@@ -28,6 +28,10 @@ retries and timeouts.
 - **Commands and queries** through Snodra Server, with deadlines, retries and routing keys. A command or a query that
   is not shared, of a type the service handles itself, is answered in-process by its own handler, without the hub;
   `Settings(always_route_through_hub=True)` sends it through the hub like any other request.
+  `Settings(hub_enabled=False)` (`SNODRA_SERVER_ENABLED=false`) runs the service without a hub: every command and point
+  query of a type it handles, a shared one included, is answered in-process, any other type fails as no handler, and a
+  scatter-gather, stream or subscription needs a hub. `always_route_through_hub` together with it is refused at startup,
+  from code and from the environment alike.
 - **Every query mode**: point, scatter-gather, streaming and subscription; streams and updates are async iterables (`async for`).
 - **Message contracts**: `@snodra.message_type("orders.PlaceOrder", version=2)` names the version of a message type, and the
   library generates the JSON Schema of every handled request, reply, stream item, subscription type and consumed event
@@ -129,9 +133,19 @@ async def test_a_note_is_handled() -> None:
   front of the nodes and the management API's own login and CA. A value an add-on cannot read is refused, naming its
   variable, and a printed configuration shows no password.
 - **The hub connection**: registration, heartbeats, reconnects, flow control, several hubs and an ordered shutdown.
+  `await app.ready()` returns once **every** hub acknowledged the registration and fails at once with
+  `RegistrationRejected` (its `rejection` names the hub, code and reason) when one refuses it; `app.rejection` keeps the
+  latest refusal of any hub; `await app.handlers_idle()` waits for the handlers in flight to end, and
+  `app.handlers_in_flight` counts them.
+- **Connection status and contracts**: `app.auth_status` reads how the instance authenticates (none, a static token, an
+  access token with its expiry, fetch count and last error, or a client certificate with its fingerprint, end and
+  rotations) and how many credential refreshes were sent, with no token or key in it. `app.contracts()` returns the
+  message and event contracts the app declares (type, kind, version, JSON Schema of payload and answer) before or after
+  it starts.
 - **Credentials and identity**: a token (static, or a file read again), an OAuth2 JWT (renewed) or a client
   certificate (rolled over to a renewed pair); the caller's token verified against the issuer's keys, and guards on
-  handlers.
+  handlers (`authenticated()`, `role()`, `caller_matches()`), or `message_matches()` for a rule that reads the decoded
+  message too.
 - **Telemetry** behind an interface, with an OpenTelemetry implementation in the separate `snodra-messaging-observability` package:
   the hub client's calls, connections and credentials; every outbox send attempt and the outbox's backlog; each
   consumed record's final outcome per processor and its handlers' time; each processor's state, lag per segment and
@@ -144,10 +158,10 @@ async def test_a_note_is_handled() -> None:
 ## Install
 
 ```sh
-pip install 'snodra-messaging~=0.19.0'
-pip install 'snodra-messaging-observability~=0.19.0'   # optional: OpenTelemetry
-pip install 'snodra-messaging-kafka~=0.19.0'           # or snodra-messaging-rabbitmq
-pip install 'snodra-messaging-mongo~=0.19.0'           # or snodra-messaging-sql
+pip install 'snodra-messaging~=0.20.0'
+pip install 'snodra-messaging-observability~=0.20.0'   # optional: OpenTelemetry
+pip install 'snodra-messaging-kafka~=0.20.0'           # or snodra-messaging-rabbitmq
+pip install 'snodra-messaging-mongo~=0.20.0'           # or snodra-messaging-sql
 ```
 
 The packages are on PyPI and need Python 3.12 or later; the core depends only on `grpcio`, `protobuf` and `cryptography`.

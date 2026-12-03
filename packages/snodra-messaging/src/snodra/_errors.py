@@ -12,6 +12,7 @@ from snodra._hubpb import hub_pb2
 
 if TYPE_CHECKING:
     from snodra._codec import Codec
+    from snodra._connection import Rejection
 
 
 class ErrorCode(enum.IntEnum):
@@ -30,6 +31,22 @@ class ErrorCode(enum.IntEnum):
 
 class SnodraError(Exception):
     """The base of every exception the library raises."""
+
+
+class RegistrationRejected(SnodraError):
+    """A hub refused this instance's registration while :meth:`snodra.App.ready` waited for every hub.
+
+    The refusal is kept as ``rejection`` (the hub, its code and its reason), and the message is the text the
+    registration wait gives: ``hub <address> rejected the registration of <service> (<instance>): <CODE> (<reason>)``,
+    or, for an access token no stream could be opened with, ``no access token for <service> (<instance>), not
+    connecting to <address>: <reason>``.
+    """
+
+    def __init__(self, rejection: "Rejection", message: str | None = None) -> None:
+        if message is None:
+            message = f"hub {rejection.hub} rejected the registration: {rejection.code} ({rejection.message})"
+        super().__init__(message)
+        self.rejection = rejection
 
 
 RETRYABLE: Final[bytes] = b'{"snodra":"retryable"}'
@@ -201,8 +218,12 @@ def no_handler_detail(message: str) -> str | None:
 
 
 # TODO(spec-gap): SG-1
-def error_from_wire(e: hub_pb2.Error, type_: str) -> HubError:
-    """The error a caller reads for a hub ``Error``; a code this library does not know reads as ``HANDLER_ERROR``."""
+def error_from_wire(e: hub_pb2.Error, type_: str, *, subscription: bool = False) -> HubError:
+    """The error a caller reads for a hub ``Error``; a code this library does not know reads as ``HANDLER_ERROR``.
+
+    With ``subscription`` (the answers of a subscription query), a ``RESOURCE_EXHAUSTED`` keeps the hub's reason (a
+    subscriber's buffer overflow, an instance's subscription limit) in ``detail``.
+    """
     try:
         code = ErrorCode(int(e.code))
     except ValueError:
@@ -221,6 +242,8 @@ def error_from_wire(e: hub_pb2.Error, type_: str) -> HubError:
             message = f"Handler for '{type_}' disconnected"
         case ErrorCode.RESOURCE_EXHAUSTED:
             message = f"Handler for '{type_}' is busy: its hub queue or session buffer is full"
+            if subscription and e.message:
+                detail = e.message
         case ErrorCode.CANCELLED:
             message = message or "cancelled by the hub"
     details = bytes(e.details) if code == ErrorCode.HANDLER_ERROR else b""

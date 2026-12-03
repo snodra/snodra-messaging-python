@@ -10,7 +10,10 @@ contracts).
 from __future__ import annotations
 
 import dataclasses
+import json
 import typing
+from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from snodra._contracts import Document, payload_document, response_document
@@ -23,6 +26,77 @@ from snodra._saga import COMMAND_FAILED_TYPE, SagaModel
 from snodra._schema import canonical
 
 Declared = tuple[list[hub_pb2.MessageContract], list[hub_pb2.EventContract]]
+
+
+@dataclass(frozen=True)
+class MessageContract:
+    """The contract of one command or query type an app handles, as its ``Register`` declares it to a hub: the wire
+    type, its kind (``"command"``, ``"query"``, ``"streaming-query"`` or ``"subscription-query"``), the payload's
+    schema version and JSON Schema, and the JSON Schema of the answer (a command's or query's reply, a streaming query's
+    item, a subscription query's initial result)."""
+
+    type: str
+    kind: str
+    version: int
+    schema: Mapping[str, Any]
+    response_schema: Mapping[str, Any] | None
+
+
+@dataclass(frozen=True)
+class EventContract:
+    """The contract of one consumed event type, as its ``Register`` declares it to a hub: the wire type, the payload's
+    schema version and its JSON Schema."""
+
+    type: str
+    version: int
+    schema: Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class Contracts:
+    """The contracts an app declares to the hubs, each tuple sorted by type: the commands and queries it handles, and
+    the event types it consumes (the saga failure notice ``snodra.SagaCommandFailed``, dispatched inside the instance
+    only, is not one)."""
+
+    messages: tuple[MessageContract, ...]
+    events: tuple[EventContract, ...]
+
+
+def contracts_of(registry: Registry, events: EventRegistry, sagas: SagaModel) -> Contracts:
+    """:meth:`snodra.App.contracts`: :func:`declare` read as the public :class:`Contracts`, before or after the app
+    starts. Raises :class:`InvalidContract` as :func:`declare` does."""
+    messages, event_contracts = declare(registry, events, sagas)
+    handlers = registry.handlers()  # declare() builds one contract per handler, in this order
+    return Contracts(
+        messages=tuple(_message_view(c, h) for c, h in zip(messages, handlers, strict=True)),
+        events=tuple(_event_view(e) for e in event_contracts),
+    )
+
+
+def _message_view(contract: hub_pb2.MessageContract, handler: Handler) -> MessageContract:
+    if contract.kind == hub_pb2.CONTRACT_KIND_COMMAND:
+        kind = "command"
+    elif handler.subscription:
+        kind = "subscription-query"
+    elif handler.stream:
+        kind = "streaming-query"
+    else:
+        kind = "query"
+    return MessageContract(
+        type=contract.type,
+        kind=kind,
+        version=contract.payload_version,
+        schema=json.loads(contract.payload_schema),
+        response_schema=json.loads(contract.response_schema) if contract.response_schema else None,
+    )
+
+
+def _event_view(contract: hub_pb2.EventContract) -> EventContract:
+    return EventContract(
+        type=contract.type,
+        version=contract.payload_version,
+        schema=json.loads(contract.payload_schema),
+    )
 
 
 def declare(registry: Registry, events: EventRegistry, sagas: SagaModel) -> Declared:

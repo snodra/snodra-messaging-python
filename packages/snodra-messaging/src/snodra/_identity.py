@@ -44,32 +44,48 @@ class Caller:
 
 class Guard:
     """Who may call a handler (``guard=`` of ``App.command_handler`` and ``App.query_handler``): made by
-    :func:`authenticated`, :func:`role` or :func:`caller_matches`. A request without a verified caller is answered
-    ``UNAUTHENTICATED`` before its payload is decoded; a caller the guard's rule refuses, ``PERMISSION_DENIED`` once the
-    payload decoded. A guard needs a JWKS (``Settings.jwks_url``): without one, registering it is a
-    :class:`ConfigurationError`."""
+    :func:`authenticated`, :func:`role`, :func:`caller_matches` or :func:`message_matches`. A request without a verified
+    caller is answered ``UNAUTHENTICATED`` before its payload is decoded; a caller the guard's rule refuses,
+    ``PERMISSION_DENIED`` once the payload decoded (a :func:`message_matches` rule reads that decoded message too). A
+    guard needs a JWKS (``Settings.jwks_url``): without one, registering it is a :class:`ConfigurationError`."""
 
-    __slots__ = ("_describe", "_rule")
+    __slots__ = ("_describe", "_message", "_rule")
 
-    def __init__(self, rule: Callable[[Caller], bool], describe: str) -> None:
+    def __init__(self, rule: Callable[..., bool], describe: str, *, message: bool = False) -> None:
         self._rule = rule
         self._describe = describe
+        self._message = message
 
     def allows(self, caller: Caller) -> bool:
-        """True only when the rule returns ``True`` itself (a truthy value of another type refuses). A rule that hands
-        back an awaitable is the programming error ``caller_matches`` refuses: a ``TypeError``, the caller refused."""
-        allowed = self._rule(caller)
-        if inspect.isawaitable(allowed):
-            if inspect.iscoroutine(allowed):
-                allowed.close()  # never awaited: no "coroutine was never awaited" warning to anyone
-            raise TypeError(
-                f"the caller rule returned an awaitable ({type(allowed).__name__}): call it as a plain "
-                "function, an async one is not awaited here"
-            )
-        return allowed is True
+        """True only when a rule of the caller returns ``True`` itself (a truthy value of another type refuses). A
+        :func:`message_matches` guard needs the decoded message: ``allows`` refuses it with a ``TypeError``, the
+        dispatcher applies it with :meth:`allows_message`."""
+        if self._message:
+            raise TypeError(f"{self._describe} reads the decoded message: a handler applies it, not allows(caller)")
+        return _plain(self._rule(caller), self._describe)
+
+    def allows_message(self, caller: Caller, message: object) -> bool:
+        """True when the rule lets caller call the handler with the decoded message; a caller-only guard ignores the
+        message. A rule that hands back an awaitable refuses, as in :meth:`allows`."""
+        if self._message:
+            return _plain(self._rule(caller, message), self._describe)
+        return self.allows(caller)
 
     def __repr__(self) -> str:
         return self._describe
+
+
+def _plain(allowed: object, describe: str) -> bool:
+    """``allowed is True``; a rule that hands back an awaitable is a programming error (a ``TypeError``, the caller
+    refused)."""
+    if inspect.isawaitable(allowed):
+        if inspect.iscoroutine(allowed):
+            allowed.close()  # never awaited: no "coroutine was never awaited" warning to anyone
+        raise TypeError(
+            f"the caller rule of {describe} returned an awaitable ({type(allowed).__name__}): call it as a plain "
+            "function, an async one is not awaited here"
+        )
+    return allowed is True
 
 
 def authenticated() -> Guard:
@@ -94,6 +110,24 @@ def caller_matches(rule: Callable[[Caller], bool]) -> Guard:
         raise TypeError(f"caller_matches needs a plain function of the caller, not an async one: {rule!r}")
     name = getattr(rule, "__qualname__", None)
     return Guard(rule, f"caller_matches({name.replace('<locals>.', '') if isinstance(name, str) else repr(rule)})")
+
+
+def message_matches(rule: Callable[[Caller, Any], bool]) -> Guard:
+    """A caller rule that reads the decoded message too: ``rule(caller, message)`` returns ``True`` for the calls it
+    allows. The dispatcher applies it after the payload decoded (a caller it refuses is answered ``PERMISSION_DENIED``
+    and the handler never runs); a rule that raises refuses the caller. The rule is a plain function: an ``async`` one
+    (a ``functools.partial`` of one included) is a ``TypeError``. A message guard applies to every request kind a
+    handler serves (unary, streaming, subscription and the in-process answers included)."""
+    if not callable(rule):
+        raise TypeError(f"message_matches needs a function of the caller and the message, got {rule!r}")
+    call = rule if inspect.isroutine(rule) else type(rule).__call__  # a function, or an object's __call__
+    if inspect.iscoroutinefunction(call) or inspect.iscoroutinefunction(rule):
+        raise TypeError(
+            f"message_matches needs a plain function of the caller and the message, not an async one: {rule!r}"
+        )
+    name = getattr(rule, "__qualname__", None)
+    described = name.replace("<locals>.", "") if isinstance(name, str) else repr(rule)
+    return Guard(rule, f"message_matches({described})", message=True)
 
 
 def bearer_token(header: str) -> str | None:

@@ -390,9 +390,9 @@ class Dispatcher:
             log.warning("Decoding %s request %s failed", request.type, id_, exc_info=True)
             return None, hub_pb2.Reply(request_id=id_, error=error_to_wire(id_, e, self._codec))
         if guard is not None and caller is not None:
-            # The rule on the caller (a role, a given caller) applies once the payload decoded.
+            # The rule on the caller (a role, a given caller, the decoded message) applies once the payload decoded.
             try:
-                allowed = guard.allows(caller)
+                allowed = guard.allows_message(caller, message)
             except Exception as e:
                 log.warning("The guard of %s refused a caller by raising", handler.label, exc_info=True)
                 denied = f"handler {handler.label}: access denied ({type(e).__name__})"

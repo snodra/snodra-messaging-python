@@ -28,7 +28,9 @@ library does there. Where an entry is settled, its behaviour is this library's r
   for orders.PlaceOrder (payload 1, response 1); live: (payload 2, response 2)`), `Timed out waiting for reply to
   '<type>'` (`TIMEOUT`), `Handler for '<type>' disconnected` (`HANDLER_DISCONNECTED`), `Handler for '<type>' is busy:
   its hub queue or session buffer is full` (`RESOURCE_EXHAUSTED`), `cancelled by the hub` for an empty `CANCELLED`
-  message, and the wire message for every other code. A scatter-gather part's `error` keeps the message the target or
+  message, and the wire message for every other code. A subscription's `RESOURCE_EXHAUSTED` keeps the hub's own text (a
+  subscriber's buffer overflow, an instance's subscription limit) in `HubError.detail`, as a `NO_HANDLER` naming live
+  versions does. A scatter-gather part's `error` keeps the message the target or
   the hub gave for every code (`snodra/_gather.py`, `_part_error`), and an unknown code reads as `HANDLER_ERROR` with
   its details kept. A handler's `Unauthenticated`, `PermissionDenied` and
   `InvalidRequest` answer their code with their own message; `HandlerError(message, details=...)` answers

@@ -13,7 +13,7 @@ from dataclasses import replace
 import grpc
 import pytest
 from fakehub import FakeHub, FakeStream, ack
-from helpers import SCALED, PlaceOrder, eventually, start_app, within
+from helpers import SCALED, PlaceOrder, all_registered, eventually, start_app, within
 from snodra import Rejection, _backoff, _connection
 from snodra._connection import _Stream
 from snodra._hubpb import hub_pb2
@@ -292,6 +292,7 @@ async def test_a_refused_register_waits_the_cap_and_is_exposed(hub: FakeHub) -> 
 
     # A refusal code on an acknowledged stream is a refusal too.
     await s.ack(ack("hub-1"))
+    await all_registered(app)
     await app.ready(1.0)
     await s.close(grpc.StatusCode.PERMISSION_DENIED, "access revoked")
     closed = time.monotonic()
@@ -304,6 +305,7 @@ async def test_a_refused_register_waits_the_cap_and_is_exposed(hub: FakeHub) -> 
 
     # A later accepted Register leaves the latest refusal as it was.
     await s.ack(ack("hub-1"))
+    await all_registered(app)
     await app.ready(1.0)
     assert app.rejection == revoked
 
@@ -319,6 +321,7 @@ async def test_a_refusal_names_the_hub_by_its_last_acknowledged_id(hub: FakeHub)
     assert app.rejection.hub == hub.address  # never acknowledged yet: the address dialled
     s = await _opened(hub)
     await s.ack(ack("hub-7"))
+    await all_registered(app)
     await app.ready(1.0)
     await s.close(grpc.StatusCode.UNAVAILABLE, "restart")
     s = await _opened(hub)  # a new stream, refused before its ack
@@ -326,6 +329,7 @@ async def test_a_refusal_names_the_hub_by_its_last_acknowledged_id(hub: FakeHub)
     await eventually(lambda: app.rejection is not None and app.rejection.hub == "hub-7")
     s = await _opened(hub)
     await s.ack(ack(""))  # an empty hub id: the address
+    await all_registered(app)
     await app.ready(1.0)
     await s.close(grpc.StatusCode.PERMISSION_DENIED, "access revoked")
     await eventually(lambda: app.rejection is not None and app.rejection.message == "access revoked")

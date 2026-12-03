@@ -144,10 +144,10 @@ class Subscription[I, U]:
         message = answered.message
         kind = message.WhichOneof("message")
         if kind == "error":
-            raise error_from_wire(message.error, self._type)
+            raise error_from_wire(message.error, self._type, subscription=True)
         if kind == "end":
             if message.end.HasField("error"):
-                raise error_from_wire(message.end.error, self._type)
+                raise error_from_wire(message.end.error, self._type, subscription=True)
             # TODO(spec-gap): SG-12
             raise HubError(ErrorCode.INVALID_REQUEST, f"subscription {self._type} ended before its initial result")
         if kind != "part":
@@ -164,7 +164,7 @@ class Subscription[I, U]:
             raise LostParts(reason)
         if part.HasField("error"):
             release_entry(self._sender, opened, cancel=True, reason="initial result unusable")
-            raise error_from_wire(part.error, self._type)
+            raise error_from_wire(part.error, self._type, subscription=True)
         try:
             initial: I = self._sender.codec.decode(part.payload or b"{}", self._initial_type)
         except BaseException as e:
@@ -202,16 +202,16 @@ class Subscription[I, U]:
                 delivered += 1
                 if frame.part.HasField("error"):  # a hub that relays a target's failure as a part, not as the end
                     self._ended = True
-                    raise error_from_wire(frame.part.error, self._type)
+                    raise error_from_wire(frame.part.error, self._type, subscription=True)
                 update: U = codec.decode(frame.part.payload or b"{}", self._update)
                 self._consumed_one(entry)
                 yield update
                 continue
             self._ended = True
             if kind == "error":
-                raise error_from_wire(frame.error, self._type)
+                raise error_from_wire(frame.error, self._type, subscription=True)
             if frame.end.HasField("error"):
-                raise error_from_wire(frame.end.error, self._type)
+                raise error_from_wire(frame.end.error, self._type, subscription=True)
             if frame.end.parts > delivered:  # a clean end short of the parts it counts
                 raise LostParts(f"subscription {self._type} lost {frame.end.parts - delivered} part(s)")
             return
