@@ -1,7 +1,10 @@
-"""The conformance kits of the Snodra libraries.
+"""The test kit of the Snodra libraries: the conformance kits of every add-on port, a saga test fixture and an
+in-memory service helper.
 
 Every store add-on runs the kit of its port, a third party's included: the kit needs only its prepared source (or store)
-and a way to make the add-on, and uses only the standard library. ``snodra.testing`` imports no test framework.
+and a way to make the add-on, and uses only the standard library. :class:`~snodra.testing.SagaFixture` drives one saga
+class with events and time on the in-memory stores, and :class:`~snodra.testing.InMemory` runs a whole service on them.
+``snodra.testing`` imports no test framework.
 
 See https://snodra.damoreira.com/docs/library-authors/event-store-add-ons/#the-conformance-kit and
 https://snodra.damoreira.com/docs/library-authors/message-store-add-ons/#the-conformance-kit.
@@ -41,6 +44,8 @@ from snodra.testing.eventstore import (
     run_event_store_conformance,
     run_event_store_l3_conformance,
 )
+from snodra.testing.inmemory import InMemory
+from snodra.testing.saga import SagaFixture
 from snodra.testing.store import (
     BARRIER_WAIT,
     BATCH,
@@ -110,9 +115,11 @@ __all__ = [
     "WAIT",
     "Check",
     "EventStoreKit",
+    "InMemory",
     "MarkerStore",
     "ProcessedEvents",
     "Reader",
+    "SagaFixture",
     "StoreCheck",
     "a_joining_instance_announces_its_first_assignment",
     "admin_without_replay_is_unsupported",

@@ -307,6 +307,24 @@ class MemoryStore:
         """Whether a marker is recorded (committed)."""
         return marker_id in self._data.processed.rows
 
+    # ---- reads for snodra.testing -----------------------------------------------------------------------------------
+
+    def _testing_sagas(self) -> list[SagaDocument]:
+        """Every committed saga document, in first-write order."""
+        return list(self._data.sagas.rows.values())
+
+    def _testing_dispatch(self) -> list[SagaDispatchDocument]:
+        """Every committed saga dispatch entry, in first-write order."""
+        return list(self._data.dispatch.rows.values())
+
+    def _testing_deadlines(self) -> list[DeadlineDocument]:
+        """Every committed deadline, in first-write order."""
+        return list(self._data.deadlines.rows.values())
+
+    def _testing_processed_markers(self) -> list[str]:
+        """The committed processed-event markers, in first-write order."""
+        return list(self._data.processed.rows)
+
     def claim(self, owner: str, lease: float, limit: int) -> list[OutboxEntry]:
         """Claims up to ``limit`` pending entries for ``owner``; see :meth:`OutboxStore.claim`."""
         if not owner:

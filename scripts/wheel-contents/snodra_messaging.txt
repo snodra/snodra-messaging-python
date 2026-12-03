@@ -69,6 +69,8 @@ snodra/testing/__init__.py
 snodra/testing/checks.py
 snodra/testing/checks.txt
 snodra/testing/eventstore.py
+snodra/testing/inmemory.py
+snodra/testing/saga.py
 snodra/testing/store.py
 snodra/testing/store_checks.txt
 snodra_messaging-X.Y.Z.dist-info/METADATA

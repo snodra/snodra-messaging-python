@@ -75,6 +75,11 @@ retries and timeouts.
   `ctx.cancel_deadlines(name)` cancel one or every deadline of a name, and `@saga_deadline("charge-timeout", end=True)`
   handles it. A leased scheduler claims the due deadlines, up to 100 a poll, runs each handler and marks it fired in
   one transaction.
+- **Testing**: `snodra.testing.SagaFixture` drives one saga class with events, command failures and time on the
+  in-memory stores, using the real saga runtime with one attempt and firing due deadlines in order, so a test reads as
+  one `given…`/`when…`/`expect…` chain. `snodra.testing.InMemory` runs a whole service without a hub, a broker or a
+  database: it publishes events into the service, reads what it published and what its processors parked, and waits for
+  processed-event markers. Both need nothing beyond the standard library and `snodra`.
 - **Idempotent external calls**: `@app.idempotent_command_handler` and `@app.idempotent_event_handler` record each call
   in `external_calls` under its key before the body runs: the `idempotency-key` header, or `key=lambda message, info:
   ...` derived from the message. The first call wins, a repeat after success returns the first reply, a permanent
@@ -115,10 +120,10 @@ retries and timeouts.
 ## Install
 
 ```sh
-pip install 'snodra-messaging~=0.18.1'
-pip install 'snodra-messaging-observability~=0.18.1'   # optional: OpenTelemetry
-pip install 'snodra-messaging-kafka~=0.18.1'           # or snodra-messaging-rabbitmq
-pip install 'snodra-messaging-mongo~=0.18.1'           # or snodra-messaging-sql
+pip install 'snodra-messaging~=0.19.0'
+pip install 'snodra-messaging-observability~=0.19.0'   # optional: OpenTelemetry
+pip install 'snodra-messaging-kafka~=0.19.0'           # or snodra-messaging-rabbitmq
+pip install 'snodra-messaging-mongo~=0.19.0'           # or snodra-messaging-sql
 ```
 
 The packages are on PyPI and need Python 3.12 or later; the core depends only on `grpcio`, `protobuf` and `cryptography`.

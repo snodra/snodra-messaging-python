@@ -266,6 +266,28 @@ class MemoryEventStore:
         """The reset side of ``spec``: this store declares ``replay``, so it is always there."""
         return _MemoryAdmin(self._shared, spec)
 
+    # ---- reads for snodra.testing -----------------------------------------------------------------------------------
+
+    def _testing_events(self, source: str) -> list[Delivery]:
+        """Every event appended to ``source``, oldest first: by append time, then segment and position."""
+        log = self._shared.sources.get(source)
+        if log is None:
+            return []
+        events = [
+            Delivery(
+                segment=str(segment),
+                position=str(position),
+                key=record.key,
+                headers=dict(record.headers),
+                payload=bytes(record.payload),
+                timestamp_ms=record.timestamp_ms,
+            )
+            for segment, records in enumerate(log)
+            for position, record in enumerate(records)
+        ]
+        events.sort(key=lambda event: (event.timestamp_ms, int(event.segment), int(event.position)))
+        return events
+
     def compare(self, a: str, b: str) -> int:
         """Positions by value (they are decimal indexes); anything else is :class:`Invalid`."""
         first = _position(a)

@@ -91,6 +91,7 @@ class App:
         telemetry: Telemetry | None = None,
         _timings: Timings | None = None,
         _clock: Callable[[], int] | None = None,
+        _without_hubs: bool = False,
     ) -> None:
         self._settings = settings
         self._store = store
@@ -197,6 +198,7 @@ class App:
             on_cert_presented=self._cert_presented,
             on_control=self._control.handle,
             processors=self._processor_statuses,
+            hubless=_without_hubs,
         )
         self._sender.pool = self._pool
         self._sender.local = LocalCalls(self._registry, self._dispatcher, self._codec, settings)
