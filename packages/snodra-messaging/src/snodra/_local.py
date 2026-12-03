@@ -47,7 +47,9 @@ class LocalCalls:
         if self._settings.always_route_through_hub:
             return None
         handler = self._registry.find(kind, type_)
-        return None if handler is None or handler.shared else handler
+        if handler is not None and handler.shared and not (self.pool is not None and self.pool.hubless):
+            return None
+        return handler
 
     def response_version(self, type_: str) -> int | None:
         """The version of the response the handler of this instance answers a request of ``type_`` with; None without a

@@ -49,6 +49,7 @@ from typing import Any, ClassVar, Final, TypeAliasType, get_origin, get_type_hin
 
 from snodra._codec import Codec
 from snodra._errors import ConfigurationError, RegistrationClosed
+from snodra._eventstore import EventHeaders
 from snodra._messages import message_type, type_name, type_version
 from snodra._store import (
     Association,
@@ -100,6 +101,17 @@ class SagaCommandFailed:
     idempotency_key: str
     reason: str
     message: str
+
+    def _delivery_headers(self, command_headers: Mapping[str, str]) -> dict[str, str]:
+        """The local failure event as delivered to an ordinary or saga handler."""
+        correlation = command_headers.get("correlation-id") or command_headers.get(EventHeaders.CORRELATION_ID)
+        return {
+            **command_headers,
+            EventHeaders.ID: self.notice_id,
+            EventHeaders.TYPE: COMMAND_FAILED_TYPE,
+            EventHeaders.SCHEMA_VERSION: str(type_version(self)),
+            EventHeaders.CORRELATION_ID: correlation or self.notice_id,
+        }
 
     @property
     def notice_id(self) -> str:

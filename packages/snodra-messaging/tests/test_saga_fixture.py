@@ -87,6 +87,16 @@ class PaymentSaga:
 
     @saga_command_failed
     async def failed(self, event: SagaCommandFailed, ctx: SagaContext) -> None:
+        assert event.idempotency_key == f"{ctx.saga_id}:0"
+        assert ctx.message_id == f"failed:{event.idempotency_key}"
+        assert ctx.headers == {
+            "type": "snodra.SagaCommandFailed",
+            "id": ctx.message_id,
+            "snodra-schema-version": "1",
+            "correlationId": "c-1",
+            "correlation-id": "c-1",
+        }
+        assert (event.reason, event.message) == ("NO_HANDLER", "nobody")
         ctx.publish(NoticeSeen(ctx.correlation_id))
         ctx.publish(NoticeKey(event.idempotency_key.rsplit(":", 1)[-1]))
         ctx.end()
@@ -122,9 +132,13 @@ class ReminderSaga:
             ctx.schedule(300, "poll")
 
 
+BROKEN_CALLS: list[int] = []
+
+
 class BrokenEventSaga:
     @saga_start("order_id")
     async def placed(self, event: OrderPlaced, ctx: SagaContext) -> None:
+        BROKEN_CALLS.append(1)
         raise RuntimeError("boom")
 
 
@@ -166,7 +180,7 @@ async def test_given_events_are_not_part_of_the_expectations_and_expectations_fo
 async def test_a_header_association_finds_the_saga() -> None:
     fixture = SagaFixture(HeaderSaga)
     await fixture.when_event(OrderPlaced("o-1"))
-    await fixture.when_event(PaymentSettled("pay-o-1"), headers={"payment-ref": "pay-o-1"})
+    await fixture.when_event(PaymentSettled("not-the-association"), headers={"payment-ref": "pay-o-1"})
     fixture.expect_saga_ended()
 
 
@@ -227,9 +241,11 @@ async def test_an_ended_saga_is_expected() -> None:
 
 
 async def test_a_failing_event_handler_fails_the_step_with_its_error() -> None:
+    BROKEN_CALLS.clear()
     fixture = SagaFixture(BrokenEventSaga)
     with pytest.raises(SagaError, match="boom"):
         await fixture.when_event(OrderPlaced("o-1"))
+    assert BROKEN_CALLS == [1], "the fixture must make one attempt, not the stage's default"
 
 
 async def test_a_failing_deadline_handler_fails_the_step_with_its_error() -> None:
@@ -256,3 +272,86 @@ async def test_a_mismatch_names_what_was_expected_and_what_was_found() -> None:
         fixture.expect_no_scheduled_deadlines()
     with pytest.raises(AssertionError, match="expected no commands but found"):
         fixture.expect_dispatched_commands()
+
+
+async def test_duplicate_header_id_applies_once() -> None:
+    fixture = SagaFixture(PaymentSaga)
+    for _ in range(2):
+        await fixture.when_event(OrderPlaced("x"), headers={"id": "placed"})
+    fixture.expect_dispatched_commands(RequestCharge("x"))
+
+
+async def test_changed_type_or_version_does_not_run_the_original_handler() -> None:
+    fixture = SagaFixture(PaymentSaga)
+    await fixture.when_event(OrderPlaced("a"), headers={"type": "fixture.Unknown"})
+    await fixture.when_event(OrderPlaced("b"), headers={"snodra-schema-version": "2"})
+    fixture.expect_active_sagas(0)
+
+
+async def test_bad_version_of_an_interesting_type_fails_the_step() -> None:
+    fixture = SagaFixture(PaymentSaga)
+    with pytest.raises(ValueError, match="not a version"):
+        await fixture.when_event(OrderPlaced("x"), headers={"snodra-schema-version": "01"})
+    fixture.expect_dispatched_commands()
+
+
+@message_type("fixture.Shape")
+@dataclass(frozen=True)
+class Shape:
+    fields: dict[str, list[int | bool]]
+
+
+class ShapeSaga:
+    id: str = ""
+
+    @saga_start("order_id")
+    async def on(self, event: OrderPlaced, ctx: SagaContext) -> None:
+        self.id = event.order_id
+        shape = Shape({"v": [True if self.id == "bool" else 1, 2], "k": []})
+        ctx.send(shape)
+        ctx.publish(shape)
+
+    @saga_command_failed
+    async def failed(self, notice: SagaCommandFailed, ctx: SagaContext) -> None:
+        ctx.publish(NoticeSeen(self.id))
+
+
+@pytest.mark.parametrize("kind", ["command", "event"])
+async def test_dispatch_compares_json_types_and_array_order(kind: str) -> None:
+    fixture = SagaFixture(ShapeSaga)
+    await fixture.when_event(OrderPlaced("bool"))
+    expect = fixture.expect_dispatched_commands if kind == "command" else fixture.expect_published_events
+    expect(Shape({"k": [], "v": [True, 2]}))
+    for unequal in ([1, 2], [2, True]):
+        with pytest.raises(AssertionError, match="but found"):
+            expect(Shape({"k": [], "v": list(unequal)}))
+
+
+async def test_failure_selects_last_command_of_matching_json_type() -> None:
+    fixture = SagaFixture(ShapeSaga)
+    await fixture.given_events(OrderPlaced("bool"), OrderPlaced("number"))
+    await fixture.when_command_failed(Shape({"k": [], "v": [True, 2]}), FailureReason.DENIED)
+    fixture.expect_published_events(NoticeSeen("bool"))
+
+
+async def test_pristine_state_and_competing_deadlines_at_nondefault_time() -> None:
+    class Timers:
+        @saga_start("order_id")
+        async def on(self, event: OrderPlaced, ctx: SagaContext) -> None:
+            for delay, number in [(3, 3), (2, 2), (2, 1)]:
+                ctx.schedule(delay, "tick", Tick(number))
+
+        @saga_deadline("tick")
+        async def tick(self, event: Tick, ctx: SagaContext) -> None:
+            ctx.publish(event)
+
+    fixture = SagaFixture(Timers)
+    fixture.expect_active_sagas(0).expect_no_scheduled_deadlines().expect_dispatched_commands()
+    with pytest.raises(AssertionError, match="no instance was ever started"):
+        fixture.expect_saga_ended()
+    now = DEFAULT + timedelta(days=7)
+    fixture.given_current_time(now)
+    await fixture.when_event(OrderPlaced("a"))
+    fixture.expect_scheduled_deadline("tick", now + timedelta(seconds=2))
+    await fixture.when_time_elapses(timedelta(seconds=4))
+    fixture.expect_published_events(Tick(2), Tick(1), Tick(3))

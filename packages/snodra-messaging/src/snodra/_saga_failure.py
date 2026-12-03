@@ -29,9 +29,7 @@ from snodra._errors import (
     is_retryable,
     is_unknown_outcome,
 )
-from snodra._events import EventHeaders
 from snodra._local_dispatch import LocalEventDispatcher, LocalOutcome
-from snodra._messages import type_version
 from snodra._saga import COMMAND_FAILED_TYPE, SagaCommandFailed
 from snodra._telemetry import NoTelemetry, Telemetry
 
@@ -112,11 +110,7 @@ class NoticeDispatcher:
         that no live saga instance took and no ordinary handler handles, is logged at error, counted
         (``Telemetry.saga_command_failure``) and settled at once: a retry would find nothing either. The ordinary
         handlers' markers are ``processor:<processor>:failed:<sagaId>:<seq>``."""
-        headers = dict(command_headers)
-        headers[EventHeaders.ID] = notice.notice_id
-        headers[EventHeaders.TYPE] = COMMAND_FAILED_TYPE
-        headers[EventHeaders.SCHEMA_VERSION] = str(type_version(notice))
-        headers[EventHeaders.CORRELATION_ID] = headers.get("correlation-id") or notice.notice_id
+        headers = notice._delivery_headers(command_headers)
         try:
             outcome = await self._local.dispatch(
                 notice.notice_id, COMMAND_FAILED_TYPE, self._codec.encode(notice), headers

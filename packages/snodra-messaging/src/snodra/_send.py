@@ -146,7 +146,7 @@ class Sender:
     @property
     def has_configured_hubs(self) -> bool:
         """Whether the app has hub addresses; without one a command must be answered by a local handler."""
-        return bool(self._settings.hubs)
+        return not self.pool.hubless if self.pool is not None else bool(self._settings.hubs)
 
     @property
     def default_credit(self) -> int:
@@ -367,6 +367,11 @@ class Sender:
         they send the caller's chosen timeout as it is, and the budget only bounds when an attempt may start (a
         stream's idle timeout, which the hub restarts at every part)."""
         template, chosen, policy = p.template, p.chosen, p.policy
+        # All local unary handlers have already had their chance. No retry or timeout can supply a disabled hub.
+        if self.pool is not None and self.pool.hubless and not self.pool.leaving:
+            if template.mode == hub_pb2.UNARY:
+                raise HubError(ErrorCode.NO_HANDLER, f"no handler for type {template.type}")
+            raise NeverSent(f"'{template.type}' not sent: no hub available")
         if policy is None or policy.max_attempts <= 1:
             return await run(template, chosen)
         t = self._timings

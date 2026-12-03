@@ -37,6 +37,7 @@ from snodra._eventstore import (
     Capability,
     Delivery,
     Earliest,
+    EventHeaders,
     EventStoreAdmin,
     EventStoreSubscription,
     Failed,
@@ -76,6 +77,7 @@ class _Record:
     headers: dict[str, str]
     payload: bytes
     timestamp_ms: int
+    append_seq: int
 
 
 type _Log = list[list[_Record]]
@@ -214,6 +216,7 @@ class MemoryEventStore:
         if not 1 <= segments <= MAX_SEGMENTS:
             raise Invalid(f"the in-memory event store takes 1 to {MAX_SEGMENTS} segments, not {segments}")
         self._shared = _Shared(segments)
+        self._next_append = 0
         self._clock = _now_ms if clock is None else clock
 
     @property
@@ -243,7 +246,8 @@ class MemoryEventStore:
         # TODO(spec-gap): SG-15
         # A segment's append times never go back, so a time-targeted reset has one meaning even if the clock does not.
         timestamp_ms = max(segment[-1].timestamp_ms, now) if segment else now
-        segment.append(_Record(event.key, dict(event.headers), event.payload, timestamp_ms))
+        segment.append(_Record(event.key, dict(event.headers), event.payload, timestamp_ms, self._next_append))
+        self._next_append += 1
         shared.notifier.bump()
 
     async def subscribe(self, spec: SubscriptionSpec) -> EventStoreSubscription:
@@ -268,12 +272,15 @@ class MemoryEventStore:
 
     # ---- reads for snodra.testing -----------------------------------------------------------------------------------
 
-    def _testing_events(self, source: str) -> list[Delivery]:
-        """Every event appended to ``source``, oldest first: by append time, then segment and position."""
-        log = self._shared.sources.get(source)
-        if log is None:
-            return []
-        events = [
+    def _testing_events(self, source: str, publisher: str) -> list[Delivery]:
+        """The publisher's records in append order, independent of segment clocks or subscription cursors."""
+        records = sorted(
+            (record.append_seq, segment, position, record)
+            for segment, rows in enumerate(self._shared.sources.get(source, []))
+            for position, record in enumerate(rows)
+            if record.headers.get(EventHeaders.SOURCE) == publisher
+        )
+        return [
             Delivery(
                 segment=str(segment),
                 position=str(position),
@@ -282,11 +289,8 @@ class MemoryEventStore:
                 payload=bytes(record.payload),
                 timestamp_ms=record.timestamp_ms,
             )
-            for segment, records in enumerate(log)
-            for position, record in enumerate(records)
+            for _, segment, position, record in records
         ]
-        events.sort(key=lambda event: (event.timestamp_ms, int(event.segment), int(event.position)))
-        return events
 
     def compare(self, a: str, b: str) -> int:
         """Positions by value (they are decimal indexes); anything else is :class:`Invalid`."""

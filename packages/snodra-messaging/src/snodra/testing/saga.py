@@ -28,7 +28,7 @@ import json
 from collections.abc import Mapping
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from typing import Any, ClassVar, NoReturn, Self
+from typing import ClassVar, NoReturn, Self
 
 from snodra._codec import JsonCodec
 from snodra._eventstore import EventHeaders
@@ -39,6 +39,7 @@ from snodra._saga_runtime import SagaRuntime
 from snodra._store import Association, DeadlineDocument, DeadlineStatus, DispatchKind, FailureReason
 from snodra._store_memory import MemoryStore
 from snodra._timings import DEFAULT_TIMINGS
+from snodra._versions import header_version, malformed
 
 _MAX_DEADLINES_PER_STEP = 10_000
 """A step fires at most this many deadlines; more means one keeps rescheduling itself."""
@@ -108,7 +109,7 @@ class SagaFixture[S]:
                 if entry.kind is DispatchKind.COMMAND
             ]
             raise SagaError(
-                f"{self._saga_name}: no saga sent {type_} {json.dumps(payload)}, so it cannot have failed; "
+                f"{self._saga_name}: no saga sent {type_} {payload}, so it cannot have failed; "
                 f"the commands sent are {_show(found)}"
             )
         entry = sent[-1]
@@ -205,17 +206,23 @@ class SagaFixture[S]:
     # ---- internals ---------------------------------------------------------------------------------------------
 
     async def _deliver(self, event: object, headers: Mapping[str, str] | None = None) -> None:
-        type_ = type_name(event)
+        all_headers = {
+            EventHeaders.TYPE: type_name(event),
+            EventHeaders.ID: new_id(),
+            EventHeaders.SCHEMA_VERSION: str(type_version(event)),
+            **(headers or {}),
+        }
+        type_, event_id = all_headers[EventHeaders.TYPE], all_headers[EventHeaders.ID]
+        if not type_.strip() or not event_id.strip():
+            raise ValueError("a fixture event needs a nonblank type and id")
         if not self._runtime.interested(type_):
             return
-        event_id = new_id()
-        all_headers = {
-            EventHeaders.TYPE: type_,
-            EventHeaders.ID: event_id,
-            EventHeaders.CORRELATION_ID: event_id,
-            EventHeaders.SCHEMA_VERSION: str(type_version(event)),
-        }
-        all_headers.update(headers or {})
+        version = header_version(all_headers)
+        if version is None:
+            raise ValueError(malformed(all_headers))
+        if self._runtime.event_version(type_) != version:
+            return
+        all_headers.setdefault(EventHeaders.CORRELATION_ID, event_id)
         await self._runtime.process(type_, self._codec.encode(event), all_headers, event_id)
         await self._fail_if_parked()
 
@@ -259,13 +266,13 @@ def _ms(value: datetime) -> int:
     return int(value.timestamp() * 1000)
 
 
-def _json(payload: str | bytes) -> Any:
-    text = payload.decode() if isinstance(payload, bytes) else payload
-    return json.loads(text)
+def _json(payload: str | bytes) -> str:
+    # Compare JSON types rather than Python values (True == 1); object key order is immaterial.
+    return json.dumps(json.loads(payload), sort_keys=True)
 
 
-def _show(messages: list[tuple[str, Any]]) -> str:
-    return "[" + ", ".join(f"{type_} {json.dumps(payload)}" for type_, payload in messages) + "]"
+def _show(messages: list[tuple[str, str]]) -> str:
+    return "[" + ", ".join(f"{type_} {payload}" for type_, payload in messages) + "]"
 
 
 def _show_associations(items: list[list[str]]) -> str:

@@ -80,7 +80,7 @@ class Pool:
         self._tls = settings.tls
         self._max_concurrent = settings.max_concurrent
         self._register = build_register(settings)
-        self._hubless = hubless
+        self.hubless = hubless
         self._targets = [] if hubless else parse_targets(settings.hubs)
         self._dns = next((t for t in self._targets if t.dns), None)
         self._active: list[HubConnection] = []  # kept and in the routing, split and status
@@ -134,7 +134,7 @@ class Pool:
         r.event_contracts.extend(event_contracts)
 
     def start(self) -> None:
-        if self._hubless:
+        if self.hubless:
             return
         if self._dns is None:
             self._add([t.address for t in self._targets])
@@ -323,7 +323,7 @@ class Pool:
 
     async def ready(self) -> None:
         """Returns once a hub has acknowledged a stream."""
-        if self._hubless:
+        if self.hubless:
             raise RuntimeError("this app connects to no hub")
         while not self.hub_ids():
             self._acknowledged.clear()

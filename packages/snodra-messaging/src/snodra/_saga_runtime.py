@@ -158,9 +158,7 @@ class SagaRuntime:
     ) -> bool:
         """Applies a local ``SagaCommandFailed`` to its instance by id; whether a handler took it."""
         payload = self._codec.encode(notice)
-        merged = dict(headers or {})
-        merged.setdefault(EventHeaders.ID, notice.notice_id)
-        merged.setdefault(EventHeaders.CORRELATION_ID, merged.get("correlation-id", notice.notice_id))
+        merged = notice._delivery_headers(headers or {})
         return await self.process(COMMAND_FAILED_TYPE, payload, merged, notice.notice_id)
 
     async def apply_deadline(self, deadline: DeadlineDocument) -> bool:

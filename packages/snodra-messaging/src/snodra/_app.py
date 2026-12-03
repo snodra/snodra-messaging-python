@@ -93,6 +93,8 @@ class App:
         _clock: Callable[[], int] | None = None,
         _without_hubs: bool = False,
     ) -> None:
+        if _without_hubs and settings.always_route_through_hub:
+            raise ConfigurationError("always_route_through_hub cannot be enabled with the hub disabled")
         self._settings = settings
         self._store = store
         self._event_store = event_store

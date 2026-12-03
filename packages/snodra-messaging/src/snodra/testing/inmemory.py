@@ -18,8 +18,8 @@ the event type's ``snodra-schema-version``, ``headers`` on top of them) and retu
 the service published, :meth:`dead_letters` what its processors parked, and :meth:`processed` their processed-event
 markers. The ``await`` variants poll until the condition holds, at most a timeout, and fail with what they saw.
 
-The app connects to no hub: commands and queries it would send fail as never sent, and :meth:`App.register_ready` fails;
-the handlers, sagas, event processors, outbox relay and deadline scheduler run as usual.
+The app connects to no hub: local commands and point queries (including shared queries) run in-process. Unknown types
+fail as no handler. Gather, stream, subscription and :meth:`~snodra.App.ready` require a hub and fail promptly.
 """
 
 from __future__ import annotations
@@ -73,22 +73,24 @@ class InMemory:
         self._started = True
         return self
 
-    async def __aexit__(self, *_exc: object) -> None:
-        await self.app.shutdown()
+    async def __aexit__(self, exc_type: type[BaseException] | None, *exc: object) -> None:
         self._started = False
+        await self.app.__aexit__(exc_type, *exc)
 
     async def publish(self, event: object, *, key: str | None = None, headers: Mapping[str, str] | None = None) -> str:
         """Publishes ``event`` to the service's events source as another service would; returns its id."""
         if not self._started:
             raise RuntimeError("the in-memory service is not started: use it as an async context manager")
-        event_id = new_id()
+        event_id = headers[EventHeaders.ID] if headers and EventHeaders.ID in headers else new_id()
+        if not event_id.strip():
+            raise ValueError("a published event needs a nonblank id")
         trace = uuid.uuid4().hex
         all_headers = {
             EventHeaders.TYPE: type_name(event),
             EventHeaders.ID: event_id,
             EventHeaders.CORRELATION_ID: event_id,
             EventHeaders.TIMESTAMP: event_timestamp(now_ms()),
-            EventHeaders.SOURCE: "test",
+            EventHeaders.SOURCE: "test-input" if self._service == "test" else "test",
             EventHeaders.USER_ID: "",
             EventHeaders.TRACEPARENT: f"00-{trace}-{trace[:16]}-01",
             EventHeaders.SCHEMA_VERSION: str(type_version(event)),
@@ -98,7 +100,7 @@ class InMemory:
             OutgoingEvent(
                 source=self._settings.events_source,
                 id=event_id,
-                type_name=type_name(event),
+                type_name=all_headers[EventHeaders.TYPE],
                 key=key,
                 headers=all_headers,
                 payload=self._codec.encode(event),
@@ -108,11 +110,7 @@ class InMemory:
 
     def published(self) -> list[Delivery]:
         """What the service published, oldest first (its ``source`` header is the service)."""
-        return [
-            delivery
-            for delivery in self._events._testing_events(self._settings.events_source)
-            if delivery.headers.get(EventHeaders.SOURCE) == self._service
-        ]
+        return self._events._testing_events(self._settings.events_source, self._service)
 
     async def await_published(self, count: int, within: float = WITHIN) -> list[Delivery]:
         """Waits until the service published at least ``count`` events; returns them all."""
@@ -153,6 +151,7 @@ class InMemory:
         within: float = WITHIN,
     ) -> None:
         """Waits until ``processor`` handled the event ``event_id`` (its marker is committed)."""
+        processor = processor or DEFAULT_PROCESSOR
         marker = processor_marker(processor, event_id)
         await self._poll(
             f"event {event_id} processed by {processor}",
