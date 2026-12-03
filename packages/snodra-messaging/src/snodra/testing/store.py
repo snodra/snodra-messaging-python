@@ -1090,12 +1090,17 @@ async def saga_ports_round_trip(store: MessageStore) -> None:
     async with txs.transaction():
         for live in inserted:
             await sagas.sagas.insert(live)
-    found = [live.id for live in await sagas.sagas.find_live(order_type, "orderId", "o-9", tx=txs.plain())]
+    found = await sagas.sagas.find_live(order_type, "orderId", "o-9", tx=txs.plain())
     expected = [inserted[3].id, *sorted(tie), inserted[0].id]
-    assert found == expected, f"oldest first, then by id: {found}"
+    assert [live.id for live in found] == expected, f"oldest first, then by id: {[live.id for live in found]}"
     async with txs.transaction():
-        for live in inserted:
-            assert await sagas.sagas.update(replace(live, ended=True, ended_at_ms=now, version=1), 0)
+        assert await sagas.sagas.update(replace(found[0], state='{"step":9}', version=1), found[0].version)
+    reordered = await sagas.sagas.find_live(order_type, "orderId", "o-9", tx=txs.plain())
+    assert [live.id for live in reordered] == expected, "an update does not reorder them"
+    async with txs.transaction():
+        for live in reordered:
+            ended_live = replace(live, ended=True, ended_at_ms=now, version=live.version + 1)
+            assert await sagas.sagas.update(ended_live, live.version)
 
     dispatch = replace(
         _dispatch_entry(saga.id, 1000, DispatchKind.COMMAND, now),
