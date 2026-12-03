@@ -4,8 +4,9 @@ By default a command of a type this instance has a command handler for, and a po
 handler for that is not shared, run here: through the same checks as a forwarded request (the guards, the decoding,
 the error mapping), with the headers a request through the hub would carry, and the caller the hub path would carry.
 Nothing goes on the wire: no permit, no routing key, no timeout of the library's own, no retry.
-``Settings.always_route_through_hub`` sends them through a hub instead. A query of a shared type and a scatter-gather
-always go through a hub, and so does a subscription (:meth:`snodra.App.subscribe`). A point query of a type served by a
+``Settings.always_route_through_hub`` sends them through a hub instead. With a hub, a query of a shared type and a
+scatter-gather always go through it, and so does a subscription (:meth:`snodra.App.subscribe`); without one, the
+service's own handlers answer a shared query too. A point query of a type served by a
 streaming or subscription handler is answered here ``INVALID_REQUEST``: those types are served in their own mode only.
 
 See https://snodra.damoreira.com/docs/library-authors/protocol/ ("Requests a service answers itself").
@@ -42,8 +43,8 @@ class LocalCalls:
 
     def handler(self, kind: Literal["command", "query"], type_: str) -> Handler | None:
         """The handler of this instance that answers a call of kind and type_ in-process; None when the call goes
-        through a hub: always with ``always_route_through_hub``, and for a shared query type, which the hub spreads
-        over every owner's instances."""
+        through a hub: always with ``always_route_through_hub``, and for a shared query type while a hub is enabled
+        (the hub spreads it over every owner's instances)."""
         if self._settings.always_route_through_hub:
             return None
         handler = self._registry.find(kind, type_)
