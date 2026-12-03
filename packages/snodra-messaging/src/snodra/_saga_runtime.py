@@ -259,9 +259,10 @@ class SagaRuntime:
         park: bool,
         on_conflict: Callable[[], None] | None = None,
     ) -> T:
-        """Runs ``attempt`` until it returns: a conflict is retried until the attempts made, failed ones included, reach
-        the stage's attempts; any other failure is tried twice at most; ``on_conflict`` is called for every conflict,
-        the last one included."""
+        """Runs ``attempt`` until it returns, within the stage's attempts in all (``saga_stage_max_attempts``): every
+        attempt, a conflict and any other failure alike, uses one of them. A conflict backs off with the stage's
+        jittered exponential wait; any other failure is tried twice at most, whatever the limit.
+        ``on_conflict`` is called for every conflict, the last one included."""
         conflicts = 0
         failures = 0
         max_attempts = self._timings.saga_stage_max_attempts
@@ -280,7 +281,9 @@ class SagaRuntime:
                 await asyncio.sleep(self._stage_wait(conflicts + 1))
             except Exception as error:
                 failures += 1
-                if failures >= min(2, max_attempts):
+                # The attempts in all, a failed one included: a failure consumes one like a conflict, and a handler
+                # that keeps failing is tried twice at most whatever the stage's limit.
+                if failures >= min(2, max_attempts) or conflicts + failures >= max_attempts:
                     raise _GaveUp(error, conflicts + failures) from error
                 log.debug("%s failed on attempt %d: %s", what, conflicts + failures, error)
                 await asyncio.sleep(min(self._timings.saga_stage_initial_backoff, 0.05))
@@ -337,7 +340,9 @@ class SagaRuntime:
                     matched.setdefault(document.id, document)
                     handled.setdefault(document.id, set()).add(binding)
             planned: list[_Planned] = []
-            for document in matched.values():
+            # Oldest first across every association: the instances of one handler come back oldest first, and the
+            # union of several handlers is in handler order otherwise.
+            for document in sorted(matched.values(), key=lambda saga: (saga.created_at_ms, saga.id)):
                 planned.append(
                     await self._invoke(
                         definition,

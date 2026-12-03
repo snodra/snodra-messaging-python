@@ -19,7 +19,7 @@ from snodra import (
 )
 from snodra._saga import SagaModel
 from snodra._saga_runtime import SagaRuntime
-from snodra._store import DispatchKind
+from snodra._store import Association, DispatchKind, SagaDocument
 from snodra._store_memory import MemoryStore
 from snodra._timings import DEFAULT_TIMINGS
 
@@ -288,25 +288,86 @@ async def test_a_failure_then_conflicts_give_up_after_the_attempts_in_all() -> N
 async def test_five_attempts_in_all_whatever_mix_of_conflicts_and_failures() -> None:
     from snodra._store import Conflict
 
-    runtime, store, model = await _runtime(PaymentSaga)
+    async def run(kinds: list[str]) -> tuple[int, int]:
+        """The attempts made and the attempts the parked failure records, for one mix of failures and conflicts."""
+        runtime, store, model = await _runtime(PaymentSaga)
+        definition = model.definitions()[0]
+        calls = 0
+
+        async def attempt(*args: Any, **kwargs: Any) -> Any:
+            nonlocal calls
+            calls += 1
+            kind = kinds[calls - 1] if calls <= len(kinds) else "conflict"
+            if kind == "failure":
+                raise RuntimeError("the handler failed once")
+            raise Conflict("another instance wrote the saga")
+
+        runtime._attempt = attempt  # type: ignore[method-assign]
+        await runtime.process("test.OrderPlaced", b'{"orderId":"o-1"}', _headers(), "evt-1")
+        (failure,) = await store.sagas.failures.list(tx=store.plain())
+        assert failure.saga_type == definition.name
+        return calls, failure.attempts
+
+    # Five attempts in all, the five kinds mixed: each one, a conflict or a handler failure, uses one of them.
+    assert await run(["failure"] + ["conflict"] * 4) == (5, 5), "a failure first, then conflicts"
+    assert await run(["conflict", "failure"] + ["conflict"] * 3) == (5, 5), "a conflict first, then a failure"
+    assert await run(["conflict"] * 4 + ["failure"]) == (5, 5), "four conflicts, then a failure: never a sixth"
+    assert await run(["failure", "failure"]) == (2, 2), "a handler that keeps failing is tried twice at most"
+    assert await run(["conflict"] * 5) == (5, 5), "five conflicts"
+
+
+async def test_instances_matched_by_several_associations_run_oldest_first() -> None:
+    seen: list[str] = []
+
+    class InterleavedSaga:
+        order_id: str = ""
+        ref: str = ""
+
+        @saga_start("order_id")
+        async def started(self, event: OrderPlaced, ctx: SagaContext) -> None:
+            self.order_id = event.order_id
+
+        @saga_event("order_id")
+        async def by_order(self, event: Paid, ctx: SagaContext) -> None:
+            seen.append(ctx.saga_id)
+
+        @saga_event("ref")
+        async def by_ref(self, event: Paid, ctx: SagaContext) -> None:
+            seen.append(ctx.saga_id)
+
+    store = MemoryStore()
+    model = _model(InterleavedSaga)
+    runtime = SagaRuntime(model, store, __import__("snodra").JsonCodec(), timings=_timings())
     definition = model.definitions()[0]
-    calls = 0
-    original = runtime._attempt
-
-    async def attempt(*args: Any, **kwargs: Any) -> Any:
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            raise RuntimeError("the handler failed once")
-        raise Conflict("another instance wrote the saga")
-
-    runtime._attempt = attempt  # type: ignore[method-assign]
-    await runtime.process("test.OrderPlaced", b'{"orderId":"o-1"}', _headers(), "evt-1")
-    assert calls == 5, "parked after the fifth attempt in all, the failure counted with the conflicts"
-    (failure,) = await store.sagas.failures.list(tx=store.plain())
-    assert failure.attempts == 5
-    assert failure.saga_type == definition.name
-    runtime._attempt = original  # type: ignore[method-assign]
+    state = '{"order_id":"o-1","ref":"r-1"}'
+    # The order_id instances come first in the handler order; creation times interleave across the two associations.
+    documents = [
+        SagaDocument(
+            id=saga_id,
+            type_name=definition.name,
+            state=state,
+            associations=(Association(key, value),),
+            start_key=None,
+            ended=False,
+            ended_at_ms=None,
+            version=0,
+            created_at_ms=created,
+            updated_at_ms=created,
+        )
+        for saga_id, key, value, created in (
+            ("order-1000", "order_id", "o-1", 1_000),
+            ("order-3000", "order_id", "o-1", 3_000),
+            ("ref-2000", "ref", "r-1", 2_000),
+            ("ref-4000", "ref", "r-1", 4_000),
+        )
+    ]
+    async with store.transaction():
+        for document in documents:
+            await store.sagas.sagas.insert(document)
+    assert await runtime.process(
+        "test.Paid", b'{"orderId":"o-1","ref":"r-1"}', _headers("evt-paid", type="test.Paid"), "evt-paid"
+    )
+    assert seen == ["order-1000", "ref-2000", "order-3000", "ref-4000"], "oldest first across the associations"
 
 
 async def test_a_state_that_does_not_reencode_equal_is_refused_at_registration() -> None:

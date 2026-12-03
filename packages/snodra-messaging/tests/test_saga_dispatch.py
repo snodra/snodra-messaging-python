@@ -21,7 +21,7 @@ from snodra import (
 from snodra._saga import SagaModel
 from snodra._saga_dispatch import SagaDispatchRelay
 from snodra._saga_runtime import SagaRuntime
-from snodra._store import DispatchKind, FailureReason, SagaDispatchDocument
+from snodra._store import DispatchFailure, DispatchKind, FailureReason, SagaDispatchDocument
 from snodra._store_memory import MemoryStore
 from snodra._timings import DEFAULT_TIMINGS
 from snodra._versions import RequestVersions
@@ -535,18 +535,22 @@ async def test_a_send_cut_at_the_timeout_is_logged_as_abandoned(caplog: pytest.L
 
 
 class _SlowSender(Sender):
-    """A send that takes ``seconds``."""
+    """A send that takes ``seconds``, or that lasts until its ``release`` is set."""
 
-    def __init__(self, seconds: float, bound: float | None = None) -> None:
+    def __init__(self, seconds: float = 0.0, bound: float | None = None, *, release: bool = False) -> None:
         super().__init__()
         self.seconds = seconds
         self.bound = bound
+        self.release: asyncio.Event | None = asyncio.Event() if release else None
         self.started = asyncio.Event()
 
     async def call_payload(self, type_: str, payload: bytes, kind: str = "command", **kwargs: Any) -> None:
         self.calls.append((type_, dict(kwargs.get("headers") or {}), kwargs.get("routing_key")))
         self.started.set()
-        await asyncio.sleep(self.seconds)
+        if self.release is None:
+            await asyncio.sleep(self.seconds)
+        else:
+            await self.release.wait()
 
     def send_timeout_for(self, type_: str, send_timeout: float) -> float:
         return send_timeout if self.bound is None else self.bound
@@ -573,21 +577,28 @@ async def test_the_lease_is_renewed_while_a_send_runs() -> None:
     store = MemoryStore()
     renewals: list[str] = []
     _counting_renewals(store, renewals)
-    slow = _SlowSender(0.3)
-    relay, _ = await _relay(slow, clock=now_ms, store=store, saga_dispatch_lease=0.06, saga_dispatch_send_timeout=2.0)
+    slow = _SlowSender(release=True)
+    # The lease holds a third longer than the renewal period the send waits through: a claiming relay run right after
+    # the third renewal finds the lease held, with no sleep of the test's own deciding it.
+    relay, _ = await _relay(slow, clock=now_ms, store=store, saga_dispatch_lease=0.3, saga_dispatch_send_timeout=5.0)
     other_sender = Sender()
-    other, _ = await _relay(other_sender, clock=now_ms, store=store, owner="relay-b", saga_dispatch_lease=0.06)
+    other, _ = await _relay(other_sender, clock=now_ms, store=store, owner="relay-b", saga_dispatch_lease=0.3)
     entry = _entry("saga-long", 0, DispatchKind.COMMAND)
     async with store.transaction():
         await store.sagas.dispatch.record([entry])
     running = asyncio.create_task(relay.run_once())
     await asyncio.wait_for(slow.started.wait(), 2.0)
-    while not running.done():
-        await other.run_once()
+    for _ in range(300):
+        if len(renewals) >= 3:
+            break
         await asyncio.sleep(0.01)
-    await running
     assert len(renewals) >= 3, f"the lease of a send longer than it was renewed: {renewals}"
+    await other.run_once()
     assert other_sender.calls == [], "the second relay never took the saga over while the send ran"
+    assert not running.done(), "the send is still running with its lease renewed"
+    assert slow.release is not None
+    slow.release.set()
+    await asyncio.wait_for(running, 2.0)
     assert await store.sagas.dispatch.next_pending("saga-long") is None
 
 
@@ -728,3 +739,41 @@ async def test_the_send_bound_follows_the_hubs_bound(hub: Any) -> None:
     assert app._sender.send_timeout_for("test.Charge", 60.0) == 5.0 + 90.0 + 1.0 + 10.0
     assert app._sender.send_timeout_for("test.Other", 60.0) == 60.0 + 5.0 + 1.0 + 10.0
     assert app._sender.send_timeout_for("test.Other", 120.0) == 120.0, "never below the relay's own"
+
+
+async def test_a_slow_notice_handler_does_not_hold_back_the_sagas_of_the_pass() -> None:
+    store = MemoryStore()
+    notice_started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def notice(failure: SagaCommandFailed, headers: Any) -> bool:
+        notice_started.set()
+        await release.wait()
+        return True
+
+    sender = Sender()
+    relay, _ = await _relay(sender, store=store, notice=notice)
+    failed = _entry("saga-noticed", 0, DispatchKind.COMMAND)
+    async with store.transaction():
+        await store.sagas.dispatch.record([failed])
+    await store.sagas.dispatch.mark_failed(
+        failed.id,
+        DispatchFailure(
+            attempts=1, reason=FailureReason.DENIED, message="denied", failed_at_ms=1_000, notice_at_ms=1_000
+        ),
+    )
+    due = _entry("saga-free", 0, DispatchKind.COMMAND)
+    async with store.transaction():
+        await store.sagas.dispatch.record([due])
+    running = asyncio.create_task(relay.run_once())
+    await asyncio.wait_for(notice_started.wait(), 2.0)
+    for _ in range(200):
+        if sender.calls:
+            break
+        await asyncio.sleep(0.01)
+    assert [call[1]["idempotency-key"] for call in sender.calls] == ["saga-free:0"], (
+        "the other saga was dispatched while the notice handler still ran"
+    )
+    assert not running.done()
+    release.set()
+    await asyncio.wait_for(running, 2.0)

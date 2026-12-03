@@ -84,6 +84,7 @@ class SagaDispatchRelay:
         self._in_flight: set[str] = set()
         self._notices_in_flight: set[str] = set()
         self._tasks: set[asyncio.Task[None]] = set()
+        self._notice_tasks: set[asyncio.Task[None]] = set()
         self._abandoned: set[asyncio.Task[None]] = set()
         self._workers = asyncio.Semaphore(max(1, timings.saga_dispatch_workers))
         self._running = False
@@ -102,10 +103,18 @@ class SagaDispatchRelay:
         return self._loop_task
 
     def stop(self) -> None:
-        """Stops the loop and the sagas in flight. A send in flight is cancelled: it is not an attempt, and its entry is
-        sent again with the same idempotency key once the lease lapses. Its lease renewal ends with it."""
+        """Stops the polling loop and the sagas in flight, and their sends.
+
+        A send in flight is cancelled and its attempt is not counted: the entry stays due and is sent again with the
+        same idempotency key. The saga's lease is released as its turn ends, so another instance may claim the entry and
+        send it at once, while a handler that ignores the cancellation may still be running: every handler of a saga
+        command must be idempotent by its ``idempotency-key``. A lease renewal of the stopped send ends with it."""
         self._running = False
         self._stopped = True
+        if self._loop_task is not None:
+            self._loop_task.cancel()
+        for task in list(self._notice_tasks):
+            task.cancel()
         for task in list(self._tasks):
             task.cancel()
         for task in list(self._abandoned):
@@ -128,8 +137,10 @@ class SagaDispatchRelay:
             task = asyncio.create_task(self._run_saga(saga_id), name=f"snodra:saga-dispatch:{saga_id}")
             self._tasks.add(task)
             task.add_done_callback(functools.partial(self._finished, saga_id=saga_id))
-        if wait and self._tasks:
-            await asyncio.gather(*list(self._tasks), return_exceptions=True)
+        if wait:
+            running = list(self._tasks) + list(self._notice_tasks)
+            if running:
+                await asyncio.gather(*running, return_exceptions=True)
 
     def _finished(self, task: asyncio.Task[None], *, saga_id: str) -> None:
         self._tasks.discard(task)
@@ -421,7 +432,8 @@ class SagaDispatchRelay:
     # ---- failure notices ----------------------------------------------------------------------
 
     async def _drain_notices(self) -> None:
-        """Delivers the due pending notices, each claimed for this instance for a lease, at most a batch per pass."""
+        """Claims the due pending notices, each for this instance for a lease, and hands each to a worker of its own (at
+        most a batch per pass), so a slow notice handler holds one worker and not the poll."""
         if self._stopped:
             return
         for _ in range(self._timings.saga_dispatch_batch):
@@ -431,7 +443,14 @@ class SagaDispatchRelay:
                 return
             if claimed.id in self._notices_in_flight:
                 continue
-            await self._deliver_notice_quietly(claimed)
+            task = asyncio.create_task(self._run_notice(claimed), name=f"snodra:saga-notice:{claimed.id}")
+            self._notice_tasks.add(task)
+            task.add_done_callback(self._notice_tasks.discard)
+
+    async def _run_notice(self, entry: SagaDispatchDocument) -> None:
+        """Delivers one claimed notice on a worker of the pool."""
+        async with self._workers:
+            await self._deliver_notice_quietly(entry)
 
     async def _deliver_notice_quietly(self, entry: SagaDispatchDocument) -> None:
         """Delivers the notice; a failure of the store to settle it leaves it pending, delivered again when its claim
