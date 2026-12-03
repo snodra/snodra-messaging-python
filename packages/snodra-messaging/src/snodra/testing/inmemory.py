@@ -14,7 +14,9 @@ so a test registers its handlers where it would register them in the service::
         await memory.await_processed(event_id)
 
 :publish appends an event to the service's events source as another service would (the seven headers, a fresh id and
-the event type's ``snodra-schema-version``, ``headers`` on top of them) and returns its id. :meth:`published` reads what
+the event type's ``snodra-schema-version``, ``headers`` on top of them) and returns its id. When the service is the
+default ``test``, the injected event's publisher is ``test-input``, so it is not mistaken for the service's own output;
+an explicit ``source`` header still wins. :meth:`published` reads what
 the service published, :meth:`dead_letters` what its processors parked, and :meth:`processed` their processed-event
 markers. The ``await`` variants poll until the condition holds, at most a timeout, and fail with what they saw.
 
