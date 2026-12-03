@@ -65,8 +65,9 @@ retries and timeouts.
   transaction; a relay dispatches each saga's commands and events after it commits, in order under the saga's lease,
   renewed before each entry and while a send runs. A send is waited for at most its send timeout, and through the hub
   never less than the hub's bound for the command type. A command the relay gives up on comes back as the local
-  `SagaCommandFailed` notice; an event entry is retried until the outbox takes it. A record whose saga stage keeps
-  failing is logged and skipped after the consumer's attempts, never a dead letter. `Settings` carries the saga
+  `SagaCommandFailed` notice; a store failure leaves an event entry for the next poll, while an event the outbox
+  refuses is given up as `INVALID`. A record whose only the saga stage failed is logged and skipped after the
+  consumer's attempts, never a dead letter. `Settings` carries the saga
   attempts, the relay's poll (0.5 s), lease (30 s), attempts, backoff and send timeout, the deadline scheduler's poll
   and lease, and the external-call lease (`SNODRA_SAGAS_*`, `SNODRA_DEADLINES_*`, `SNODRA_EXTERNAL_CALLS_LEASE_MS`);
   `sagas_enabled=False` (`SNODRA_SAGAS_ENABLED`) runs no saga.
@@ -114,10 +115,10 @@ retries and timeouts.
 ## Install
 
 ```sh
-pip install 'snodra-messaging~=0.18.0'
-pip install 'snodra-messaging-observability~=0.18.0'   # optional: OpenTelemetry
-pip install 'snodra-messaging-kafka~=0.18.0'           # or snodra-messaging-rabbitmq
-pip install 'snodra-messaging-mongo~=0.18.0'           # or snodra-messaging-sql
+pip install 'snodra-messaging~=0.18.1'
+pip install 'snodra-messaging-observability~=0.18.1'   # optional: OpenTelemetry
+pip install 'snodra-messaging-kafka~=0.18.1'           # or snodra-messaging-rabbitmq
+pip install 'snodra-messaging-mongo~=0.18.1'           # or snodra-messaging-sql
 ```
 
 The packages are on PyPI and need Python 3.12 or later; the core depends only on `grpcio`, `protobuf` and `cryptography`.
