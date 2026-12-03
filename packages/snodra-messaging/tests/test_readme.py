@@ -64,17 +64,19 @@ def _without_fmt(code: str) -> str:
 @pytest.mark.repo
 def test_every_python_block_of_the_readme_is_run() -> None:
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    service_py = (ROOT / "examples" / "quickstart" / "src" / "orders_quickstart" / "service.py").read_text(
-        encoding="utf-8"
-    )
+    sources = [
+        ROOT / "examples" / "quickstart" / "src" / "orders_quickstart" / "service.py",
+        ROOT / "examples" / "quickstart" / "tests" / "test_testing.py",
+    ]
 
     snippets: dict[str, str] = {}
     pattern = re.compile(r"^[ \t]*# snippet:(\w+) begin\n(.*?)\n[ \t]*# snippet:\1 end", re.MULTILINE | re.DOTALL)
-    for match in pattern.finditer(service_py):
-        name = match.group(1)
-        snippets[name] = _without_fmt(textwrap.dedent(match.group(2)).strip())
+    for source in sources:
+        for match in pattern.finditer(source.read_text(encoding="utf-8")):
+            name = match.group(1)
+            snippets[name] = _without_fmt(textwrap.dedent(match.group(2)).strip())
 
-    assert snippets, "no snippet regions found in service.py"
+    assert snippets, "no snippet regions found in the README's example sources"
 
     python_blocks = [
         textwrap.dedent(block).strip() for block in re.findall(r"```python\n(.*?)\n```", readme, re.DOTALL)

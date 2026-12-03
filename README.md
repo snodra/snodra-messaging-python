@@ -80,6 +80,30 @@ retries and timeouts.
   one `given…`/`when…`/`expect…` chain. `snodra.testing.InMemory` runs a whole service without a hub, a broker or a
   database: it publishes events into the service, reads what it published and what its processors parked, and waits for
   processed-event markers. Both need nothing beyond the standard library and `snodra`.
+
+```python
+from dataclasses import dataclass
+
+from snodra import App, message_type
+from snodra.testing import InMemory
+
+
+@message_type("orders.Note")
+@dataclass
+class Note:
+    text: str
+
+
+async def test_a_note_is_handled() -> None:
+    def register(app: App) -> None:
+        @app.event_handler
+        async def on_note(note: Note) -> None:
+            pass
+
+    async with InMemory("audit", register=register) as memory:
+        event_id = await memory.publish(Note("hello"))
+        await memory.await_processed(event_id)
+```
 - **Idempotent external calls**: `@app.idempotent_command_handler` and `@app.idempotent_event_handler` record each call
   in `external_calls` under its key before the body runs: the `idempotency-key` header, or `key=lambda message, info:
   ...` derived from the message. The first call wins, a repeat after success returns the first reply, a permanent
