@@ -66,11 +66,11 @@ retries and timeouts.
   renewed before each entry and while a send runs. A send is waited for at most its send timeout, and through the hub
   never less than the hub's bound for the command type. A command the relay gives up on comes back as the local
   `SagaCommandFailed` notice; a store failure leaves an event entry for the next poll, while an event the outbox
-  refuses is given up as `INVALID`. A record whose only the saga stage failed is logged and skipped after the
-  consumer's attempts, never a dead letter. `Settings` carries the saga
-  attempts, the relay's poll (0.5 s), lease (30 s), attempts, backoff and send timeout, the deadline scheduler's poll
-  and lease, and the external-call lease (`SNODRA_SAGAS_*`, `SNODRA_DEADLINES_*`, `SNODRA_EXTERNAL_CALLS_LEASE_MS`);
-  `sagas_enabled=False` (`SNODRA_SAGAS_ENABLED`) runs no saga.
+  refuses is given up as `INVALID`. A record whose saga stage alone failed is logged and skipped after the consumer's
+  attempts, never a dead letter. `Settings` carries the saga attempts, the relay's poll (0.5 s), lease (30 s), attempts,
+  backoff and send timeout, the deadline scheduler's poll and lease, and the external-call lease (`SNODRA_SAGAS_*`,
+  `SNODRA_DEADLINES_*`, `SNODRA_EXTERNAL_CALLS_LEASE_MS`); `sagas_enabled=False` (`SNODRA_SAGAS_ENABLED`) runs no
+  saga.
 - **Saga deadlines**: `ctx.schedule(...)` records a deadline and returns its id; `ctx.cancel_deadline(id)` and
   `ctx.cancel_deadlines(name)` cancel one or every deadline of a name, and `@saga_deadline("charge-timeout", end=True)`
   handles it. A leased scheduler claims the due deadlines, up to 100 a poll, runs each handler and marks it fired in
