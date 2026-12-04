@@ -298,6 +298,20 @@ async def test_two_hubs_of_an_instance_and_a_type_one_service_owns() -> None:
                     "ALREADY_EXISTS",
                     "type orders.GetOrder is owned by service orders",
                 )
+            conflicting = _app(first, "conflicting", "x-1")
+
+            @conflicting.command_handler
+            async def get_conflicting(query: GetOrder) -> Placed:  # the same type, another kind
+                return Placed(query.order_id, 9)
+
+            async with conflicting:
+                await eventually(lambda: conflicting.rejection is not None, 5.0)
+                rejection = conflicting.rejection
+                assert rejection is not None
+                assert (rejection.code, rejection.message) == (
+                    "ALREADY_EXISTS",
+                    "type orders.GetOrder is owned as QUERY by service orders",
+                )
 
 
 async def test_a_multi_part_request_of_a_command_is_refused_and_a_unary_one_is_forwarded() -> None:
@@ -323,6 +337,195 @@ async def test_a_multi_part_request_of_a_command_is_refused_and_a_unary_one_is_f
             await raw.write(_request("u-1"))
             assert (await raw.read()).reply.request_id == "u-1"
             assert called == ["a"]
+            await raw.close()
+
+
+async def _frame(client: Client, kind: str, within: float = 5.0) -> hub_pb2.ServerMessage:
+    """The next frame of kind, skipping the others."""
+    while True:
+        message = await client.read(within)
+        if message.WhichOneof("message") == kind:
+            return message
+
+
+async def test_a_duplicate_id_is_refused_and_the_earlier_request_stays() -> None:
+    async with InProcessHub() as hub:
+        owner = _app(hub, instance="o-1")
+        held = asyncio.Event()
+
+        @owner.query_handler
+        async def get(query: GetOrder) -> Placed:
+            await held.wait()
+            return Placed(query.order_id, 1)
+
+        @owner.stream_handler
+        async def items(q: ListOrders) -> AsyncIterator[Placed]:
+            yield Placed(q.order_id, 0)
+            await held.wait()
+
+        async with owner, grpc.aio.insecure_channel(hub.address) as channel:
+            await owner.ready(5)
+            raw = await _raw(channel)
+            await raw.write(_request("u-1", type="orders.GetOrder", kind=hub_pb2.QUERY, payload=b'{"orderId":"a"}'))
+            await raw.write(_request("u-1", type="orders.GetOrder", kind=hub_pb2.QUERY, payload=b'{"orderId":"a"}'))
+            error = (await _frame(raw, "error")).error
+            assert (error.request_id, error.code, error.message) == (
+                "u-1",
+                hub_pb2.INVALID_REQUEST,
+                "invalid request: duplicate id",
+            )
+            # A streaming call's derived target id is pending too, while the stream runs.
+            await raw.write(
+                _request("t-1", type="orders.ListOrders", kind=hub_pb2.QUERY, mode=hub_pb2.STREAMING, initial_credit=1)
+            )
+            assert (await _frame(raw, "part")).part.request_id == "t-1"
+            await raw.write(_request("t-1#1", type="orders.GetOrder", kind=hub_pb2.QUERY, payload=b'{"orderId":"a"}'))
+            assert (await _frame(raw, "error")).error.message == "invalid request: duplicate id"
+            held.set()
+            assert (await _frame(raw, "reply")).reply.request_id == "u-1"  # the first request was untouched
+            await raw.close()
+
+
+async def test_a_subscription_update_target_id_is_not_pending() -> None:
+    async with InProcessHub() as hub:
+        owner = _app(hub, instance="o-1")
+        held = asyncio.Event()
+
+        @owner.subscription_handler(update=WatchUpdate)
+        async def updates(q: WatchOrders) -> WatchInitial:
+            await held.wait()  # the initial request stays in flight meanwhile
+            return WatchInitial(q.topic, 0)
+
+        @owner.query_handler
+        async def get(query: GetOrder) -> Placed:
+            return Placed(query.order_id, 2)
+
+        async with owner, grpc.aio.insecure_channel(hub.address) as channel:
+            await owner.ready(5)
+            raw = await _raw(channel)
+            subscription = _request(
+                "w-1",
+                type="orders.WatchOrders",
+                kind=hub_pb2.QUERY,
+                mode=hub_pb2.SUBSCRIPTION,
+                payload=b'{"topic":"t"}',
+                initial_credit=1,
+            )
+            await raw.write(subscription)
+            await raw.write(subscription)
+            assert (await _frame(raw, "error")).error.message == "invalid request: duplicate id"
+            # The initial request is `<id>#0` and is still in flight: it is pending too.
+            await raw.write(_request("w-1#0", type="orders.GetOrder", kind=hub_pb2.QUERY, payload=b'{"orderId":"a"}'))
+            assert (await _frame(raw, "error")).error.message == "invalid request: duplicate id"
+            # An update target's id is no pending id (protocol.md:731-735): a request with it is routed normally.
+            await raw.write(_request("w-1#1", type="orders.GetOrder", kind=hub_pb2.QUERY, payload=b'{"orderId":"a"}'))
+            assert (await _frame(raw, "reply")).reply.request_id == "w-1#1"
+            held.set()
+            assert (await _frame(raw, "part")).part.seq == 1
+            await raw.close()
+
+
+async def test_a_registered_command_type_is_refused_in_a_multi_part_mode_and_forwarded_unary() -> None:
+    async with InProcessHub() as hub:
+        owner = _app(hub, instance="o-1")
+
+        @owner.command_handler
+        async def place(command: PlaceOrder) -> Placed:
+            return Placed(command.order_id, 3)
+
+        async with owner, grpc.aio.insecure_channel(hub.address) as channel:
+            await owner.ready(5)
+            raw = await _raw(channel)
+            # The request kind is QUERY, so only the registered kind can refuse it.
+            await raw.write(_request("g-1", mode=hub_pb2.SCATTER_GATHER, kind=hub_pb2.QUERY))
+            error = (await _frame(raw, "error")).error
+            assert (error.code, error.message) == (
+                hub_pb2.INVALID_REQUEST,
+                "invalid request: orders.PlaceOrder is a command; scatter_gather is for queries",
+            )
+            # Unary, the hub forwards a query for the command type, and the owner's handler table answers NO_HANDLER.
+            await raw.write(_request("u-1", kind=hub_pb2.QUERY))
+            reply = (await _frame(raw, "reply")).reply
+            assert (reply.request_id, reply.error.code) == ("u-1", hub_pb2.NO_HANDLER)
+            await raw.close()
+
+
+async def test_a_newer_stream_replaces_the_older_one_and_heartbeats_are_echoed() -> None:
+    async with InProcessHub() as hub, grpc.aio.insecure_channel(hub.address) as channel:
+        older = await _raw(channel, "r-1")
+        await older.write(hub_pb2.ClientMessage(heartbeat=hub_pb2.Heartbeat(sent_at_ms=11)))
+        assert (await _frame(older, "heartbeat")).heartbeat.sent_at_ms == 11
+        newer = Client(channel)
+        await newer.write(register("raw", "r-1"))
+        assert (await newer.read()).register_ack.hub_id
+        assert hub.registered() == ["r-1"]
+        assert await older.status() == grpc.StatusCode.OK  # the older RPC ends
+        await newer.write(hub_pb2.ClientMessage(heartbeat=hub_pb2.Heartbeat(sent_at_ms=12)))
+        assert (await _frame(newer, "heartbeat")).heartbeat.sent_at_ms == 12
+        await newer.close()
+        await older.close()
+
+
+async def test_a_subscription_ends_at_max_results() -> None:
+    async with InProcessHub() as hub:
+        owner = _app(hub, instance="o-1")
+
+        @owner.subscription_handler(update=WatchUpdate)
+        async def updates(q: WatchOrders) -> WatchInitial:
+            return WatchInitial(q.topic, 0)
+
+        async with owner, grpc.aio.insecure_channel(hub.address) as channel:
+            await owner.ready(5)
+            raw = await _raw(channel)
+            await raw.write(
+                _request(
+                    "w-1",
+                    type="orders.WatchOrders",
+                    kind=hub_pb2.QUERY,
+                    mode=hub_pb2.SUBSCRIPTION,
+                    payload=b'{"topic":"t"}',
+                    initial_credit=64,
+                    max_results=2,
+                )
+            )
+            assert (await _frame(raw, "part")).part.seq == 1
+            for n in range(3):
+                updates.emit(lambda q: q.topic == "t", WatchUpdate("t", n))
+            assert [(await _frame(raw, "part")).part.seq for _ in range(2)] == [2, 3]
+            end = (await _frame(raw, "end")).end
+            assert (end.parts, end.failed, end.HasField("error")) == (3, 0, False)
+            await raw.close()
+
+
+async def test_a_subscription_buffer_overflow_ends_it_with_resource_exhausted() -> None:
+    async with InProcessHub() as hub:
+        owner = _app(hub, instance="o-1")
+
+        @owner.subscription_handler(update=WatchUpdate)
+        async def updates(q: WatchOrders) -> WatchInitial:
+            return WatchInitial(q.topic, 0)
+
+        async with owner, grpc.aio.insecure_channel(hub.address) as channel:
+            await owner.ready(5)
+            raw = await _raw(channel)
+            await raw.write(
+                _request(
+                    "w-1",
+                    type="orders.WatchOrders",
+                    kind=hub_pb2.QUERY,
+                    mode=hub_pb2.SUBSCRIPTION,
+                    payload=b'{"topic":"t"}',
+                    initial_credit=1,  # the initial part takes it: every update waits in the buffer
+                )
+            )
+            assert (await _frame(raw, "part")).part.seq == 1
+            for n in range(257):  # 256 wait in the buffer, the 257th ends the subscription
+                updates.emit(lambda q: q.topic == "t", WatchUpdate("t", n))
+            error = (await _frame(raw, "end")).end.error
+            assert (error.code, error.message) == (
+                hub_pb2.RESOURCE_EXHAUSTED,
+                "subscriber buffer (256) exceeded",
+            )
             await raw.close()
 
 

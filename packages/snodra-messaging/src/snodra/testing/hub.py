@@ -57,7 +57,7 @@ class _Session:
 def _owner_conflict(contract: LiveContract, other: LiveContract, session: _Session, service: str) -> str | None:
     name, owner = contract.type, session.service
     if contract.kind != other.kind:
-        kind = "command" if other.kind == pb.CONTRACT_KIND_COMMAND else "query"
+        kind = "COMMAND" if other.kind == pb.CONTRACT_KIND_COMMAND else "QUERY"
         return f"type {name} is owned as {kind} by service {owner}"
     if contract.shared != other.shared:
         sharing = "a shared" if other.shared else "an exclusive"
@@ -233,6 +233,8 @@ class _Router(hub_pb2_grpc.HubServicer):
                     await context.write(frame)
                 except Exception:  # the client's transport is gone; its reader ends it too
                     return
+            if session.instance and self.sessions.get(session.instance) is not session:
+                return  # a newer stream of this instance replaced it: the reader below is cancelled in finally
             await reader
         finally:
             reader.cancel()
@@ -440,8 +442,10 @@ class InProcessHub:
     """An async context manager serving Hub.Connect on a free loopback port.
 
     Use ``address`` in each app's hub list and await ``app.ready()`` before sending.
-    Routes by exact message contract. This fixture does not model permit queues,
-    routing-key affinity, stream idle timeouts, authentication or topology discovery.
+    Routes by exact message contract. This fixture is not the server: no permit
+    queue, routing-key affinity, heartbeat eviction, stream or subscription
+    duration, byte caps, access control or topology discovery; the catalogue is
+    always on, so a contract-less ``Register`` needs the scripted fake hub instead.
     """
 
     address: str
@@ -464,7 +468,8 @@ class InProcessHub:
         return self
 
     async def __aexit__(self, *exc: object) -> None:
-        assert self._server is not None
+        if self._server is None:
+            raise RuntimeError("hub is not running")
         await self._server.stop(None)
         await asyncio.gather(*(event.wait() for event in self._router.handlers))
         self._server = None

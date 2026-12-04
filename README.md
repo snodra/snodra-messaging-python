@@ -87,7 +87,10 @@ retries and timeouts.
   of two or more services together over their real gRPC streams: commands, point and scatter-gather queries, streams
   and subscriptions route between the apps, `registered()` lists the connected instances, and `control()` sends a
   processor control to one of them. It routes by the exact message contract (the type and both version headers) and
-  refuses a type another service owns. All three need nothing beyond the standard library and `snodra`.
+  refuses a type another service owns. It is a test helper, not the server: no permit queue, routing-key affinity,
+  heartbeat eviction, stream or subscription duration, byte caps, access control or topology discovery, and no
+  `without_catalogue` mode (the catalogue is always on, so a contract-less `Register` needs the scripted hub of the
+  library's own suite). All three need nothing beyond the standard library and `snodra`.
 
 ```python
 from dataclasses import dataclass
