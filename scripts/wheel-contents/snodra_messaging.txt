@@ -67,9 +67,11 @@ snodra/_versions.py
 snodra/_webhook.py
 snodra/py.typed
 snodra/testing/__init__.py
+snodra/testing/_registration.py
 snodra/testing/checks.py
 snodra/testing/checks.txt
 snodra/testing/eventstore.py
+snodra/testing/hub.py
 snodra/testing/inmemory.py
 snodra/testing/saga.py
 snodra/testing/store.py

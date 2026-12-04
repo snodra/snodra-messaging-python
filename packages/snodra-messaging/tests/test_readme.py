@@ -67,6 +67,7 @@ def test_every_python_block_of_the_readme_is_run() -> None:
     sources = [
         ROOT / "examples" / "quickstart" / "src" / "orders_quickstart" / "service.py",
         ROOT / "examples" / "quickstart" / "tests" / "test_testing.py",
+        ROOT / "examples" / "quickstart" / "tests" / "test_hub.py",
     ]
 
     snippets: dict[str, str] = {}

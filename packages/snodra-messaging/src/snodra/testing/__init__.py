@@ -3,7 +3,9 @@ in-memory service helper.
 
 Every store add-on runs the kit of its port, a third party's included: the kit needs only its prepared source (or store)
 and a way to make the add-on, and uses only the standard library. :class:`~snodra.testing.SagaFixture` drives one saga
-class with events and time on the in-memory stores, and :class:`~snodra.testing.InMemory` runs a whole service on them.
+class with events and time on the in-memory stores, :class:`~snodra.testing.InMemory` runs a whole service on them, and
+:class:`~snodra.testing.InProcessHub` serves a hub of its own on a loopback port for a test of several services
+together.
 ``snodra.testing`` imports no test framework.
 
 See https://snodra.damoreira.com/docs/library-authors/event-store-add-ons/#the-conformance-kit and
@@ -44,6 +46,7 @@ from snodra.testing.eventstore import (
     run_event_store_conformance,
     run_event_store_l3_conformance,
 )
+from snodra.testing.hub import ControlRequest, ControlResponse, InProcessHub
 from snodra.testing.inmemory import InMemory
 from snodra.testing.saga import SagaFixture
 from snodra.testing.store import (
@@ -114,8 +117,11 @@ __all__ = [
     "TOPIC",
     "WAIT",
     "Check",
+    "ControlRequest",
+    "ControlResponse",
     "EventStoreKit",
     "InMemory",
+    "InProcessHub",
     "MarkerStore",
     "ProcessedEvents",
     "Reader",

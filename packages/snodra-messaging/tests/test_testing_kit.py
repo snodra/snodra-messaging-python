@@ -137,11 +137,15 @@ def _imported_roots(path: Path) -> set[str]:
 @pytest.mark.repo
 def test_snodra_testing_imports_only_the_standard_library_and_snodra() -> None:
     allowed = set(sys.stdlib_module_names) | {"snodra"}
+    # The in-process hub is a real gRPC server on loopback, so it needs the transport the core already depends on; the
+    # checks and the stores, which a third party runs on its own, keep to the standard library and snodra.
+    per_file = {"hub.py": {"grpc"}}
     paths = sorted(KIT.glob("*.py"))
     assert paths
     for path in paths:
         roots = _imported_roots(path)
-        assert roots <= allowed, f"{path.name}: {sorted(roots - allowed)}"
+        extra = allowed | per_file.get(path.name, set())
+        assert roots <= extra, f"{path.name}: {sorted(roots - extra)}"
         assert "pytest" not in roots, f"{path.name}: the kit imports no test framework"
 
 

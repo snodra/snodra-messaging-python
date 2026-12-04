@@ -83,7 +83,11 @@ retries and timeouts.
   in-memory stores, using the real saga runtime with one attempt and firing due deadlines in order, so a test reads as
   one `given…`/`when…`/`expect…` chain. `snodra.testing.InMemory` runs a whole service without a hub, a broker or a
   database: it publishes events into the service, reads what it published and what its processors parked, and waits for
-  processed-event markers. Both need nothing beyond the standard library and `snodra`.
+  processed-event markers. `snodra.testing.InProcessHub` serves a hub of its own on a free loopback port, for a test
+  of two or more services together over their real gRPC streams: commands, point and scatter-gather queries, streams
+  and subscriptions route between the apps, `registered()` lists the connected instances, and `control()` sends a
+  processor control to one of them. It routes by the exact message contract (the type and both version headers) and
+  refuses a type another service owns. All three need nothing beyond the standard library and `snodra`.
 
 ```python
 from dataclasses import dataclass
@@ -107,6 +111,34 @@ async def test_a_note_is_handled() -> None:
     async with InMemory("audit", register=register) as memory:
         event_id = await memory.publish(Note("hello"))
         await memory.await_processed(event_id)
+```
+
+```python
+from dataclasses import dataclass
+
+from snodra import App, Settings, message_type
+from snodra.testing import InProcessHub
+
+
+@message_type("orders.Note")
+@dataclass
+class Note:
+    text: str
+
+
+async def test_a_note_reaches_the_other_service() -> None:
+    async with InProcessHub() as hub:
+        service = App(Settings(service="audit", hubs=(hub.address,)))
+        caller = App(Settings(service="api", hubs=(hub.address,)))
+
+        @service.query_handler
+        async def echo(note: Note) -> Note:
+            return note
+
+        async with service, caller:
+            await caller.ready(5)
+            assert await caller.query(Note("hello"), Note) == Note("hello")
+            assert hub.registered() == sorted([caller.instance_id, service.instance_id])
 ```
 - **Idempotent external calls**: `@app.idempotent_command_handler` and `@app.idempotent_event_handler` record each call
   in `external_calls` under its key before the body runs: the `idempotency-key` header, or `key=lambda message, info:
@@ -158,10 +190,10 @@ async def test_a_note_is_handled() -> None:
 ## Install
 
 ```sh
-pip install 'snodra-messaging~=0.20.0'
-pip install 'snodra-messaging-observability~=0.20.0'   # optional: OpenTelemetry
-pip install 'snodra-messaging-kafka~=0.20.0'           # or snodra-messaging-rabbitmq
-pip install 'snodra-messaging-mongo~=0.20.0'           # or snodra-messaging-sql
+pip install 'snodra-messaging~=0.21.0'
+pip install 'snodra-messaging-observability~=0.21.0'   # optional: OpenTelemetry
+pip install 'snodra-messaging-kafka~=0.21.0'           # or snodra-messaging-rabbitmq
+pip install 'snodra-messaging-mongo~=0.21.0'           # or snodra-messaging-sql
 ```
 
 The packages are on PyPI and need Python 3.12 or later; the core depends only on `grpcio`, `protobuf` and `cryptography`.
