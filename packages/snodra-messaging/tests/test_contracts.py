@@ -986,3 +986,15 @@ async def test_contracts_are_the_ones_every_register_carries(hub: FakeHub) -> No
     assert {(e.type, e.version) for e in after.events} == {
         (e.type, e.payload_version) for e in register.event_contracts
     }
+
+
+def test_contracts_leave_out_the_events_only_a_disabled_saga_consumes(hub: FakeHub) -> None:
+    """``sagas_enabled=False`` runs no registered saga: an event only it consumes is not declared, before start
+    either."""
+    app = _app(hub, sagas_enabled=False)
+    _register(app)
+    _events(app)
+    app.saga("payment")(PaymentSaga)
+    types = {e.type for e in app.contracts().events}
+    assert "ct.SagaStarted" not in types
+    assert "ct.Paid" in types  # still consumed by the event handler

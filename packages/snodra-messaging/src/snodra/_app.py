@@ -295,9 +295,13 @@ class App:
         one :class:`MessageContract` per handled command or query type and one :class:`EventContract` per consumed
         event type. A schema that cannot be generated or breaks the hub's limits, two handlers of one event type that
         disagree, or a saga stage that names an event type without its class raises :class:`InvalidContract`, as
-        :meth:`start` would. The saga failure notice ``snodra.SagaCommandFailed`` is dispatched inside the instance and
+        :meth:`start` would. A saga of an app with ``sagas_enabled=False`` never runs, so the events only it consumes
+        are not declared. The saga failure notice ``snodra.SagaCommandFailed`` is dispatched inside the instance and
         has no event contract. See :class:`Contracts`."""
-        return contracts_of(self._registry, self._events, self._sagas)
+        # sagas_enabled off: start replaces the registered sagas with an empty model, so the contracts before it must
+        # leave their events out too.
+        sagas = self._sagas if self._settings.sagas_enabled else SagaModel(self._codec)
+        return contracts_of(self._registry, self._events, sagas)
 
     @property
     def dead_letters(self) -> DeadLetters:
