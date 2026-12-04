@@ -42,7 +42,7 @@ from snodra import (
     TokenFile,
     _credentials,
 )
-from snodra._credentials import MAX_TOKEN_RESPONSE, ClientCredentialsSource, TokenError, refresh_at
+from snodra._credentials import MAX_TOKEN_RESPONSE, ClientCredentialsSource, TokenError, TokenProvider, refresh_at
 from snodra._hubpb import hub_pb2
 
 SECRET = "s3cr3t-token"
@@ -524,3 +524,25 @@ async def test_a_plain_http_token_url_warns(caplog: pytest.LogCaptureFixture) ->
     caplog.clear()
     Settings(service="orders-service", credentials=ClientCredentials("https://idp.test/token", "c", "s"))
     assert not caplog.records
+
+
+async def test_a_cancelled_fetch_is_not_counted() -> None:
+    """A fetch whose caller goes away before the source answers is not one of the fetches the status counts."""
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class SlowSource:
+        async def token(self) -> AccessToken:
+            started.set()
+            await release.wait()
+            return AccessToken("own-1", time.time() + 60)
+
+    provider = TokenProvider(SlowSource(), SCALED)
+    call = asyncio.create_task(provider.token())
+    await started.wait()
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    await provider.close()
+    assert provider.fetches == 0
+    assert provider.last_error is None

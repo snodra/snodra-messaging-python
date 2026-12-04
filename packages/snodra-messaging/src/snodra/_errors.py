@@ -118,10 +118,11 @@ class HubError(SnodraError):
 
     ``details`` is the handler's machine-readable JSON, only ever set with ``HANDLER_ERROR``.
 
-    ``detail`` is the hub's own text when a ``NO_HANDLER`` says more than that no one handles the type: with the schema
-    catalogue on, a request for a version nobody serves is answered with the versions that are live (``no handler for
-    orders.PlaceOrder (payload 1, response 1); live: (payload 2, response 2)``), and the message then carries it as
-    well. ``None`` for every other error.
+    ``detail`` is the hub's own text when the library's fixed text is not enough: a ``NO_HANDLER`` that names the
+    versions that are live (with the schema catalogue on, a request for a version nobody serves is answered with the
+    versions that are live: ``no handler for orders.PlaceOrder (payload 1, response 1); live: (payload 2, response 2)``,
+    and the message then carries it as well), and a subscription's ``RESOURCE_EXHAUSTED``, whose reason (a subscriber's
+    buffer overflow, an instance's subscription limit) the hub gives. ``None`` for every other error.
     """
 
     def __init__(self, code: ErrorCode, message: str, details: bytes = b"", detail: str | None = None) -> None:

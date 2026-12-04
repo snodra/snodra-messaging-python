@@ -10,6 +10,7 @@ import itertools
 import json
 import socket
 import time
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -21,8 +22,12 @@ from helpers import (
     CancelOrder,
     GetOrder,
     Jwks,
+    ListOrders,
     Placed,
     PlaceOrder,
+    WatchInitial,
+    WatchOrders,
+    WatchUpdate,
     acknowledged,
     b64url,
     eventually,
@@ -35,6 +40,8 @@ from snodra import (
     App,
     Caller,
     ConfigurationError,
+    ErrorCode,
+    HubError,
     Settings,
     authenticated,
     caller_matches,
@@ -529,3 +536,90 @@ def test_a_message_rule_is_a_plain_function() -> None:
     with pytest.raises(TypeError, match="decoded message"):
         guard.allows(Caller("u-1", (), {}))
     assert guard.allows_message(Caller("u-1", (), {}), PlaceOrder("o-1", [])) is True
+
+
+async def test_a_message_guard_applies_to_a_streaming_request(hub: FakeHub, jwks: Jwks) -> None:
+    app = new_app(hub, jwks_url=jwks.url, issuer=ISSUER)
+    ran: list[str] = []
+
+    @app.stream_handler(guard=message_matches(lambda caller, query: False))
+    async def rows(query: ListOrders) -> AsyncIterator[Placed]:
+        ran.append(query.order_id)
+        yield Placed(query.order_id, 1)
+
+    await app.start()
+    s = await acknowledged(hub)
+    await s.send(
+        forward(
+            hub_pb2.Request(
+                id="st-1",
+                kind=hub_pb2.QUERY,
+                type="orders.ListOrders",
+                payload=b'{"orderId":"o-1"}',
+                mode=hub_pb2.STREAMING,
+                initial_credit=4,
+                headers={"authorization": f"Bearer {jwks.mint()}"},
+            )
+        )
+    )
+    end = await s.recv_end()
+    assert end.error.code == hub_pb2.PERMISSION_DENIED
+    assert end.error.message == "handler test_a_message_guard_applies_to_a_streaming_request.rows: access denied"
+    assert ran == []
+
+
+async def test_a_message_guard_applies_to_a_subscription_request(hub: FakeHub, jwks: Jwks) -> None:
+    app = new_app(hub, jwks_url=jwks.url, issuer=ISSUER)
+    ran: list[str] = []
+
+    @app.subscription_handler(update=WatchUpdate, guard=message_matches(lambda caller, query: False))
+    async def watch(query: WatchOrders) -> WatchInitial:
+        ran.append(query.topic)
+        return WatchInitial(query.topic, 0)
+
+    await app.start()
+    s = await acknowledged(hub)
+    await s.send(
+        forward(
+            hub_pb2.Request(
+                id="sub-1#0",
+                kind=hub_pb2.QUERY,
+                type="orders.WatchOrders",
+                payload=b'{"topic":"t"}',
+                mode=hub_pb2.SUBSCRIPTION,
+                headers={"authorization": f"Bearer {jwks.mint()}"},
+            )
+        )
+    )
+    end = await s.recv_end()
+    assert end.error.code == hub_pb2.PERMISSION_DENIED
+    assert end.error.message == "handler test_a_message_guard_applies_to_a_subscription_request.watch: access denied"
+    assert ran == []
+
+
+async def test_a_message_guard_applies_to_an_in_process_call(hub: FakeHub, jwks: Jwks) -> None:
+    app = new_app(hub, jwks_url=jwks.url, issuer=ISSUER)
+    ran: list[str] = []
+    nested: list[HubError] = []
+
+    @app.query_handler(guard=message_matches(lambda caller, query: query.order_id != "o-1"))
+    async def get_order(query: GetOrder) -> Placed:
+        ran.append(query.order_id)
+        return Placed(query.order_id, 1)
+
+    @app.command_handler
+    async def place_order(command: PlaceOrder) -> Placed:
+        try:
+            await app.query(GetOrder("o-1"), Placed)
+        except HubError as error:
+            nested.append(error)
+        return Placed(command.order_id, 1)
+
+    await app.start()
+    s = await acknowledged(hub)
+    await s.send(_request("a", authorization=f"Bearer {jwks.mint()}"))
+    assert (await next_reply(s)).WhichOneof("result") == "payload"
+    [error] = nested
+    assert error.code is ErrorCode.PERMISSION_DENIED
+    assert error.message == "handler test_a_message_guard_applies_to_an_in_process_call.get_order: access denied"
+    assert ran == []

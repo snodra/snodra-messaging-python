@@ -174,7 +174,8 @@ class HubCredentials:
 
     @property
     def token_fetches(self) -> int:
-        """How many times the token source answered, with a token or a failure."""
+        """How many fetches of an access token ended, with a token or a failure; a fetch cancelled before its
+        source answered is not counted."""
         return 0
 
     async def for_register(self) -> hub_pb2.Credentials:
@@ -457,7 +458,8 @@ class TokenProvider:
 
     @property
     def fetches(self) -> int:
-        """How many times the source answered, with a token or a failure."""
+        """How many fetches ended, with a token or a failure; one cancelled before the source answered is not
+        counted."""
         return self._fetches
 
     def listen(self, changed: Callable[[], None]) -> None:
@@ -506,7 +508,6 @@ class TokenProvider:
             task.exception()  # read here: a failure is its waiters'
 
     async def _fetch_once(self) -> _Issued:
-        self._fetches += 1
         try:
             try:
                 async with asyncio.timeout(self._timeout):
@@ -519,8 +520,12 @@ class TokenProvider:
                 raise TokenError(clip(f"the token source failed: {type(e).__name__}: {e}")) from None
             issued = self._publish(token)
         except TokenError as e:
+            self._fetches += 1  # a fetch that ended in a failure is one the status counts
             self._last_error = str(e)
             raise
+        except asyncio.CancelledError:
+            raise  # cancelled before the source answered: no fetch to count
+        self._fetches += 1
         self._last_error = None
         return issued
 

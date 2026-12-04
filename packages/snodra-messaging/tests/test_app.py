@@ -714,3 +714,24 @@ async def test_a_saga_command_to_an_own_type_is_answered_in_process() -> None:
     async with InMemory("audit", register=register) as memory:
         await memory.publish(HublessStarted("o-1"))
         await eventually(lambda: charged == ["o-1"], within=3.0)
+
+
+async def test_ready_after_shutdown_is_the_shutdown_error(hub: FakeHub) -> None:
+    """Nothing can acknowledge after the shutdown: the wait ends at once instead of running to its timeout (or, with
+    no timeout, forever)."""
+    app = await start_app(hub)
+    await acknowledged(hub)
+    await app.shutdown()
+    started = time.monotonic()
+    with pytest.raises(RuntimeError, match="shut down"):
+        await asyncio.wait_for(app.ready(), 0.2)  # no timeout of its own: it must not wait
+    within(time.monotonic() - started, 0.0, 0.1)
+
+
+async def test_a_wait_in_flight_ends_when_the_app_shuts_down(hub: FakeHub) -> None:
+    app = await start_app(hub)  # the hub never acknowledges: the wait is still running
+    waiting = asyncio.create_task(app.ready(5.0))
+    await asyncio.sleep(0.05)
+    await app.shutdown()
+    with pytest.raises(RuntimeError, match="shut down"):
+        await waiting

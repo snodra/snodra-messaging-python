@@ -805,8 +805,8 @@ class HubConnection:
         :class:`NoToken` when no stream is opened for want of an access token."""
         credentials = None if self._credentials is None else await self._credentials.for_register()
         if self.token_refused:
-            # The endpoint answers again: a token failure no longer describes this connection (Kotlin clears its
-            # rejection here too). The pool's latest rejection is untouched.
+            # The endpoint answers again: a token failure no longer describes this connection (a hub's ack clears
+            # one too). The pool's latest rejection is untouched.
             self.token_refused = False
             self.last_rejection = None
         certificate = None if self._certificates is None else await self._certificates.at_connect()
@@ -925,8 +925,8 @@ class HubConnection:
                                 self._register.instance_id,
                                 round(stream.interval * 1000),
                             )
-                            # An acknowledged stream answers for the latest refusal (Kotlin clears its rejection at
-                            # the ack too); the pool's latest rejection is never cleared.
+                            # An acknowledged stream answers for the latest refusal; the pool's latest rejection is
+                            # never cleared.
                             self.last_rejection = None
                             self.token_refused = False
                             if stream.certificate is not None and self._on_cert_presented is not None:

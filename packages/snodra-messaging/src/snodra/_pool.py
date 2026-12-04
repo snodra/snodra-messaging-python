@@ -34,7 +34,7 @@ _DRAIN_POLL: Final = 0.05
 """How often a drained address looks whether anything of the instance is still in flight on it."""
 
 _REGISTRATION_POLL: Final = 0.02
-"""How often the wait for every hub looks again when no change woke it (the interval ``awaitRegistered`` uses)."""
+"""How often the wait for every hub looks again when no change woke it."""
 
 
 def build_register(settings: Settings) -> hub_pb2.Register:
@@ -339,10 +339,16 @@ class Pool:
         registered everywhere it is configured to be. A hub still connecting holds the wait; a hub that refused the
         registration (a token failure included) ends it at once with :class:`~snodra.RegistrationRejected`. Parked
         duplicates and drained DNS targets are not kept and are not waited for. Without a hub the wait fails at once:
-        nothing can ever acknowledge the registration."""
+        nothing can ever acknowledge the registration, and so does a wait that began before the app was shut down.
+        Call it after :meth:`snodra.App.start`: before it nothing has connected yet, so it waits to its timeout.
+
+        A refusal kept from an attempt a hub has since acknowledged is cleared when this instance processes that
+        ack; a call made in that window can report the previous refusal."""
         if self.hubless:
             raise RuntimeError("this app connects to no hub")
         while True:
+            if self.leaving:
+                raise RuntimeError("the app was shut down")
             changed = self.change_signal()  # taken before the look: a change after it wakes this wait
             waiting = [c for c in self._active if not c.registered]
             for connection in waiting:
@@ -359,7 +365,7 @@ class Pool:
 
     def _registration_message(self, connection: HubConnection, rejection: Rejection) -> str:
         """The text of a refusal that ended :meth:`ready`: the token failure's own message, else the hub's refusal
-        naming the target, the service and its instance (the Kotlin texts)."""
+        naming the target, the service and its instance, as the protocol's registration texts do."""
         if connection.token_refused:
             return rejection.message
         reason = f" ({rejection.message})" if rejection.message else ""

@@ -1421,8 +1421,12 @@ class App:
         although the instance is reachable through the others (``hub_ids()`` tells that). A hub that refuses the
         registration while waiting ends it at once with :class:`~snodra.RegistrationRejected`, whose ``rejection`` is
         the hub, its code and its reason (a token failure included). Parked duplicate addresses and drained DNS targets
-        are not kept and are not waited for. Without a hub (``Settings.hub_enabled=False``) the wait fails at once with
-        ``RuntimeError``: nothing can ever acknowledge the registration."""
+        are not kept and are not waited for. Without a hub (``Settings.hub_enabled=False``), and once the app was shut
+        down, the wait fails at once with ``RuntimeError``: nothing can ever acknowledge the registration. Call it after
+        :meth:`start`: before it nothing has connected yet, so it waits to ``timeout``.
+
+        A refusal kept from an attempt a hub has since acknowledged is cleared when this instance processes that ack;
+        a call made in that window can report the previous refusal."""
         async with asyncio.timeout(timeout):
             await self._pool.ready()
 

@@ -988,13 +988,21 @@ async def test_contracts_are_the_ones_every_register_carries(hub: FakeHub) -> No
     }
 
 
-def test_contracts_leave_out_the_events_only_a_disabled_saga_consumes(hub: FakeHub) -> None:
-    """``sagas_enabled=False`` runs no registered saga: an event only it consumes is not declared, before start
-    either."""
+async def test_contracts_leave_out_the_events_only_a_disabled_saga_consumes(hub: FakeHub) -> None:
+    """``sagas_enabled=False`` runs no registered saga: an event only it consumes is not declared, before start and
+    after it, where the contracts are the ones every ``Register`` carries."""
     app = _app(hub, sagas_enabled=False)
     _register(app)
     _events(app)
     app.saga("payment")(PaymentSaga)
-    types = {e.type for e in app.contracts().events}
+    before = app.contracts()
+    types = {e.type for e in before.events}
     assert "ct.SagaStarted" not in types
     assert "ct.Paid" in types  # still consumed by the event handler
+    await app.start()
+    s = await hub.next_stream()
+    register = await s.recv_register()
+    await s.ack(ack("hub-1"))
+    after = app.contracts()
+    assert before == after
+    assert {e.type for e in after.events} == {e.type for e in register.event_contracts}

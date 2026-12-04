@@ -18,7 +18,8 @@ class AuthStatus:
     endpoint or a :class:`~snodra.TokenSource`) or ``"certificate"`` (a client certificate). For a JWT,
     ``token_expires_at`` is when the access token the streams register with ends (None before the first fetch and while
     a token a hub refused is not renewed yet), ``last_token_error`` why the last fetch failed (None when it gave a
-    token), and ``token_fetches`` how many times the token source answered, with a token or a failure.
+    token), and ``token_fetches`` how many fetches ended, with a token or a failure (one cancelled before its source
+    answered is not counted).
     ``credentials_refreshes_sent`` counts the ``ClientMessage.credentials`` written to registered streams, over every
     hub. For a client certificate, ``certificate_fingerprint`` is the first 8 hex characters of the leaf's SHA-256 (what
     the hub shows too), ``certificate_not_after`` its end, and ``certificate_rotations`` the renewed pairs adopted since
