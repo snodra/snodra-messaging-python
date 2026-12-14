@@ -198,6 +198,21 @@ done
 # A release after this task's: every install line reads the new version.
 if sh scripts/bump-version.sh 9.9.9; then installs 9.9.9; else fail "the 9.9.9 bump"; fi
 
+# A failing `uv lock` puts back every file the bump rewrote, the six manifests and the seven READMEs
+# byte for byte: a stub `uv` that exits 1 stands in for it.
+mkdir -p "$work/failing-uv"
+printf '#!/bin/sh\nexit 1\n' >"$work/failing-uv/uv"
+chmod +x "$work/failing-uv/uv"
+snapshot
+if PATH="$work/failing-uv:$PATH" sh scripts/bump-version.sh 9.8.6 2>/dev/null; then
+  fail "a failing uv lock fails the bump"
+else
+  ok "a failing uv lock fails the bump"
+fi
+for f in $versioned; do
+  cmp -s "$f" "$f.before" && ok "a failing uv lock puts $f back" || fail "a failing uv lock left $f changed"
+done
+
 # The real release: 0.1.0, the version this repository ships first.
 if sh scripts/bump-version.sh 0.1.0; then
   line "the core at 0.1.0" "$core" 'version = "0.1.0"'

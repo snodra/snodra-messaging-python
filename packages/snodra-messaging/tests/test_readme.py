@@ -1,3 +1,4 @@
+import importlib.util
 import re
 import textwrap
 import tomllib
@@ -178,6 +179,19 @@ def test_every_python_block_of_the_readme_is_run() -> None:
         assert python_blocks, f"no python blocks found in {path}"
         for block in python_blocks:
             assert block in snippets.values(), f"a python block of {path} is no snippet region:\n{block}"
+
+
+@pytest.mark.repo
+@pytest.mark.parametrize("source", SNIPPET_SOURCES)
+def test_every_snippet_source_imports(source: str) -> None:
+    # pytest collects only test_*.py, so the add-ons' readme_*.py would never run: loading each source here makes an
+    # import-time error (a renamed export, a decorator that raises) fail the suite.
+    name = "readme_snippets_" + re.sub(r"\W", "_", source.removesuffix(".py"))
+    spec = importlib.util.spec_from_file_location(name, ROOT / source)
+    assert spec is not None, f"{source} cannot be loaded"
+    assert spec.loader is not None, f"{source} cannot be loaded"
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
 
 
 @pytest.mark.repo
