@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import snodra
 
 
+# snippet:message-type begin
 # Messages are dataclasses (or Pydantic models). The wire name is declared once, on the class.
 @dataclass
 class Item:
@@ -17,6 +18,9 @@ class Item:
 class PlaceOrder:
     order_id: str  # "orderId" on the wire
     items: list[Item]
+
+
+# snippet:message-type end
 
 
 @dataclass

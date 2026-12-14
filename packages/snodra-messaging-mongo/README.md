@@ -1,4 +1,22 @@
-# snodra-messaging-mongo
+<p align="center">
+  <img alt="Snodra Messaging for Python mascot" src="https://raw.githubusercontent.com/snodra/snodra-messaging-python/main/docs/assets/brand/svg/snodra-messaging.svg" width="120">
+</p>
+
+<h1 align="center">snodra-messaging-mongo</h1>
+
+<p align="center">
+  The MongoDB message store for the Snodra messaging suite.
+</p>
+
+<p align="center">
+  <a href="https://pypi.org/project/snodra-messaging-mongo/"><img alt="PyPI" src="https://img.shields.io/pypi/v/snodra-messaging-mongo"></a>
+  <a href="https://snodra.damoreira.com/docs/add-ons/mongodb-message-store/"><img alt="docs" src="https://img.shields.io/badge/docs-snodra.damoreira.com-0B5FFF"></a>
+  <a href="https://github.com/snodra/snodra-messaging-python/blob/main/LICENSE"><img alt="license" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
+</p>
+
+---
+
+## What it is
 
 The MongoDB message store for the Snodra messaging suite: the outbox, the processed-event markers and the rest of the
 message-store ports in the service's own MongoDB database, in the collections and with the document fields the
@@ -8,34 +26,31 @@ written by any Snodra library stay readable without a migration.
 ## Install
 
 ```sh
-pip install snodra-messaging-mongo
+pip install 'snodra-messaging-mongo~=0.21.0'
 ```
 
-The distribution needs Python 3.12 or later and depends on `snodra-messaging` and PyMongo's async client. The core
-library never imports a MongoDB client; this add-on is where it lives.
+It needs Python 3.12 or later and depends on `snodra-messaging` of the same version and PyMongo's async client. The
+core library never imports a MongoDB client; this add-on is where it lives.
 
-## Use
+## Usage
 
 ```python
-import asyncio
-
 import snodra
 from snodra_mongo import MongoConfig, MongoStore
 
 
-async def main() -> None:
+async def serve(events: snodra.EventStore) -> None:
     store = MongoStore(MongoConfig.from_env())
     try:
         settings = snodra.Settings.from_env(service="orders-service")
         # The event store reads what the relay publishes; the message store holds the outbox and markers.
-        app = snodra.App(settings, store=store, event_store=...)
+        app = snodra.App(settings, store=store, event_store=events)
         await app.run()
     finally:
         await store.close()
-
-
-asyncio.run(main())
 ```
+
+### Settings
 
 `MongoConfig.from_env()` reads `SNODRA_STORE_MONGO_URI` and `SNODRA_STORE_MONGO_DATABASE`; the URI is required unless
 the store is given a client. A service that owns its PyMongo client passes it to `MongoStore(config, client=client)`
@@ -83,9 +98,16 @@ used outside an `App`. `background()` runs nothing: MongoDB's TTL monitor remove
 `use_clock(clock)` sets the application's clock (epoch milliseconds), which stamps every time the store sets itself:
 an entry's sending and failure, a claim's lease.
 
-Where the public specification leaves a choice, [SPEC-GAPS.md](../../SPEC-GAPS.md) records what this library does.
+## Documentation
 
-## Test
+The add-on's settings and guarantees: <https://snodra.damoreira.com/docs/add-ons/mongodb-message-store/>; the
+message-store contract: <https://snodra.damoreira.com/docs/library-authors/message-store-add-ons/>; the library's
+pages: <https://snodra.damoreira.com/docs/messaging/python/>. Where the public specification leaves a choice,
+[SPEC-GAPS.md](https://github.com/snodra/snodra-messaging-python/blob/main/SPEC-GAPS.md) records what this library does.
+
+## Contributing
+
+Branches off `main`, conventional commits, a pull request with a green workflow.
 
 The tests start a single-node MongoDB replica set through Testcontainers (pinned by digest) and run the message-store
 conformance kit against it. Docker is required:
@@ -94,8 +116,10 @@ conformance kit against it. Docker is required:
 uv run pytest -q packages/snodra-messaging-mongo/tests
 ```
 
-## Links
+## Releases
 
-- Documentation: <https://snodra.damoreira.com/docs/library-authors/message-store-add-ons/>
-- Repository: <https://github.com/snodra/snodra-messaging-python>
-- PyPI: <https://pypi.org/project/snodra-messaging-mongo/>
+Released with every package of the repository, under one version: [Releases](https://github.com/snodra/snodra-messaging-python#releases).
+
+## License
+
+[Apache-2.0](https://github.com/snodra/snodra-messaging-python/blob/main/LICENSE) © 2026 Guilherme D'Amoreira.

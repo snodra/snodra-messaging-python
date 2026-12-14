@@ -91,58 +91,6 @@ retries and timeouts.
   heartbeat eviction, stream or subscription duration, byte caps, access control or topology discovery, and no
   `without_catalogue` mode (the catalogue is always on, so a contract-less `Register` needs the scripted hub of the
   library's own suite). All three need nothing beyond the standard library and `snodra`.
-
-```python
-from dataclasses import dataclass
-
-from snodra import App, message_type
-from snodra.testing import InMemory
-
-
-@message_type("orders.Note")
-@dataclass
-class Note:
-    text: str
-
-
-async def test_a_note_is_handled() -> None:
-    def register(app: App) -> None:
-        @app.event_handler
-        async def on_note(note: Note) -> None:
-            pass
-
-    async with InMemory("audit", register=register) as memory:
-        event_id = await memory.publish(Note("hello"))
-        await memory.await_processed(event_id)
-```
-
-```python
-from dataclasses import dataclass
-
-from snodra import App, Settings, message_type
-from snodra.testing import InProcessHub
-
-
-@message_type("orders.Note")
-@dataclass
-class Note:
-    text: str
-
-
-async def test_a_note_reaches_the_other_service() -> None:
-    async with InProcessHub() as hub:
-        service = App(Settings(service="audit", hubs=(hub.address,)))
-        caller = App(Settings(service="api", hubs=(hub.address,)))
-
-        @service.query_handler
-        async def echo(note: Note) -> Note:
-            return note
-
-        async with service, caller:
-            await caller.ready(5)
-            assert await caller.query(Note("hello"), Note) == Note("hello")
-            assert hub.registered() == sorted([caller.instance_id, service.instance_id])
-```
 - **Idempotent external calls**: `@app.idempotent_command_handler` and `@app.idempotent_event_handler` record each call
   in `external_calls` under its key before the body runs: the `idempotency-key` header, or `key=lambda message, info:
   ...` derived from the message. The first call wins, a repeat after success returns the first reply, a permanent
@@ -200,7 +148,46 @@ pip install 'snodra-messaging-mongo~=0.21.0'           # or snodra-messaging-sql
 ```
 
 The packages are on PyPI and need Python 3.12 or later; the core depends only on `grpcio`, `protobuf` and `cryptography`.
-An add-on pins the core version it was released with.
+All six packages carry one version, and an add-on pins the core version it was released with.
+
+## Add-ons
+
+| Add-on | Package | Holds |
+|---|---|---|
+| Kafka event store | [`snodra-messaging-kafka`](packages/snodra-messaging-kafka/) | Events, in ordered partitions, with `replay`, `lag` and `native-dead-letter`; it also reads a partner's topic (`KafkaExternalSource`) |
+| RabbitMQ Streams event store | [`snodra-messaging-rabbitmq`](packages/snodra-messaging-rabbitmq/) | Events, in a partitioned super stream, with `lag` and `native-dead-letter`, and `replay` with the management API |
+| MongoDB message store | [`snodra-messaging-mongo`](packages/snodra-messaging-mongo/) | Outbox, markers, dead letters, processor control, external calls and saga records, in the shared collections |
+| SQL message store | [`snodra-messaging-sql`](packages/snodra-messaging-sql/) | The same ports on PostgreSQL or MySQL, in the shared V1 tables |
+| OpenTelemetry | [`snodra-messaging-observability`](packages/snodra-messaging-observability/) | Metrics and traces with the standard Snodra instrument names |
+
+A service needs one event store and one message store, each passed to `snodra.App` as `event_store=` and `store=`; the
+core's `MemoryEventStore` and `MemoryStore` serve tests. The event stores follow the shared wire layouts and declare
+their capabilities; neither has an event browser, so they declare no `browse`. The message stores follow the shared SQL
+V1 and MongoDB layouts, so another Snodra library reads what they write. The settings and guarantees are on
+<https://snodra.damoreira.com/docs/add-ons/>.
+
+## A message type
+
+```python
+# Messages are dataclasses (or Pydantic models). The wire name is declared once, on the class.
+@dataclass
+class Item:
+    sku: str
+    quantity: int
+
+
+@snodra.message_type("orders.PlaceOrder")
+@dataclass
+class PlaceOrder:
+    order_id: str  # "orderId" on the wire
+    items: list[Item]
+```
+
+A message is a dataclass with `@snodra.message_type("...")`; its payload is JSON by default (see `snodra.Codec`).
+`version=` names the version of its contract (1 by default), and the library generates its JSON Schema from the
+dataclass; `schema=` and `response_schema=` replace a generated document with a checked-in one, and a type it cannot
+describe raises `snodra.InvalidContract` before the app connects. A result type, such as `OrderReceipt`, needs no wire
+name of its own.
 
 ## A handler
 
@@ -214,12 +201,12 @@ async def place_order(cmd: PlaceOrder) -> OrderReceipt:
     return OrderReceipt(order_id=cmd.order_id, total=42)
 ```
 
-A message is a dataclass with `@snodra.message_type("...")`; its payload is JSON by default (see `snodra.Codec`).
 A handler's return annotation is its response in the contract its `Register` declares to the hub (`-> None` for no
-content, `AsyncIterator[Item]` for a stream handler); a handler without one is refused when it is registered.
-Settings are dataclass options, and `snodra.Settings.from_env()` reads the `SNODRA_*` variables; keyword arguments
-win over the environment (`Settings.from_env(subscription_prefix="orders-v2")` subscribes every processor as
-`orders-v2.<processor>`).
+content, `AsyncIterator[Item]` for a stream handler); a handler without one is refused when it is registered. A guard
+checks the caller first: `@app.query_handler(guard=snodra.role("orders-user"))`. `await app.run()` starts the app,
+serves until SIGTERM or SIGINT, then shuts it down. Settings are dataclass options, and `snodra.Settings.from_env()` reads the `SNODRA_*`
+variables; keyword arguments win over the environment (`Settings.from_env(subscription_prefix="orders-v2")` subscribes
+every processor as `orders-v2.<processor>`).
 
 ## An event
 
@@ -254,10 +241,19 @@ head) and so on, `await app.saga_failures.retry(failure_id)` applies a parked sa
 ## Documentation
 
 The hub must be Snodra Server 0.8 or later, whose schema catalogue is on by default and refuses a `Register` without
-contracts (this library declares them). Python generates its own schemas and the generators of the libraries differ, so a service in another language that serves the same type must declare the same checked-in schema as this one ([Services in different languages](https://snodra.damoreira.com/docs/library-authors/contracts/#services-in-different-languages)). Quick start, the settings map, the API and testing: **<https://snodra.damoreira.com/docs/messaging/python/>**. A
-complete service is [`examples/quickstart`](examples/quickstart/). The library speaks the Snodra protocol (`snodra.hub.v1`).
-Where the specification is silent, [SPEC-GAPS.md](SPEC-GAPS.md) records what this library does.
-Counterparts: <https://snodra.damoreira.com/>.
+contracts (this library declares them). Python generates its own schemas and the generators of the libraries differ,
+so a service in another language that serves the same type must declare the same checked-in schema as this one
+([Services in different languages](https://snodra.damoreira.com/docs/library-authors/contracts/#services-in-different-languages)).
+
+- [Quick start](https://snodra.damoreira.com/docs/messaging/python/quickstart/),
+  [configuration](https://snodra.damoreira.com/docs/messaging/python/configuration/),
+  [API](https://snodra.damoreira.com/docs/messaging/python/api/) and
+  [testing](https://snodra.damoreira.com/docs/messaging/python/testing/) (`InMemory`, `InProcessHub` and
+  `SagaFixture`, with examples): **<https://snodra.damoreira.com/docs/messaging/python/>**.
+- A complete service: [`examples/quickstart`](examples/quickstart/); the testing examples are its tests.
+- The library speaks the Snodra protocol (`snodra.hub.v1`). Where the specification is silent,
+  [SPEC-GAPS.md](SPEC-GAPS.md) records what this library does.
+- The other languages: <https://snodra.damoreira.com/>.
 
 ## Contributing
 
@@ -272,7 +268,8 @@ tag: only the workflow makes tags.
 
 All six published distributions carry one version and one tag, `vX.Y.Z`. The release commit, `release: X.Y.Z`, writes
 that version into the six `pyproject.toml` files of `packages/`, makes each add-on require `snodra-messaging==X.Y.Z`,
-and records them in `uv.lock` (`scripts/bump-version.sh`).
+records them in `uv.lock`, and rewrites the `pip install` lines of this README and of the six package READMEs to
+`~=X.Y.Z` (`scripts/bump-version.sh`).
 
 That commit is pushed only after `scripts/release-check.sh X.Y.Z` has built the six sdists and the six wheels, run
 `twine check --strict` on them, installed all six wheels on Python 3.12 and 3.14, imported every distribution and run
