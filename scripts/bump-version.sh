@@ -8,6 +8,9 @@
 #   version, and each requirement on snodra-messaging becomes ==X.Y.Z. A consumer resolves the
 #   core through that line, so it must name a release.
 # - uv.lock: rewritten by `uv lock`, which records all six versions.
+# - README.md and packages/*/README.md: every `pip install` line names each package as
+#   'name~=X.Y.Z', so the install commands a reader copies are the release's. Each README must have
+#   at least one such line, and no `pip install` line may lack its `~=` version.
 #
 # Every line is found before anything is written, and a failure puts the files back: a release
 # commit is the whole bump or none of it.
@@ -25,7 +28,8 @@ sql=packages/snodra-messaging-sql/pyproject.toml
 mongo=packages/snodra-messaging-mongo/pyproject.toml
 rabbitmq=packages/snodra-messaging-rabbitmq/pyproject.toml
 addons="$observability $kafka $sql $mongo $rabbitmq"
-files="$core $addons"
+readmes="README.md $(echo packages/*/README.md)"
+files="$core $addons $readmes"
 
 work=$(mktemp -d)
 # A failed rewrite leaves the files it already prepared as .tmp: they go too, so a failed run writes
@@ -61,12 +65,29 @@ for addon in $addons; do
     { print }'
 done
 
-# The six files are rewritten together: a failure above leaves all of them as they were. `uv lock`
-# then records the versions; if it fails, the files go back.
-for f in $files; do cp "$f" "$work/$(basename "$f").before"; done
+# Every README's install lines name the release: each `~=X.Y.Z` on a `pip install` line becomes the new
+# version. A README without an install line, or an install line without a version, fails the bump.
+for readme in $readmes; do
+  # shellcheck disable=SC2016 # the quotes are awk's, not the shell's
+  rewrite "$readme" 1 '
+    /^[[:space:]]*pip install / {
+      if (gsub(/~=[0-9][0-9.]*/, "~=" v) == 0) { bad = 1 }
+      lines = lines + 1
+    }
+    { print }
+    END { done = (lines > 0 && !bad) ? 1 : 0 }'
+done
+
+# The files are rewritten together: a failure above leaves all of them as they were. `uv lock`
+# then records the versions; if it fails, the files go back. Each copy is named after its path,
+# since the manifests are all pyproject.toml and the READMEs all README.md.
+backup() {
+  echo "$work/$(echo "$1" | tr / _).before"
+}
+for f in $files; do cp "$f" "$(backup "$f")"; done
 for f in $files; do mv "$f.tmp" "$f"; done
 if ! uv lock; then
-  for f in $files; do cp "$work/$(basename "$f").before" "$f"; done
+  for f in $files; do cp "$(backup "$f")" "$f"; done
   echo "bump-version: uv lock failed, so the version was put back" >&2
   exit 1
 fi

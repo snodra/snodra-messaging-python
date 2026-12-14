@@ -27,7 +27,9 @@ mongo=packages/snodra-messaging-mongo/pyproject.toml
 rabbitmq=packages/snodra-messaging-rabbitmq/pyproject.toml
 packages="$core $observability $kafka $sql $mongo $rabbitmq"
 addons="$observability $kafka $sql $mongo $rabbitmq"
-versioned="$packages uv.lock"
+readmes="README.md"
+for f in "$root"/packages/*/README.md; do readmes="$readmes ${f#"$root/"}"; done
+versioned="$packages uv.lock $readmes"
 files="$versioned pyproject.toml"
 for f in "$root"/packages/*/pyproject.toml "$root"/examples/*/pyproject.toml; do
   f=${f#"$root/"}
@@ -79,6 +81,28 @@ for p in snodra-messaging snodra-messaging-observability snodra-messaging-kafka 
   records "$p"
 done
 if uv lock --check >/dev/null 2>&1; then ok "the lock is the one uv resolves"; else fail "the lock is stale"; fi
+
+# installs VERSION: every README has install lines, and each names every package it installs at ~=VERSION.
+installs() {
+  for readme in $readmes; do
+    pip=$(grep -E '^[[:space:]]*pip install ' "$readme")
+    if [ -z "$pip" ]; then
+      fail "$readme has no install line"
+    elif printf '%s\n' "$pip" | grep -v "~=$1'" | grep -q .; then
+      fail "$readme: an install line does not name ~=$1: $(printf '%s\n' "$pip" | grep -v "~=$1'" | head -1)"
+    elif [ "$(printf '%s\n' "$pip" | grep -o "~=[0-9][0-9.]*" | sort -u)" != "~=$1" ]; then
+      fail "$readme: an install line names another version"
+    else
+      ok "every install line of $readme reads ~=$1"
+    fi
+  done
+}
+installs 9.8.7
+# Only the install lines move in a README.
+for readme in $readmes; do
+  [ "$(changed "$readme")" -eq "$(grep -cE '^[[:space:]]*pip install ' "$readme")" ] \
+    && ok "only the install lines of $readme" || fail "$(changed "$readme") lines in $readme"
+done
 
 # Only the version lines move: one in the core, two in each add-on (its version and its pin), and
 # in the lock every added line carries 9.8.7, at least the six versions. The lock's `revision` is
@@ -143,6 +167,20 @@ missing_line "a missing Kafka pin fails" "$kafka" '^    "snodra-messaging=='
 missing_line "a missing SQL pin fails" "$sql" '^    "snodra-messaging=='
 missing_line "a missing MongoDB pin fails" "$mongo" '^    "snodra-messaging=='
 missing_line "a missing RabbitMQ pin fails" "$rabbitmq" '^    "snodra-messaging=='
+missing_line "a README without an install line fails" README.md '^pip install '
+missing_line "a package README without an install line fails" packages/snodra-messaging-sql/README.md '^pip install '
+
+# An install line without its version fails too, and writes nothing.
+sed 's/~=[0-9][0-9.]*//' packages/snodra-messaging-kafka/README.md.good >packages/snodra-messaging-kafka/README.md
+snapshot
+if sh scripts/bump-version.sh 9.8.9 2>/dev/null; then
+  fail "an install line without a version fails"
+elif untouched; then
+  ok "an install line without a version fails, and writes nothing"
+else
+  fail "an install line without a version wrote a file"
+fi
+cp packages/snodra-messaging-kafka/README.md.good packages/snodra-messaging-kafka/README.md
 
 [ "$(diff "$root/$core" "$core" | grep -c '^>')" -eq 1 ] && ok "the files are back" || fail "the files are not back"
 
@@ -156,6 +194,9 @@ for v in 1.x 1.2 01.2.3 1.2.3-rc1 v1.2.3 1.2.3.4 ' 1.2.3' 1.2.3-; do
   untouched || fail "the version '$v' wrote a file"
 done
 [ $refused = yes ] && ok "a malformed version is refused, and writes nothing"
+
+# A release after this task's: every install line reads the new version.
+if sh scripts/bump-version.sh 9.9.9; then installs 9.9.9; else fail "the 9.9.9 bump"; fi
 
 # The real release: 0.1.0, the version this repository ships first.
 if sh scripts/bump-version.sh 0.1.0; then
