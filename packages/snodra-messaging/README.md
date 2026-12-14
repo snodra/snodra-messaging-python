@@ -23,7 +23,9 @@ The core of the Python library, imported as `snodra`: you write async functions,
 permits, retries and timeouts, with the same wire protocol as services written with any Snodra library.
 
 - **Every query mode**: commands and point queries, scatter-gather, streaming and subscription, with deadlines,
-  retries and routing keys; a request of a type the service handles itself is answered in-process.
+  retries and routing keys. A command or a query that is not shared, of a type the service handles itself, is answered
+  in-process by its own handler, without the hub; `Settings(always_route_through_hub=True)`
+  (`SNODRA_SERVER_ALWAYS_ROUTE_THROUGH_HUB`) sends it through the hub like any other request.
 - **Message contracts**: each handled and consumed type declares its version and a JSON Schema generated from the
   dataclass, so Snodra Server's schema catalogue lists it.
 - **Events through the outbox**, event processors with status and control, dead letters, sagas with deadlines and

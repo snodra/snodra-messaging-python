@@ -204,9 +204,9 @@ async def place_order(cmd: PlaceOrder) -> OrderReceipt:
 A handler's return annotation is its response in the contract its `Register` declares to the hub (`-> None` for no
 content, `AsyncIterator[Item]` for a stream handler); a handler without one is refused when it is registered. A guard
 checks the caller first: `@app.query_handler(guard=snodra.role("orders-user"))`. `await app.run()` starts the app,
-serves until SIGTERM or SIGINT, then shuts it down. Settings are dataclass options, and `snodra.Settings.from_env()` reads the `SNODRA_*`
-variables; keyword arguments win over the environment (`Settings.from_env(subscription_prefix="orders-v2")` subscribes
-every processor as `orders-v2.<processor>`).
+serves until SIGTERM or SIGINT, then shuts it down. Settings are dataclass options, and `snodra.Settings.from_env()`
+reads the `SNODRA_*` variables; keyword arguments win over the environment
+(`Settings.from_env(subscription_prefix="orders-v2")` subscribes every processor as `orders-v2.<processor>`).
 
 ## An event
 
