@@ -37,7 +37,7 @@ retries and timeouts.
   library generates the JSON Schema of every handled request, reply, stream item, subscription type and consumed event
   from the dataclasses with the standard library alone (`schema=` and `response_schema=` replace a generated document with
   a checked-in one; a type it cannot describe raises `snodra.InvalidContract` before the app connects). `Register` declares
-  one contract per handled type and one per consumed event type, so Snodra Server 0.8's schema catalogue lists them, and a
+  one contract per handled type and one per consumed event type, so the hub's schema catalogue lists them, and a
   changed schema at the same version is refused by the hub with `FAILED_PRECONDITION` (`App.rejection`). Every request
   carries `snodra-schema-version` and `snodra-response-schema-version`, in every mode, in-process answers and the saga
   relay included, and the hub routes it only to an instance serving exactly that contract. Every published event carries
@@ -233,16 +233,18 @@ async with store.transaction():
 The relay publishes what the outbox holds, at least once; a redelivered event finds its
 `processor:orders:<eventId>` marker and is skipped. A handler without `processor=` runs in `default`.
 
-A service's own admin endpoints work the dead letters, the parked saga events and the pause from code, as the hub's
-dashboard does: `await app.dead_letters.retry(letter_id)` answers `Retried`, `Failed`, `Blocked` (behind its key's
-head) and so on, `await app.saga_failures.retry(failure_id)` applies a parked saga event once, and
-`await app.pause_processor("orders")` pauses the processor on every instance.
+A service's own admin endpoints work the dead letters and the pause from code, as the hub's dashboard does:
+`await app.dead_letters.retry(letter_id)` answers `Retried`, `Failed`, `Blocked` (behind its key's head) and so on,
+and `await app.pause_processor("orders")` pauses the processor on every instance. They also work the parked saga
+events, which the dashboard does not: `await app.saga_failures.retry(failure_id)` applies a parked saga event once.
 
 ## Documentation
 
-The hub must be Snodra Server 0.8 or later, whose schema catalogue is on by default and refuses a `Register` without
-contracts (this library declares them). Python generates its own schemas and the generators of the libraries differ,
-so a service in another language that serves the same type must declare the same checked-in schema as this one
+The hub must be Snodra Server 0.8 or later: the library speaks its `hub.proto` (CI tests against 0.8.0), and a 0.7 hub
+reports a dead-letter retry the library answers `Skipped` as a failure. The hub's schema catalogue is on by default and
+refuses a `Register` without contracts (this library declares them). Python generates its own schemas and the
+generators of the libraries differ, so a service in another language that serves the same type must declare the same
+checked-in schema as this one
 ([Services in different languages](https://snodra.damoreira.com/docs/library-authors/contracts/#services-in-different-languages)).
 
 - [Quick start](https://snodra.damoreira.com/docs/messaging/python/quickstart/),

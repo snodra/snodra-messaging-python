@@ -147,8 +147,9 @@ async with store.transaction():
 ```
 
 The relay publishes what the outbox holds, at least once; a redelivered event finds its `processor:orders:<eventId>`
-marker and is skipped. A handler without `processor=` runs in `default`. Dead letters, parked saga events and the pause
-are worked from code as from the hub's dashboard: `app.dead_letters`, `app.saga_failures` and `app.pause_processor`.
+marker and is skipped. A handler without `processor=` runs in `default`. Dead letters and the pause are worked from code
+as from the hub's dashboard (`app.dead_letters`, `app.pause_processor`), and parked saga events from code only
+(`app.saga_failures`).
 
 ### An event handler in a test
 
