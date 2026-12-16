@@ -4,9 +4,22 @@
 import asyncio
 from collections.abc import AsyncIterator
 
-from fakehub import FakeHub
+import pytest
+from fakehub import FakeHub, hub_error
 from helpers import GetOrder, GetStock, Placed, PlaceOrder, Stock, acknowledged, new_app, start_app
-from snodra import App, CommandBus, EventBus, GatherStream, Part, QueryBus, SagaContext, Settings
+from snodra import (
+    App,
+    CommandBus,
+    ErrorCode,
+    EventBus,
+    GatherStream,
+    HubError,
+    Part,
+    QueryBus,
+    RetryPolicy,
+    SagaContext,
+    Settings,
+)
 from snodra._hubpb import hub_pb2
 
 
@@ -92,6 +105,97 @@ async def test_scatter_gather_stream_yields_each_part_as_it_arrives(hub: FakeHub
     await s.send(hub_pb2.ServerMessage(end=hub_pb2.ReplyEnd(request_id=r.id, parts=2)))
     await asyncio.wait_for(reader, 1.0)
     assert [p.instance for p in seen] == ["a1", "a2"]
+
+
+async def test_scatter_gather_stream_retries_until_the_first_part(hub: FakeHub) -> None:
+    app = await start_app(hub)
+    s = await acknowledged(hub)
+    seen: list[Part[Stock]] = []
+    policy = RetryPolicy(max_attempts=2, initial_backoff=0.01)
+
+    async def read() -> None:
+        async with app.queries.scatter_gather_stream(GetStock("sku-1"), Stock, timeout=2.0, retry=policy) as parts:
+            async for part in parts:
+                seen.append(part)
+
+    reader = asyncio.create_task(read())
+    first = await s.recv_request()
+    await s.send(hub_error(first.id, hub_pb2.NO_HANDLER, "no live instance"))
+    second = await s.recv_request()
+    assert second.id != first.id
+    assert 0 < second.timeout_ms < 2000
+    # A late part of the first gather is dropped; only the retry's part is read.
+    await s.send(_part(first.id, 0, "stale", b'{"count":9}'))
+    await s.send(_part(second.id, 0, "a1", b'{"count":1}'))
+    await s.send(hub_pb2.ServerMessage(end=hub_pb2.ReplyEnd(request_id=second.id, parts=1)))
+    await asyncio.wait_for(reader, 1.0)
+    assert seen == [Part("A", "a1", Stock(1), None)]
+
+
+@pytest.mark.parametrize("failure", ["hub_error", "end_error"])
+async def test_scatter_gather_stream_failure_after_a_part_is_final(hub: FakeHub, failure: str) -> None:
+    app = await start_app(hub)
+    s = await acknowledged(hub)
+    seen: list[Part[Stock]] = []
+    policy = RetryPolicy(max_attempts=2, initial_backoff=0.01)
+
+    async def read() -> None:
+        async with app.queries.scatter_gather_stream(GetStock("sku-1"), Stock, timeout=2.0, retry=policy) as parts:
+            async for part in parts:
+                seen.append(part)
+
+    reader = asyncio.create_task(read())
+    first = await s.recv_request()
+    await s.send(_part(first.id, 0, "a1", b'{"count":1}'))
+    if failure == "hub_error":
+        await s.send(hub_error(first.id, hub_pb2.INVALID_REQUEST, "the gather failed"))
+    else:
+        error = hub_pb2.Error(request_id=first.id, code=hub_pb2.CANCELLED, message="ended by the hub")
+        await s.send(hub_pb2.ServerMessage(end=hub_pb2.ReplyEnd(request_id=first.id, parts=1, error=error)))
+    with pytest.raises(HubError) as raised:
+        await asyncio.wait_for(reader, 1.0)
+    assert raised.value.code == (ErrorCode.INVALID_REQUEST if failure == "hub_error" else ErrorCode.CANCELLED)
+    assert seen == [Part("A", "a1", Stock(1), None)]
+    await s.nothing(0.1, "request")  # no retry after the first part arrived
+
+
+async def test_scatter_gather_stream_early_exit_drops_later_parts_without_a_cancel(hub: FakeHub) -> None:
+    app = await start_app(hub)
+    s = await acknowledged(hub)
+    seen: list[Part[Stock]] = []
+
+    async def read_one() -> None:
+        async with app.queries.scatter_gather_stream(GetStock("sku-1"), Stock) as parts:
+            async for part in parts:
+                seen.append(part)
+                break
+
+    reader = asyncio.create_task(read_one())
+    r = await s.recv_request()
+    await s.send(_part(r.id, 0, "a1", b'{"count":1}'))
+    await asyncio.wait_for(reader, 1.0)
+    assert [p.instance for p in seen] == ["a1"]
+    assert not app._sender.pending
+    await s.nothing(0.1, "cancel")  # early exit sends no Cancel
+    await s.send(_part(r.id, 1, "a2", b'{"count":2}'))
+    await s.send(hub_pb2.ServerMessage(end=hub_pb2.ReplyEnd(request_id=r.id, parts=2)))
+    await s.nothing(0.1, "request")
+    assert [p.instance for p in seen] == ["a1"]
+
+
+async def test_scatter_gather_stream_refuses_bad_options_before_anything_is_sent(hub: FakeHub) -> None:
+    app = await start_app(hub)
+    s = await acknowledged(hub)
+    for bad in (-1, 2**32, True, 1.0, "2"):
+        with pytest.raises((ValueError, TypeError), match="max_results"):
+            app.queries.scatter_gather_stream(GetStock("sku-1"), Stock, max_results=bad)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="priority"):
+        app.queries.scatter_gather_stream(GetStock("sku-1"), Stock, priority=2**31)
+    with pytest.raises(ValueError, match="timeout"):
+        app.queries.scatter_gather_stream(GetStock("sku-1"), Stock, timeout=float("nan"))
+    with pytest.raises(TypeError, match="retry"):
+        app.queries.scatter_gather_stream(GetStock("sku-1"), Stock, retry="always")  # type: ignore[arg-type]
+    await s.nothing(0.1, "request")
 
 
 async def test_scatter_gather_is_the_gather_of_the_query_bus(hub: FakeHub) -> None:
