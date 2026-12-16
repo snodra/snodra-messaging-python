@@ -82,6 +82,7 @@ from snodra import (
     MAX_SEGMENT_BYTES,
     Assigned,
     Capability,
+    ConfigurationError,
     Delivery,
     Earliest,
     EventStoreAdmin,
@@ -102,6 +103,7 @@ from snodra import (
     SubscriptionSpec,
     Timestamp,
     Unsupported,
+    env,
     segment_order,
 )
 
@@ -146,6 +148,9 @@ LOAD_BALANCER_VARIABLE: Final = "SNODRA_RABBITMQ_LOAD_BALANCER"
 OFFSET_STORE_MESSAGES_VARIABLE: Final = "SNODRA_RABBITMQ_OFFSET_STORE_MESSAGES"
 OFFSET_STORE_INTERVAL_VARIABLE: Final = "SNODRA_RABBITMQ_OFFSET_STORE_INTERVAL_MS"
 CONFIRM_TIMEOUT_VARIABLE: Final = "SNODRA_RABBITMQ_CONFIRM_TIMEOUT_MS"
+REQUEST_TIMEOUT_VARIABLE: Final = "SNODRA_RABBITMQ_REQUEST_TIMEOUT_MS"
+STATUS_REFRESH_VARIABLE: Final = "SNODRA_RABBITMQ_STATUS_REFRESH_MS"
+MANAGEMENT_TIMEOUT_VARIABLE: Final = "SNODRA_RABBITMQ_MANAGEMENT_TIMEOUT_MS"
 MANAGEMENT_URL_VARIABLE: Final = "SNODRA_RABBITMQ_MANAGEMENT_URL"
 MANAGEMENT_USERNAME_VARIABLE: Final = "SNODRA_RABBITMQ_MANAGEMENT_USERNAME"
 MANAGEMENT_PASSWORD_VARIABLE: Final = "SNODRA_RABBITMQ_MANAGEMENT_PASSWORD"
@@ -220,7 +225,7 @@ class RabbitMQConfig:
     request_timeout: float = 10.0
     offset_store_messages: int = 10_000
     offset_store_interval: float = 5.0
-    status_refresh: float = 2.0
+    status_refresh: float = 5.0
     frame_max: int = 1 << 20
     heartbeat: int = 30
 
@@ -246,13 +251,19 @@ class RabbitMQConfig:
             if self.management_url is not None:
                 _check_management_url(self.management_url)
         if self.management_timeout <= 0:
-            raise Invalid(f"the management timeout must be positive, got {self.management_timeout}")
+            raise Invalid(
+                f"the management timeout ({MANAGEMENT_TIMEOUT_VARIABLE}) must be positive, "
+                f"got {self.management_timeout}"
+            )
         if self.confirm_timeout <= 0:
             raise Invalid(
                 f"the confirm timeout ({CONFIRM_TIMEOUT_VARIABLE}) must be positive, got {self.confirm_timeout}"
             )
         if self.request_timeout <= 0:
-            raise Invalid(f"the request timeout must be positive, got {self.request_timeout}")
+            raise Invalid(
+                f"the request timeout ({REQUEST_TIMEOUT_VARIABLE}) must be positive, "
+                f"got {self.request_timeout}"
+            )
         if self.offset_store_messages < 1:
             raise Invalid(
                 f"the offset store messages ({OFFSET_STORE_MESSAGES_VARIABLE}) must be at least 1, "
@@ -264,7 +275,7 @@ class RabbitMQConfig:
                 f"got {self.offset_store_interval}"
             )
         if self.status_refresh <= 0:
-            raise Invalid(f"the status refresh must be positive, got {self.status_refresh}")
+            raise Invalid(f"the status refresh ({STATUS_REFRESH_VARIABLE}) must be positive, got {self.status_refresh}")
         if self.frame_max < 1:
             raise Invalid(f"the frame max must be at least 1, got {self.frame_max}")
         if self.heartbeat < 0:
@@ -298,7 +309,8 @@ class RabbitMQConfig:
 
     @classmethod
     def from_env(cls) -> RabbitMQConfig:
-        """The configuration from the environment.
+        """The configuration from the shared variables of the environment
+        (https://snodra.damoreira.com/docs/library-authors/configuration/#rabbitmq-streams-add-on).
 
         Reads ``SNODRA_RABBITMQ_HOSTS`` (comma-separated, default ``rabbitmq``),
         ``SNODRA_RABBITMQ_PORT`` (default 5552, or 5551 with TLS), ``SNODRA_RABBITMQ_VIRTUAL_HOST``
@@ -306,43 +318,54 @@ class RabbitMQConfig:
         ``guest``), ``SNODRA_RABBITMQ_PASSWORD_FILE`` (wins over the password),
         ``SNODRA_RABBITMQ_TLS`` (default false) and ``SNODRA_RABBITMQ_TLS_CA_FILE`` (required with
         TLS), ``SNODRA_RABBITMQ_LOAD_BALANCER`` (default false),
-        ``SNODRA_RABBITMQ_OFFSET_STORE_MESSAGES`` (default 10000),
-        ``SNODRA_RABBITMQ_OFFSET_STORE_INTERVAL_MS`` (default 5000),
-        ``SNODRA_RABBITMQ_CONFIRM_TIMEOUT_MS`` (default 30000), ``SNODRA_RABBITMQ_MANAGEMENT_URL``
-        (no default: without it the store declares no ``replay``) and the management API's
-        ``SNODRA_RABBITMQ_MANAGEMENT_USERNAME``, ``_PASSWORD``, ``_PASSWORD_FILE`` and ``_CA_FILE``.
-        A value that does not read raises :class:`~snodra.Invalid` naming its variable.
-        """
-        hosts = tuple(part.strip() for part in os.getenv(HOSTS_VARIABLE, "").split(",") if part.strip())
-        port_text = os.getenv(PORT_VARIABLE, "").strip()
-        port = 0
-        if port_text:
-            if not port_text.isascii() or not port_text.isdigit() or not 1 <= int(port_text) <= 65535:
-                raise Invalid(f"{PORT_VARIABLE} is not a port: {port_text!r}")
-            port = int(port_text)
-        password = os.getenv(PASSWORD_VARIABLE)
+        ``SNODRA_RABBITMQ_OFFSET_STORE_MESSAGES`` (default 10000), the durations
+        ``SNODRA_RABBITMQ_OFFSET_STORE_INTERVAL_MS`` (5 s), ``SNODRA_RABBITMQ_CONFIRM_TIMEOUT_MS`` (30 s),
+        ``SNODRA_RABBITMQ_REQUEST_TIMEOUT_MS`` (10 s), ``SNODRA_RABBITMQ_STATUS_REFRESH_MS`` (5 s) and
+        ``SNODRA_RABBITMQ_MANAGEMENT_TIMEOUT_MS`` (5 s), each also in its unit form
+        (``SNODRA_RABBITMQ_CONFIRM_TIMEOUT=30s``), ``SNODRA_RABBITMQ_MANAGEMENT_URL`` (no default: without it the store
+        declares no ``replay``) and the management API's ``SNODRA_RABBITMQ_MANAGEMENT_USERNAME``, ``_PASSWORD``,
+        ``_PASSWORD_FILE`` and ``_CA_FILE``. A blank variable is unset; a boolean is true/false, on/off, yes/no or 1/0
+        in any case. A value that does not read raises :class:`~snodra.Invalid` naming its variable."""
+        try:
+            return cls._from_env(os.environ)
+        except ConfigurationError as error:
+            raise Invalid(str(error)) from None
+
+    @classmethod
+    def _from_env(cls, environ: Mapping[str, str]) -> RabbitMQConfig:
+        hosts = tuple(part.strip() for part in environ.get(HOSTS_VARIABLE, "").split(",") if part.strip())
+        port = env.integer(environ, PORT_VARIABLE, minimum=1, maximum=65535) or 0
+        password = environ.get(PASSWORD_VARIABLE)
         bounds: dict[str, Any] = {}
-        if (text := _env_text(OFFSET_STORE_MESSAGES_VARIABLE)) is not None:
-            bounds["offset_store_messages"] = _env_positive(OFFSET_STORE_MESSAGES_VARIABLE, text)
-        if (text := _env_text(OFFSET_STORE_INTERVAL_VARIABLE)) is not None:
-            bounds["offset_store_interval"] = _env_positive(OFFSET_STORE_INTERVAL_VARIABLE, text) / 1000
-        if (text := _env_text(CONFIRM_TIMEOUT_VARIABLE)) is not None:
-            bounds["confirm_timeout"] = _env_positive(CONFIRM_TIMEOUT_VARIABLE, text) / 1000
+        if (n := env.integer(environ, OFFSET_STORE_MESSAGES_VARIABLE, minimum=1)) is not None:
+            bounds["offset_store_messages"] = n
+        for name, variable in (
+            ("offset_store_interval", OFFSET_STORE_INTERVAL_VARIABLE),
+            ("confirm_timeout", CONFIRM_TIMEOUT_VARIABLE),
+            ("request_timeout", REQUEST_TIMEOUT_VARIABLE),
+            ("status_refresh", STATUS_REFRESH_VARIABLE),
+            ("management_timeout", MANAGEMENT_TIMEOUT_VARIABLE),
+        ):
+            if (d := env.duration(environ, variable)) is not None:
+                if d <= 0:
+                    raise Invalid(f"{variable} must be positive, got 0")
+                bounds[name] = d
+        for name, variable in (("tls", TLS_VARIABLE), ("load_balancer", LOAD_BALANCER_VARIABLE)):
+            if (flag := env.flag(environ, variable)) is not None:
+                bounds[name] = flag
         return cls(
             hosts=hosts or (DEFAULT_HOST,),
             port=port,
-            virtual_host=os.getenv(VIRTUAL_HOST_VARIABLE, "").strip() or "/",
-            username=os.getenv(USERNAME_VARIABLE, "").strip() or "guest",
+            virtual_host=env.value(environ, VIRTUAL_HOST_VARIABLE) or "/",
+            username=env.value(environ, USERNAME_VARIABLE) or "guest",
             password="guest" if password is None else password,
-            password_file=_env_text(PASSWORD_FILE_VARIABLE),
-            tls=_env_bool(TLS_VARIABLE),
-            tls_ca_file=_env_text(TLS_CA_FILE_VARIABLE),
-            load_balancer=_env_bool(LOAD_BALANCER_VARIABLE),
-            management_url=_env_text(MANAGEMENT_URL_VARIABLE),
-            management_username=_env_text(MANAGEMENT_USERNAME_VARIABLE),
-            management_password=os.getenv(MANAGEMENT_PASSWORD_VARIABLE) or None,
-            management_password_file=_env_text(MANAGEMENT_PASSWORD_FILE_VARIABLE),
-            management_ca_file=_env_text(MANAGEMENT_CA_FILE_VARIABLE),
+            password_file=env.value(environ, PASSWORD_FILE_VARIABLE),
+            tls_ca_file=env.value(environ, TLS_CA_FILE_VARIABLE),
+            management_url=env.value(environ, MANAGEMENT_URL_VARIABLE),
+            management_username=env.value(environ, MANAGEMENT_USERNAME_VARIABLE),
+            management_password=environ.get(MANAGEMENT_PASSWORD_VARIABLE) or None,
+            management_password_file=env.value(environ, MANAGEMENT_PASSWORD_FILE_VARIABLE),
+            management_ca_file=env.value(environ, MANAGEMENT_CA_FILE_VARIABLE),
             **bounds,
         )
 
@@ -387,16 +410,6 @@ def _check_management_url(url: str) -> None:
         raise Invalid(f"the management URL ({MANAGEMENT_URL_VARIABLE}) must be http(s)://host:port")
 
 
-def _env_text(name: str) -> str | None:
-    return os.getenv(name, "").strip() or None
-
-
-def _env_positive(name: str, text: str) -> int:
-    if not text.isascii() or not text.isdigit() or int(text) < 1:
-        raise Invalid(f"{name} must be a positive integer, got {text!r}")
-    return int(text)
-
-
 def _blank_none(value: str | None) -> str | None:
     return None if value is None or not value.strip() else value.strip()
 
@@ -425,15 +438,6 @@ def _secret(value: str, file: str | None, variable: str) -> str:
     if not content:
         raise Invalid(f"{variable} {file} is empty: it must hold the password")
     return content
-
-
-def _env_bool(name: str) -> bool:
-    value = os.getenv(name, "").strip().lower()
-    if value in {"", "0", "false", "no", "off"}:
-        return False
-    if value in {"1", "true", "yes", "on"}:
-        return True
-    raise Invalid(f"{name} is not a boolean: {value!r}")
 
 
 @dataclass(frozen=True, slots=True)

@@ -12,7 +12,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
-from snodra import Failed, Invalid
+from snodra import ConfigurationError, Failed, Invalid
 from snodra_rabbitmq import RabbitMQConfig, RabbitMQEventStore
 
 _VARIABLES = (
@@ -33,6 +33,14 @@ _VARIABLES = (
     "SNODRA_RABBITMQ_MANAGEMENT_PASSWORD",
     "SNODRA_RABBITMQ_MANAGEMENT_PASSWORD_FILE",
     "SNODRA_RABBITMQ_MANAGEMENT_CA_FILE",
+    "SNODRA_RABBITMQ_REQUEST_TIMEOUT_MS",
+    "SNODRA_RABBITMQ_MANAGEMENT_TIMEOUT_MS",
+    "SNODRA_RABBITMQ_STATUS_REFRESH_MS",
+    "SNODRA_RABBITMQ_REQUEST_TIMEOUT",
+    "SNODRA_RABBITMQ_MANAGEMENT_TIMEOUT",
+    "SNODRA_RABBITMQ_STATUS_REFRESH",
+    "SNODRA_RABBITMQ_OFFSET_STORE_INTERVAL",
+    "SNODRA_RABBITMQ_CONFIRM_TIMEOUT",
 )
 
 
@@ -298,3 +306,46 @@ async def test_without_a_load_balancer_the_node_is_dialled_directly() -> None:
     store._connect = connect  # type: ignore[method-assign,assignment]
     await store._dial(("node-a", 5552))
     assert dialled == [("node-a", 5552)]
+
+
+def test_the_timings_default_to_the_shared_values_and_are_read_in_either_form(monkeypatch: pytest.MonkeyPatch) -> None:
+    config = RabbitMQConfig()
+    assert (config.request_timeout, config.management_timeout, config.status_refresh) == (10.0, 5.0, 5.0)
+    monkeypatch.setenv("SNODRA_RABBITMQ_REQUEST_TIMEOUT_MS", "2500")
+    monkeypatch.setenv("SNODRA_RABBITMQ_MANAGEMENT_TIMEOUT", "3s")
+    monkeypatch.setenv("SNODRA_RABBITMQ_STATUS_REFRESH", "1m")
+    monkeypatch.setenv("SNODRA_RABBITMQ_OFFSET_STORE_INTERVAL", "2s")
+    monkeypatch.setenv("SNODRA_RABBITMQ_CONFIRM_TIMEOUT", "1m")
+    config = RabbitMQConfig.from_env()
+    assert (config.request_timeout, config.management_timeout, config.status_refresh) == (2.5, 3.0, 60.0)
+    assert (config.offset_store_interval, config.confirm_timeout) == (2.0, 60.0)
+
+
+@pytest.mark.parametrize(
+    "variable",
+    [
+        "SNODRA_RABBITMQ_REQUEST_TIMEOUT_MS",
+        "SNODRA_RABBITMQ_MANAGEMENT_TIMEOUT_MS",
+        "SNODRA_RABBITMQ_STATUS_REFRESH_MS",
+        "SNODRA_RABBITMQ_OFFSET_STORE_INTERVAL_MS",
+        "SNODRA_RABBITMQ_CONFIRM_TIMEOUT_MS",
+    ],
+)
+def test_a_duration_set_in_both_forms_is_refused_naming_both(monkeypatch: pytest.MonkeyPatch, variable: str) -> None:
+    monkeypatch.setenv(variable, "1000")
+    monkeypatch.setenv(variable.removesuffix("_MS"), "1s")
+    with pytest.raises((Invalid, ConfigurationError), match=f"{variable} and {variable.removesuffix('_MS')}"):
+        RabbitMQConfig.from_env()
+
+
+@pytest.mark.parametrize("variable", ["SNODRA_RABBITMQ_TLS", "SNODRA_RABBITMQ_LOAD_BALANCER"])
+def test_a_blank_boolean_is_unset_and_on_off_are_read(monkeypatch: pytest.MonkeyPatch, variable: str) -> None:
+    monkeypatch.setenv(variable, "  ")
+    config = RabbitMQConfig.from_env()
+    assert (config.tls, config.load_balancer) == (False, False)
+    monkeypatch.setenv("SNODRA_RABBITMQ_TLS_CA_FILE", "ca.pem")
+    monkeypatch.setenv(variable, "ON")
+    field = "tls" if variable.endswith("_TLS") else "load_balancer"
+    assert getattr(RabbitMQConfig.from_env(), field) is True
+    monkeypatch.setenv(variable, "Off")
+    assert getattr(RabbitMQConfig.from_env(), field) is False

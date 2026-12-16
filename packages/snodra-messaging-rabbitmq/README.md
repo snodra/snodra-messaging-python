@@ -54,9 +54,13 @@ async def serve(store: snodra.MessageStore) -> None:
 ### Settings
 
 `RabbitMQConfig()` defaults to the host `rabbitmq`, port 5552 (5551 with TLS), vhost `/`, user and password `guest`.
-`RabbitMQConfig.from_env()` reads `SNODRA_RABBITMQ_HOSTS`, `SNODRA_RABBITMQ_PORT`, `SNODRA_RABBITMQ_VIRTUAL_HOST`,
-`SNODRA_RABBITMQ_USERNAME`, `SNODRA_RABBITMQ_PASSWORD`, `SNODRA_RABBITMQ_TLS` and `SNODRA_RABBITMQ_MANAGEMENT_URL`;
-the timeout and offset settings keep their defaults.
+`RabbitMQConfig.from_env()` reads every `SNODRA_RABBITMQ_*` variable the official libraries share
+([configuration](https://snodra.damoreira.com/docs/library-authors/configuration/#rabbitmq-streams-add-on)): the hosts,
+port, vhost, credentials and their files, TLS and its CA, the load balancer, the offset store, the confirm timeout
+(30 s), the request timeout (10 s), the status refresh (5 s), and the management API with its timeout (5 s). A
+duration takes its `_MS` name or its unit form (`SNODRA_RABBITMQ_STATUS_REFRESH=5s`), never both; a boolean takes
+`true`/`false`, `on`/`off`, `yes`/`no` or `1`/`0`; a blank variable is unset. `frame_max` and `heartbeat` are this
+add-on's own code options.
 
 ### The streams are the infrastructure's
 
