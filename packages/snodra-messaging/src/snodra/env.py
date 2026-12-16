@@ -22,7 +22,19 @@ from typing import Final, NamedTuple
 
 from snodra._errors import ConfigurationError
 
-__all__ = ["Rename", "duration", "flag", "integer", "mapping", "parse_flag", "refuse_old_names", "unit_form", "value"]
+__all__ = [
+    "Duration",
+    "Rename",
+    "duration",
+    "flag",
+    "integer",
+    "mapping",
+    "parse_flag",
+    "read_duration",
+    "refuse_old_names",
+    "unit_form",
+    "value",
+]
 
 _TRUE: Final = frozenset({"true", "on", "yes", "1"})
 _FALSE: Final = frozenset({"false", "off", "no", "0"})
@@ -36,6 +48,14 @@ class Rename(NamedTuple):
 
     old: str
     new: str
+
+
+class Duration(NamedTuple):
+    """A duration read from the environment: its seconds, the variable actually set and its raw text."""
+
+    seconds: float
+    variable: str
+    text: str
 
 
 def value(env: Mapping[str, str], name: str) -> str | None:
@@ -67,7 +87,10 @@ def integer(env: Mapping[str, str], name: str, *, minimum: int = 0, maximum: int
         return None
     if not _DIGITS.fullmatch(text):
         raise ConfigurationError(f"{name} is {text!r}: not a whole number")
-    n = int(text)
+    try:
+        n = int(text)
+    except (OverflowError, ValueError):
+        raise ConfigurationError(f"{name} is {text!r}: too large") from None
     if n < minimum or (maximum is not None and n > maximum):
         bound = f"from {minimum} to {maximum}" if maximum is not None else f"at least {minimum}"
         raise ConfigurationError(f"{name} must be {bound}, got {n}")
@@ -79,9 +102,10 @@ def unit_form(ms_name: str) -> str:
     return ms_name.removesuffix("_MS")
 
 
-def duration(env: Mapping[str, str], ms_name: str) -> float | None:
-    """The duration, in seconds, of the row whose canonical name is ``ms_name`` (ending ``_MS``), read from it or from
-    its unit form; None when neither is set."""
+def read_duration(env: Mapping[str, str], ms_name: str) -> Duration | None:
+    """The duration of the row whose canonical name is ``ms_name`` (ending ``_MS``), read from it or from its unit
+    form; None when neither is set. Carries the variable actually set and its raw text, so a caller's refusal names
+    and quotes what the service configured."""
     unit_name = unit_form(ms_name)
     ms, unit = value(env, ms_name), value(env, unit_name)
     if ms is not None and unit is not None:
@@ -91,7 +115,11 @@ def duration(env: Mapping[str, str], ms_name: str) -> float | None:
             raise ConfigurationError(
                 f"{ms_name} is {ms!r}: not a whole number of milliseconds (the unit form is {unit_name})"
             )
-        return int(ms) / 1000
+        try:
+            seconds = int(ms) / 1000
+        except (OverflowError, ValueError):
+            raise ConfigurationError(f"{ms_name} is {ms!r}: too large") from None
+        return Duration(seconds, ms_name, ms)
     if unit is not None:
         match = _UNIT_DURATION.fullmatch(unit)
         if match is None:
@@ -99,9 +127,21 @@ def duration(env: Mapping[str, str], ms_name: str) -> float | None:
                 f"{unit_name} is {unit!r}: not a duration: an integer with ms, s, m, h or d (a bare integer is "
                 "milliseconds)"
             )
-        n, suffix = int(match.group(1)), match.group(2) or ""
-        return n / 1000 if suffix in ("", "ms") else n * _UNITS[suffix]
+        raw_n, suffix = match.group(1), match.group(2) or ""
+        try:
+            n = int(raw_n)
+            seconds = n / 1000 if suffix in ("", "ms") else n * _UNITS[suffix]
+        except (OverflowError, ValueError):
+            raise ConfigurationError(f"{unit_name} is {unit!r}: too large") from None
+        return Duration(seconds, unit_name, unit)
     return None
+
+
+def duration(env: Mapping[str, str], ms_name: str) -> float | None:
+    """The duration, in seconds, of the row whose canonical name is ``ms_name`` (ending ``_MS``), read from it or from
+    its unit form; None when neither is set."""
+    found = read_duration(env, ms_name)
+    return None if found is None else found.seconds
 
 
 def mapping(name: str, text: str) -> dict[str, str]:

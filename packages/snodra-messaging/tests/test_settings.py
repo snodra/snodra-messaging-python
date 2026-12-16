@@ -816,6 +816,34 @@ def test_every_duration_takes_its_unit_form_and_never_both(
 @pytest.mark.parametrize(
     "variable",
     [
+        "SNODRA_SERVER_STATUS_INTERVAL_MS",
+        "SNODRA_SERVER_STREAM_CREDIT_TIMEOUT_MS",
+        "SNODRA_EVENTS_DEAD_LETTER_RETENTION_MS",
+        "SNODRA_OUTBOX_POLL_INTERVAL_MS",
+        "SNODRA_OUTBOX_LEASE_MS",
+        "SNODRA_SAGAS_RELAY_POLL_INTERVAL_MS",
+        "SNODRA_SAGAS_RELAY_LEASE_MS",
+        "SNODRA_SAGAS_RELAY_SEND_TIMEOUT_MS",
+        "SNODRA_DEADLINES_POLL_INTERVAL_MS",
+        "SNODRA_DEADLINES_LEASE_MS",
+        "SNODRA_EXTERNAL_CALLS_LEASE_MS",
+    ],
+)
+def test_a_zero_duration_names_the_variable_that_was_set_and_its_raw_value(variable: str) -> None:
+    base = {"SNODRA_SERVICE_NAME": "orders-service"}
+    unit = variable.removesuffix("_MS")
+    with pytest.raises(ConfigurationError) as unit_error:
+        Settings.from_env(base | {unit: "0s"})
+    assert f"{unit} must be positive, got 0s" in str(unit_error.value)
+    assert variable not in str(unit_error.value)
+    with pytest.raises(ConfigurationError) as ms_error:
+        Settings.from_env(base | {variable: "0"})
+    assert f"{variable} must be positive, got 0" in str(ms_error.value)
+
+
+@pytest.mark.parametrize(
+    "variable",
+    [
         "SNODRA_SERVER_ENABLED",
         "SNODRA_SERVER_TLS_ENABLED",
         "SNODRA_SERVER_RETRY_ENABLED",

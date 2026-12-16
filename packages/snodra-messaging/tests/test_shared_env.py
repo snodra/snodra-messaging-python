@@ -1,6 +1,6 @@
 import pytest
 from snodra import ConfigurationError
-from snodra.env import Rename, duration, flag, integer, mapping, refuse_old_names, value
+from snodra.env import Rename, duration, flag, integer, mapping, read_duration, refuse_old_names, value
 
 
 def test_a_blank_value_is_unset() -> None:
@@ -33,6 +33,14 @@ def test_an_integer_is_base_10_digits_within_its_bounds() -> None:
         integer({"N": "0"}, "N", minimum=1)
     with pytest.raises(ConfigurationError, match="N"):
         integer({"N": "11"}, "N", maximum=10)
+
+
+def test_a_too_long_integer_is_refused_naming_the_variable_and_value() -> None:
+    text = "9" * 5000
+    with pytest.raises(ConfigurationError) as raised:
+        integer({"N": text}, "N")
+    assert "N is" in str(raised.value)
+    assert text in str(raised.value)
 
 
 @pytest.mark.parametrize(
@@ -78,6 +86,33 @@ def test_a_duration_in_another_form_is_refused_naming_the_variable(name: str, te
 
 def test_a_blank_duration_is_unset() -> None:
     assert duration({"SNODRA_OUTBOX_LEASE_MS": " ", "SNODRA_OUTBOX_LEASE": ""}, "SNODRA_OUTBOX_LEASE_MS") is None
+
+
+def test_a_read_duration_carries_the_variable_actually_set_and_its_raw_text() -> None:
+    ms = read_duration({"SNODRA_OUTBOX_LEASE_MS": " 200 "}, "SNODRA_OUTBOX_LEASE_MS")
+    assert ms is not None
+    assert (ms.seconds, ms.variable, ms.text) == (0.2, "SNODRA_OUTBOX_LEASE_MS", "200")
+    unit = read_duration({"SNODRA_OUTBOX_LEASE": " 2m "}, "SNODRA_OUTBOX_LEASE_MS")
+    assert unit is not None
+    assert (unit.seconds, unit.variable, unit.text) == (120.0, "SNODRA_OUTBOX_LEASE", "2m")
+
+
+@pytest.mark.parametrize(
+    ("env", "variable", "text"),
+    [
+        ({"SNODRA_OUTBOX_LEASE_MS": "9" * 400}, "SNODRA_OUTBOX_LEASE_MS", "9" * 400),
+        ({"SNODRA_OUTBOX_LEASE": "9" * 400}, "SNODRA_OUTBOX_LEASE", "9" * 400),
+        ({"SNODRA_OUTBOX_LEASE": "9" * 400 + "s"}, "SNODRA_OUTBOX_LEASE", "9" * 400 + "s"),
+        ({"SNODRA_OUTBOX_LEASE_MS": "9" * 5000}, "SNODRA_OUTBOX_LEASE_MS", "9" * 5000),
+    ],
+)
+def test_a_too_large_duration_is_refused_naming_the_variable_and_value(
+    env: dict[str, str], variable: str, text: str
+) -> None:
+    with pytest.raises(ConfigurationError) as raised:
+        duration(env, "SNODRA_OUTBOX_LEASE_MS")
+    assert variable in str(raised.value)
+    assert text in str(raised.value)
 
 
 def test_a_map_keeps_its_keys_case_and_trims() -> None:

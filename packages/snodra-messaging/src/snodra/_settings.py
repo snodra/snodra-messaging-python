@@ -421,10 +421,10 @@ class Settings:
             if (n := _env.integer(env, variable, minimum=minimum, maximum=maximum)) is not None:
                 values[name] = n
         for name, variable, zero in _DURATIONS:
-            if (d := _env.duration(env, variable)) is not None:
-                if d == 0 and not zero:
-                    raise ConfigurationError(f"{variable} must be positive, got 0")
-                values[name] = d
+            if (d := _env.read_duration(env, variable)) is not None:
+                if d.seconds == 0 and not zero:
+                    raise ConfigurationError(f"{d.variable} must be positive, got {d.text}")
+                values[name] = d.seconds
         lo = _env.duration(env, "SNODRA_SERVER_RECONNECT_BACKOFF_MIN_MS")
         hi = _env.duration(env, "SNODRA_SERVER_RECONNECT_BACKOFF_MAX_MS")
         if lo is not None or hi is not None:
@@ -432,8 +432,8 @@ class Settings:
             values["reconnect_backoff"] = (default_lo if lo is None else lo, default_hi if hi is None else hi)
         if (v := get("SNODRA_SERVER_TAGS")) is not None:
             values["tags"] = _env.mapping("SNODRA_SERVER_TAGS", v)
-        if (d := _env.duration(env, "SNODRA_SERVER_REQUEST_TIMEOUT_MS")) is not None:
-            values["request_timeout"] = d if d > 0 else None
+        if (timeout := _env.duration(env, "SNODRA_SERVER_REQUEST_TIMEOUT_MS")) is not None:
+            values["request_timeout"] = timeout if timeout > 0 else None
         retry = _env_retry(env)
         if retry is not None:
             values["retry"] = retry

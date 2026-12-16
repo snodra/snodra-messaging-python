@@ -16,6 +16,7 @@ manager uses to bind the transaction the core sees. ``StoreLifecycle`` is the op
 
 from importlib.metadata import version
 
+from snodra import env
 from snodra._app import App, CommandBus, EventBus, ProcessorControl, QueryBus
 from snodra._auth_status import AuthStatus
 from snodra._catalogue import Contracts, EventContract, MessageContract
@@ -327,6 +328,7 @@ __all__ = [
     "current_message",
     "current_transaction",
     "dead_letter_source",
+    "env",
     "is_retryable",
     "is_unknown_outcome",
     "letter_id",

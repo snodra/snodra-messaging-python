@@ -119,6 +119,8 @@ PUBLIC_NAMES = (
     "ExternalSourceProvider",
     "ExternalTranslator",
     "TranslatedEvent",
+    # The shared environment reader.
+    "env",
     # Administration of the dead letters and the parked saga events.
     "DeadLetters",
     "DeadLettersNotKept",
@@ -133,6 +135,11 @@ def test_every_port_name_is_public() -> None:
     for name in PUBLIC_NAMES:
         assert name in snodra.__all__, f"{name} is not in snodra.__all__"
         assert getattr(snodra, name) is not None, f"snodra.{name} is missing"
+
+
+def test_the_shared_env_reader_is_public() -> None:
+    assert "env" in snodra.__all__
+    assert snodra.env.duration({"SNODRA_OUTBOX_LEASE": "2m"}, "SNODRA_OUTBOX_LEASE_MS") == 120.0
 
 
 def test_the_two_store_error_families_do_not_collide() -> None:
