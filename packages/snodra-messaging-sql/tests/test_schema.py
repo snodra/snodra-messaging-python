@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from snodra import MessageStoreFailed
+from snodra import ConfigurationError, MessageStoreFailed
 from snodra_sql import (
     SCHEMA_VERSION,
     SqlConfig,
@@ -263,15 +263,44 @@ def test_the_retention_variables_are_read(monkeypatch: pytest.MonkeyPatch, varia
     monkeypatch.delenv(variable.removesuffix("_MS"))
     for bad in ("0", "-1", "1.5", "a week"):
         monkeypatch.setenv(variable, bad)
-        with pytest.raises(ValueError, match=variable):
+        with pytest.raises(ConfigurationError, match=variable):
             SqlConfig.from_env()
+    monkeypatch.setenv(variable, " ")
+    unit = variable.removesuffix("_MS")
+    monkeypatch.setenv(unit, "0s")
+    with pytest.raises(ConfigurationError) as unit_error:
+        SqlConfig.from_env()
+    assert f"{unit} must be positive, got 0s" in str(unit_error.value)
+    assert variable not in str(unit_error.value)
+    monkeypatch.delenv(unit)
+    monkeypatch.setenv(variable, "0")
+    with pytest.raises(ConfigurationError) as ms_error:
+        SqlConfig.from_env()
+    assert f"{variable} must be positive, got 0" in str(ms_error.value)
 
 
 @pytest.mark.parametrize(("variable", "name"), _RETENTION_VARIABLES)
 def test_every_retention_must_be_positive(variable: str, name: str) -> None:
     for value in (0.0, -1.0):
-        with pytest.raises(ValueError, match=f"positive {name}"):
+        with pytest.raises(ConfigurationError, match=f"positive {name}"):
             SqlConfig(url="postgres://u@h/db", **dict[str, Any]({name: value}))
+
+
+def test_a_zero_purge_interval_in_code_turns_the_purge_off_as_in_the_environment() -> None:
+    assert SqlConfig(url="postgres://u@h/db", purge_interval=0).purge_interval < 0
+    assert SqlConfig(url="postgres://u@h/db", purge_interval=-5).purge_interval < 0
+    assert SqlConfig(url="postgres://u@h/db", purge_interval=2.5).purge_interval == 2.5
+
+
+def test_every_configuration_refusal_is_a_configuration_error() -> None:
+    with pytest.raises(ConfigurationError):
+        SqlConfig(url=" ")
+    with pytest.raises(ConfigurationError):
+        SqlConfig(url="postgres://u@h/db", dialect="postgres")
+    with pytest.raises(ConfigurationError):
+        SqlConfig(url="postgres://u@h/db", max_size=1)
+    with pytest.raises(ConfigurationError):
+        SqlConfig(url="sqlite:///tmp/db")
 
 
 @pytest.mark.parametrize(
@@ -290,7 +319,7 @@ def test_every_retention_must_be_positive(variable: str, name: str) -> None:
 def test_from_env_refuses_what_it_cannot_read(monkeypatch: pytest.MonkeyPatch, variable: str, value: str) -> None:
     monkeypatch.setenv("SNODRA_STORE_SQL_URL", "postgres://u@h/db")
     monkeypatch.setenv(variable, value)
-    with pytest.raises(ValueError, match=variable):
+    with pytest.raises(ConfigurationError, match=variable):
         SqlConfig.from_env()
 
 
@@ -314,7 +343,9 @@ def test_from_env_reads_the_flags_and_the_purge(monkeypatch: pytest.MonkeyPatch)
 def test_the_old_driver_variable_is_refused_naming_the_dialect(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SNODRA_STORE_SQL_URL", "postgres://u@h/db")
     monkeypatch.setenv("SNODRA_STORE_SQL_DRIVER", "postgres")
-    with pytest.raises(ValueError, match="SNODRA_STORE_SQL_DRIVER is no longer read, use SNODRA_STORE_SQL_DIALECT"):
+    with pytest.raises(
+        ConfigurationError, match="SNODRA_STORE_SQL_DRIVER is no longer read, use SNODRA_STORE_SQL_DIALECT"
+    ):
         SqlConfig.from_env()
 
 

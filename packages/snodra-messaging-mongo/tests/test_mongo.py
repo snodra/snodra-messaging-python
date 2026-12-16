@@ -14,6 +14,7 @@ from bson import Int64
 from pymongo import AsyncMongoClient
 from snodra import (
     Association,
+    ConfigurationError,
     Conflict,
     DeadLetter,
     DeadLetterError,
@@ -740,7 +741,7 @@ def test_the_database_comes_from_the_uri_when_the_variable_is_unset(monkeypatch:
     assert MongoConfig.from_env().database == "billing", "set, it wins over the URI's"
     monkeypatch.setenv("SNODRA_STORE_MONGO_DATABASE", " ")
     monkeypatch.setenv("SNODRA_STORE_MONGO_URI", "mongodb://db:27017/")
-    with pytest.raises(ValueError, match="SNODRA_STORE_MONGO_DATABASE"):
+    with pytest.raises(ConfigurationError, match="SNODRA_STORE_MONGO_DATABASE"):
         MongoConfig.from_env()
 
 
@@ -782,15 +783,36 @@ def test_the_retention_variables_are_read(monkeypatch: pytest.MonkeyPatch, varia
     monkeypatch.delenv(variable.removesuffix("_MS"))
     for bad in ("0", "-1", "1.5", "a week"):
         monkeypatch.setenv(variable, bad)
-        with pytest.raises(ValueError, match=variable):
+        with pytest.raises(ConfigurationError, match=variable):
             MongoConfig.from_env()
+    monkeypatch.setenv(variable, " ")
+    unit = variable.removesuffix("_MS")
+    monkeypatch.setenv(unit, "0s")
+    with pytest.raises(ConfigurationError) as unit_error:
+        MongoConfig.from_env()
+    assert f"{unit} must be positive, got 0s" in str(unit_error.value)
+    assert variable not in str(unit_error.value)
+    monkeypatch.delenv(unit)
+    monkeypatch.setenv(variable, "0")
+    with pytest.raises(ConfigurationError) as ms_error:
+        MongoConfig.from_env()
+    assert f"{variable} must be positive, got 0" in str(ms_error.value)
 
 
 @pytest.mark.parametrize(("variable", "name"), _RETENTION_VARIABLES)
 def test_every_retention_must_be_positive(variable: str, name: str) -> None:
     for value in (0.0, -1.0):
-        with pytest.raises(ValueError, match=f"positive {name}"):
+        with pytest.raises(ConfigurationError, match=f"positive {name}"):
             MongoConfig(url="", database="orders", **dict[str, Any]({name: value}))
+
+
+def test_every_configuration_refusal_is_a_configuration_error() -> None:
+    with pytest.raises(ConfigurationError):
+        MongoConfig(url="", database=" ")
+    with pytest.raises(ConfigurationError):
+        MongoConfig(url="", database="orders", outbox_retention=0)
+    with pytest.raises(ConfigurationError):
+        MongoConfig(url="", database="orders", idempotency_retention=2**31)
 
 
 # (connection string, the secret it carries or None, what a printed config shows of it)

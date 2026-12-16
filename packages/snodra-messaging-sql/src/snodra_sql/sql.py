@@ -157,7 +157,7 @@ class SqlConfig:
     scheme when None. Pool sizes are in connections (at least two: a write that commits on its own inside the service's
     transaction takes a second one, so an idempotent event handler in flight holds two). ``notify`` (true by default):
     PostgreSQL ``LISTEN``/``NOTIFY`` wakes the relays; off, they poll. Retentions and the purge interval are in
-    seconds; a negative purge interval turns the background purge off.
+    seconds; a zero or negative purge interval turns the background purge off.
     """
 
     url: str = field(repr=False)
@@ -177,29 +177,31 @@ class SqlConfig:
     def __post_init__(self) -> None:
         url = self.url.strip()
         if not url:
-            raise ValueError("the SQL message store needs a database URL (SqlConfig.url, SNODRA_STORE_SQL_URL)")
+            raise ConfigurationError("the SQL message store needs a database URL (SqlConfig.url, SNODRA_STORE_SQL_URL)")
         dialect = self.dialect.strip().lower() if self.dialect is not None else _dialect_from_url(url)
         if dialect not in (DIALECT_POSTGRESQL, DIALECT_MYSQL):
-            raise ValueError(
+            raise ConfigurationError(
                 f"the SQL message store has an unknown dialect {dialect!r} ({DIALECT_VARIABLE}): "
                 f"{DIALECT_POSTGRESQL} or {DIALECT_MYSQL}"
             )
         if self.max_size < 2:
-            raise ValueError(
+            raise ConfigurationError(
                 "the SQL message store needs a connection pool of at least 2 (max_size has "
                 f"{self.max_size}): a write that commits on its own inside the service's transaction takes a second "
                 "connection"
             )
         if self.min_size < 0 or self.min_size > self.max_size:
-            raise ValueError("the SQL message store needs a min_size between 0 and max_size")
+            raise ConfigurationError("the SQL message store needs a min_size between 0 and max_size")
         for name, variable in _RETENTION_VARIABLES:
             value = getattr(self, name)
             if not math.isfinite(value) or value <= 0:
-                raise ValueError(f"the SQL message store needs a finite, positive {name} ({variable}), has {value!r}")
+                raise ConfigurationError(
+                    f"the SQL message store needs a finite, positive {name} ({variable}), has {value!r}"
+                )
         object.__setattr__(self, "url", url)
         object.__setattr__(self, "dialect", dialect)
         if self.purge_interval == 0:
-            object.__setattr__(self, "purge_interval", DEFAULT_PURGE_INTERVAL)
+            object.__setattr__(self, "purge_interval", -1.0)
 
     @property
     def resolved_dialect(self) -> str:
@@ -225,7 +227,7 @@ class SqlConfig:
         ``SNODRA_SAGAS_FAILED_RETENTION_MS`` and ``SNODRA_DEADLINES_RETENTION_MS``. Each duration also takes its unit
         form (``SNODRA_OUTBOX_RETENTION=7d``), never both. A blank variable is unset; the old
         ``SNODRA_STORE_SQL_DRIVER`` is refused naming ``SNODRA_STORE_SQL_DIALECT``; a value that does not read raises
-        ``ValueError`` (:class:`snodra.ConfigurationError`) naming the variable."""
+        :class:`snodra.ConfigurationError` naming the variable."""
         environ = os.environ
         env.refuse_old_names(environ, (env.Rename("SNODRA_STORE_SQL_DRIVER", DIALECT_VARIABLE),))
         dialect = env.value(environ, DIALECT_VARIABLE)
@@ -235,10 +237,10 @@ class SqlConfig:
         purge = env.duration(environ, "SNODRA_STORE_SQL_PURGE_INTERVAL_MS")
         retentions: dict[str, Any] = {}
         for name, variable in _RETENTION_VARIABLES:
-            if (d := env.duration(environ, variable)) is not None:
-                if d <= 0:
-                    raise ConfigurationError(f"{variable} must be positive, got 0")
-                retentions[name] = d
+            if (d := env.read_duration(environ, variable)) is not None:
+                if d.seconds <= 0:
+                    raise ConfigurationError(f"{d.variable} must be positive, got {d.text}")
+                retentions[name] = d.seconds
         return cls(
             url=env.value(environ, "SNODRA_STORE_SQL_URL") or "",
             dialect=None if dialect is None else dialect.lower(),
@@ -278,7 +280,7 @@ def _dialect_from_url(url: str) -> str:
         return DIALECT_POSTGRESQL
     if scheme == "mysql":
         return DIALECT_MYSQL
-    raise ValueError(
+    raise ConfigurationError(
         f"the SQL message store cannot tell the database from the URL's scheme ({scheme or 'none'}); set dialect to "
         f"{DIALECT_POSTGRESQL!r} or {DIALECT_MYSQL!r} ({DIALECT_VARIABLE})"
     )
@@ -705,8 +707,8 @@ class SqlStore:
             )
 
     async def background(self) -> None:
-        """Runs the retention purge every ``purge_interval`` seconds until cancelled. A negative interval turns it
-        off and it waits for cancellation; an error is logged and the next interval runs."""
+        """Runs the retention purge every ``purge_interval`` seconds until cancelled. A zero or negative interval
+        turns it off and it waits for cancellation; an error is logged and the next interval runs."""
         if self._config.purge_interval < 0:
             await asyncio.Event().wait()
         while True:
@@ -2643,15 +2645,17 @@ class _MySQLTarget:
             parsed = urlsplit(url)
             port = parsed.port
         except ValueError:
-            raise ValueError(
+            raise ConfigurationError(
                 "the MySQL URL cannot be read: it must be mysql://user:password@host:port/database, with a port from "
                 "1 to 65535 and a password that escapes '/', '@', '?' and '#' as %2F, %40, %3F and %23"
             ) from None
         if parsed.scheme.lower() != "mysql":
-            raise ValueError("the SQL message store reads a MySQL URL as mysql://user:password@host:port/database")
+            raise ConfigurationError(
+                "the SQL message store reads a MySQL URL as mysql://user:password@host:port/database"
+            )
         database = unquote(parsed.path.lstrip("/"))
         if not database:
-            raise ValueError("the MySQL URL names no database")
+            raise ConfigurationError("the MySQL URL names no database")
         query = parse_qs(parsed.query, keep_blank_values=True)
         options: dict[str, Any] = {}
         for name, values in query.items():

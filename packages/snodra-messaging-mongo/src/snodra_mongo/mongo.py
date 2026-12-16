@@ -155,7 +155,7 @@ class MongoConfig:
     The retentions follow the shared names (``outbox_retention``, ``idempotency_retention``,
     ``external_calls_retention``, ``sagas_ended_retention``, ``sagas_dispatch_retention``, ``sagas_failed_retention``,
     ``deadlines_retention``); each becomes a TTL index, so it is at most 2^31-1 s. The retentions are in seconds; a TTL
-    index takes whole seconds, so a fraction of one is floored. """
+    index takes whole seconds, so a fraction of one is floored."""
 
     url: str = field(repr=False)
     database: str
@@ -171,18 +171,18 @@ class MongoConfig:
         url = self.url.strip()
         database = self.database.strip()
         if not database:
-            raise ValueError(
+            raise ConfigurationError(
                 "the MongoDB message store needs a database (MongoConfig.database, SNODRA_STORE_MONGO_DATABASE, or the "
                 "database SNODRA_STORE_MONGO_URI names)"
             )
         for name, variable in RETENTION_VARIABLES:
             value = getattr(self, name)
             if not math.isfinite(value) or value <= 0:
-                raise ValueError(
+                raise ConfigurationError(
                     f"the MongoDB message store needs a finite, positive {name} ({variable}), has {value!r}"
                 )
             if math.floor(value) > MAX_TTL_SECONDS:
-                raise ValueError(
+                raise ConfigurationError(
                     f"the MongoDB message store needs a {name} ({variable}) of at most {MAX_TTL_SECONDS} s (a TTL "
                     f"index's bound), has {value!r}"
                 )
@@ -206,15 +206,20 @@ class MongoConfig:
         ``SNODRA_EXTERNAL_CALLS_RETENTION_MS``, ``SNODRA_SAGAS_ENDED_RETENTION_MS``,
         ``SNODRA_SAGAS_DISPATCH_RETENTION_MS``, ``SNODRA_SAGAS_FAILED_RETENTION_MS`` and
         ``SNODRA_DEADLINES_RETENTION_MS``, each also in its unit form (``SNODRA_OUTBOX_RETENTION=7d``), never both. A
-        blank variable is unset; a value that does not read raises ``ValueError`` (:class:`snodra.ConfigurationError`)
-        naming the variable."""
+        blank variable is unset; a value that does not read raises :class:`snodra.ConfigurationError` naming the
+        variable."""
         environ = os.environ
         retentions: dict[str, Any] = {}
         for name, variable in RETENTION_VARIABLES:
-            if (d := env.duration(environ, variable)) is not None:
-                if d <= 0:
-                    raise ConfigurationError(f"{variable} must be positive, got 0")
-                retentions[name] = d
+            if (d := env.read_duration(environ, variable)) is not None:
+                if d.seconds <= 0:
+                    raise ConfigurationError(f"{d.variable} must be positive, got {d.text}")
+                if math.floor(d.seconds) > MAX_TTL_SECONDS:
+                    raise ConfigurationError(
+                        f"the MongoDB message store needs a {name} ({d.variable}) of at most {MAX_TTL_SECONDS} s (a "
+                        f"TTL index's bound), has {d.text}"
+                    )
+                retentions[name] = d.seconds
         url = env.value(environ, "SNODRA_STORE_MONGO_URI") or ""
         database = env.value(environ, "SNODRA_STORE_MONGO_DATABASE") or _database_of(url)
         return cls(url=url, database=database, **retentions)
@@ -351,7 +356,7 @@ class MongoStore:
     ) -> None:
         self._config = MongoConfig.from_env() if config is None else config
         if client is None and not self._config.url:
-            raise ValueError(
+            raise ConfigurationError(
                 "the MongoDB message store needs a connection string (MongoConfig.url, SNODRA_STORE_MONGO_URI) "
                 "unless it is given a client"
             )
