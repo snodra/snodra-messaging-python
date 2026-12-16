@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import pytest
-from snodra import Invalid, segment_order
+from snodra import ConfigurationError, Invalid, segment_order
 from snodra_rabbitmq import (
     HASH_SEED,
     RabbitMQConfig,
@@ -109,7 +109,7 @@ def test_config_refuses_bad_values() -> None:
         lambda: RabbitMQConfig(frame_max=0),
     )
     for made in makers:
-        with pytest.raises(Invalid):
+        with pytest.raises(ConfigurationError):
             made()
 
 

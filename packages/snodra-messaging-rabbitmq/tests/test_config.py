@@ -12,7 +12,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
-from snodra import ConfigurationError, Failed, Invalid
+from snodra import ConfigurationError, Failed
 from snodra_rabbitmq import RabbitMQConfig, RabbitMQEventStore
 
 _VARIABLES = (
@@ -94,19 +94,19 @@ def test_a_password_file_that_cannot_be_used_is_refused(tmp_path: Path) -> None:
     empty = tmp_path / "empty"
     empty.write_text(" \n")
     for path, reason in ((str(tmp_path / "missing"), "cannot be read"), (str(empty), "is empty")):
-        with pytest.raises(Invalid, match="SNODRA_RABBITMQ_PASSWORD_FILE") as raised:
+        with pytest.raises(ConfigurationError, match="SNODRA_RABBITMQ_PASSWORD_FILE") as raised:
             RabbitMQEventStore(RabbitMQConfig(password_file=path))
         assert reason in str(raised.value)
         assert path in str(raised.value)
 
 
 def test_tls_without_a_ca_file_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    with pytest.raises(Invalid, match="SNODRA_RABBITMQ_TLS_CA_FILE"):
+    with pytest.raises(ConfigurationError, match="SNODRA_RABBITMQ_TLS_CA_FILE"):
         RabbitMQConfig(tls=True)
-    with pytest.raises(Invalid, match="SNODRA_RABBITMQ_TLS_CA_FILE"):
+    with pytest.raises(ConfigurationError, match="SNODRA_RABBITMQ_TLS_CA_FILE"):
         RabbitMQConfig(tls=True, tls_ca_file="  ")
     monkeypatch.setenv("SNODRA_RABBITMQ_TLS", "true")
-    with pytest.raises(Invalid, match="SNODRA_RABBITMQ_TLS_CA_FILE"):
+    with pytest.raises(ConfigurationError, match="SNODRA_RABBITMQ_TLS_CA_FILE"):
         RabbitMQConfig.from_env()
     ca = _ca_file(tmp_path)
     monkeypatch.setenv("SNODRA_RABBITMQ_TLS_CA_FILE", ca)
@@ -157,7 +157,7 @@ def test_the_load_balancer_offset_store_and_confirm_variables_are_read(monkeypat
 )
 def test_from_env_refuses_what_it_cannot_read(monkeypatch: pytest.MonkeyPatch, variable: str, value: str) -> None:
     monkeypatch.setenv(variable, value)
-    with pytest.raises(Invalid, match=variable):
+    with pytest.raises(ConfigurationError, match=variable):
         RabbitMQConfig.from_env()
 
 
@@ -195,9 +195,9 @@ def test_the_management_files_are_read_only_with_a_management_url(tmp_path: Path
     missing = str(tmp_path / "missing")
     store = RabbitMQEventStore(RabbitMQConfig(management_password_file=missing, management_ca_file=missing))
     assert store._management is None
-    with pytest.raises(Invalid, match="SNODRA_RABBITMQ_MANAGEMENT_PASSWORD_FILE"):
+    with pytest.raises(ConfigurationError, match="SNODRA_RABBITMQ_MANAGEMENT_PASSWORD_FILE"):
         RabbitMQEventStore(RabbitMQConfig(management_url="http://rabbitmq:15672", management_password_file=missing))
-    with pytest.raises(Invalid, match="SNODRA_RABBITMQ_MANAGEMENT_CA_FILE"):
+    with pytest.raises(ConfigurationError, match="SNODRA_RABBITMQ_MANAGEMENT_CA_FILE"):
         RabbitMQEventStore(RabbitMQConfig(management_url="https://rabbitmq:15671", management_ca_file=missing))
 
 
@@ -215,13 +215,13 @@ def test_the_management_files_are_read_only_with_a_management_url(tmp_path: Path
 def test_a_management_url_with_credentials_is_refused_without_showing_them(
     monkeypatch: pytest.MonkeyPatch, url: str
 ) -> None:
-    with pytest.raises(Invalid) as made:
+    with pytest.raises(ConfigurationError) as made:
         RabbitMQConfig(management_url=url)
     assert "S3cr3t" not in str(made.value)
     assert "S3cr3t" not in repr(made.value)
     assert "SNODRA_RABBITMQ_MANAGEMENT_URL" in str(made.value)
     monkeypatch.setenv("SNODRA_RABBITMQ_MANAGEMENT_URL", url)
-    with pytest.raises(Invalid) as read:
+    with pytest.raises(ConfigurationError) as read:
         RabbitMQConfig.from_env()
     assert "S3cr3t" not in str(read.value)
     assert "S3cr3t" not in repr(read.value)
@@ -229,7 +229,7 @@ def test_a_management_url_with_credentials_is_refused_without_showing_them(
 
 def test_a_management_url_needs_a_host() -> None:
     for url in ("http://", "https://:15671", "http:///api"):
-        with pytest.raises(Invalid, match="SNODRA_RABBITMQ_MANAGEMENT_URL"):
+        with pytest.raises(ConfigurationError, match="SNODRA_RABBITMQ_MANAGEMENT_URL"):
             RabbitMQConfig(management_url=url)
 
 
@@ -334,8 +334,52 @@ def test_the_timings_default_to_the_shared_values_and_are_read_in_either_form(mo
 def test_a_duration_set_in_both_forms_is_refused_naming_both(monkeypatch: pytest.MonkeyPatch, variable: str) -> None:
     monkeypatch.setenv(variable, "1000")
     monkeypatch.setenv(variable.removesuffix("_MS"), "1s")
-    with pytest.raises((Invalid, ConfigurationError), match=f"{variable} and {variable.removesuffix('_MS')}"):
+    with pytest.raises(ConfigurationError, match=f"{variable} and {variable.removesuffix('_MS')}"):
         RabbitMQConfig.from_env()
+
+
+@pytest.mark.parametrize(
+    "variable",
+    [
+        "SNODRA_RABBITMQ_OFFSET_STORE_INTERVAL_MS",
+        "SNODRA_RABBITMQ_CONFIRM_TIMEOUT_MS",
+        "SNODRA_RABBITMQ_REQUEST_TIMEOUT_MS",
+        "SNODRA_RABBITMQ_STATUS_REFRESH_MS",
+        "SNODRA_RABBITMQ_MANAGEMENT_TIMEOUT_MS",
+    ],
+)
+def test_a_zero_duration_in_its_unit_form_names_that_variable_and_its_raw_value(
+    monkeypatch: pytest.MonkeyPatch, variable: str
+) -> None:
+    unit = variable.removesuffix("_MS")
+    monkeypatch.setenv(unit, "0s")
+    with pytest.raises(ConfigurationError) as unit_error:
+        RabbitMQConfig.from_env()
+    assert f"{unit} must be positive, got 0s" in str(unit_error.value)
+    assert variable not in str(unit_error.value)
+    monkeypatch.delenv(unit)
+    monkeypatch.setenv(variable, "0")
+    with pytest.raises(ConfigurationError) as ms_error:
+        RabbitMQConfig.from_env()
+    assert f"{variable} must be positive, got 0" in str(ms_error.value)
+
+
+@pytest.mark.parametrize("blank", ["", "  ", "\n"])
+def test_a_blank_password_is_unset_and_the_default_applies(monkeypatch: pytest.MonkeyPatch, blank: str) -> None:
+    monkeypatch.setenv("SNODRA_RABBITMQ_PASSWORD", blank)
+    monkeypatch.setenv("SNODRA_RABBITMQ_MANAGEMENT_PASSWORD", blank)
+    config = RabbitMQConfig.from_env()
+    assert config.password == "guest"
+    assert config.management_password is None
+    assert config.management_password_value == "guest"
+
+
+def test_surrounding_whitespace_is_trimmed_from_the_password_variables(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SNODRA_RABBITMQ_PASSWORD", "  stream-secret  ")
+    monkeypatch.setenv("SNODRA_RABBITMQ_MANAGEMENT_PASSWORD", "  management-secret  ")
+    config = RabbitMQConfig.from_env()
+    assert config.password == "stream-secret"
+    assert config.management_password == "management-secret"
 
 
 @pytest.mark.parametrize("variable", ["SNODRA_RABBITMQ_TLS", "SNODRA_RABBITMQ_LOAD_BALANCER"])

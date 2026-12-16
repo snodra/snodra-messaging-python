@@ -232,9 +232,9 @@ class RabbitMQConfig:
     def __post_init__(self) -> None:
         self.hosts = tuple(host.strip() for host in self.hosts if host.strip())
         if not self.hosts:
-            raise Invalid("the RabbitMQ hosts are empty")
+            raise ConfigurationError("the RabbitMQ hosts are empty")
         if not 0 <= self.port <= 65535:
-            raise Invalid(f"the RabbitMQ port must be 0 to 65535, got {self.port}")
+            raise ConfigurationError(f"the RabbitMQ port must be 0 to 65535, got {self.port}")
         if not self.virtual_host:
             self.virtual_host = "/"
         self.password_file = _blank_none(self.password_file)
@@ -242,7 +242,7 @@ class RabbitMQConfig:
         self.management_password_file = _blank_none(self.management_password_file)
         self.management_ca_file = _blank_none(self.management_ca_file)
         if self.tls and self.tls_ca_file is None:
-            raise Invalid(
+            raise ConfigurationError(
                 f"RabbitMQ TLS ({TLS_VARIABLE}) needs tls_ca_file ({TLS_CA_FILE_VARIABLE}): the nodes are verified "
                 "against it, never trusted unverified"
             )
@@ -251,35 +251,36 @@ class RabbitMQConfig:
             if self.management_url is not None:
                 _check_management_url(self.management_url)
         if self.management_timeout <= 0:
-            raise Invalid(
+            raise ConfigurationError(
                 f"the management timeout ({MANAGEMENT_TIMEOUT_VARIABLE}) must be positive, "
                 f"got {self.management_timeout}"
             )
         if self.confirm_timeout <= 0:
-            raise Invalid(
+            raise ConfigurationError(
                 f"the confirm timeout ({CONFIRM_TIMEOUT_VARIABLE}) must be positive, got {self.confirm_timeout}"
             )
         if self.request_timeout <= 0:
-            raise Invalid(
-                f"the request timeout ({REQUEST_TIMEOUT_VARIABLE}) must be positive, "
-                f"got {self.request_timeout}"
+            raise ConfigurationError(
+                f"the request timeout ({REQUEST_TIMEOUT_VARIABLE}) must be positive, got {self.request_timeout}"
             )
         if self.offset_store_messages < 1:
-            raise Invalid(
+            raise ConfigurationError(
                 f"the offset store messages ({OFFSET_STORE_MESSAGES_VARIABLE}) must be at least 1, "
                 f"got {self.offset_store_messages}"
             )
         if self.offset_store_interval <= 0:
-            raise Invalid(
+            raise ConfigurationError(
                 f"the offset store interval ({OFFSET_STORE_INTERVAL_VARIABLE}) must be positive, "
                 f"got {self.offset_store_interval}"
             )
         if self.status_refresh <= 0:
-            raise Invalid(f"the status refresh ({STATUS_REFRESH_VARIABLE}) must be positive, got {self.status_refresh}")
+            raise ConfigurationError(
+                f"the status refresh ({STATUS_REFRESH_VARIABLE}) must be positive, got {self.status_refresh}"
+            )
         if self.frame_max < 1:
-            raise Invalid(f"the frame max must be at least 1, got {self.frame_max}")
+            raise ConfigurationError(f"the frame max must be at least 1, got {self.frame_max}")
         if self.heartbeat < 0:
-            raise Invalid(f"the heartbeat must not be negative, got {self.heartbeat}")
+            raise ConfigurationError(f"the heartbeat must not be negative, got {self.heartbeat}")
 
     def __repr__(self) -> str:
         shown = ", ".join(
@@ -325,17 +326,14 @@ class RabbitMQConfig:
         (``SNODRA_RABBITMQ_CONFIRM_TIMEOUT=30s``), ``SNODRA_RABBITMQ_MANAGEMENT_URL`` (no default: without it the store
         declares no ``replay``) and the management API's ``SNODRA_RABBITMQ_MANAGEMENT_USERNAME``, ``_PASSWORD``,
         ``_PASSWORD_FILE`` and ``_CA_FILE``. A blank variable is unset; a boolean is true/false, on/off, yes/no or 1/0
-        in any case. A value that does not read raises :class:`~snodra.Invalid` naming its variable."""
-        try:
-            return cls._from_env(os.environ)
-        except ConfigurationError as error:
-            raise Invalid(str(error)) from None
+        in any case. A value that does not read raises :class:`~snodra.ConfigurationError` naming its variable."""
+        return cls._from_env(os.environ)
 
     @classmethod
     def _from_env(cls, environ: Mapping[str, str]) -> RabbitMQConfig:
         hosts = tuple(part.strip() for part in environ.get(HOSTS_VARIABLE, "").split(",") if part.strip())
         port = env.integer(environ, PORT_VARIABLE, minimum=1, maximum=65535) or 0
-        password = environ.get(PASSWORD_VARIABLE)
+        password = env.value(environ, PASSWORD_VARIABLE)
         bounds: dict[str, Any] = {}
         if (n := env.integer(environ, OFFSET_STORE_MESSAGES_VARIABLE, minimum=1)) is not None:
             bounds["offset_store_messages"] = n
@@ -346,10 +344,10 @@ class RabbitMQConfig:
             ("status_refresh", STATUS_REFRESH_VARIABLE),
             ("management_timeout", MANAGEMENT_TIMEOUT_VARIABLE),
         ):
-            if (d := env.duration(environ, variable)) is not None:
-                if d <= 0:
-                    raise Invalid(f"{variable} must be positive, got 0")
-                bounds[name] = d
+            if (d := env.read_duration(environ, variable)) is not None:
+                if d.seconds <= 0:
+                    raise ConfigurationError(f"{d.variable} must be positive, got {d.text}")
+                bounds[name] = d.seconds
         for name, variable in (("tls", TLS_VARIABLE), ("load_balancer", LOAD_BALANCER_VARIABLE)):
             if (flag := env.flag(environ, variable)) is not None:
                 bounds[name] = flag
@@ -358,12 +356,12 @@ class RabbitMQConfig:
             port=port,
             virtual_host=env.value(environ, VIRTUAL_HOST_VARIABLE) or "/",
             username=env.value(environ, USERNAME_VARIABLE) or "guest",
-            password="guest" if password is None else password,
+            password=password or "guest",
             password_file=env.value(environ, PASSWORD_FILE_VARIABLE),
             tls_ca_file=env.value(environ, TLS_CA_FILE_VARIABLE),
             management_url=env.value(environ, MANAGEMENT_URL_VARIABLE),
             management_username=env.value(environ, MANAGEMENT_USERNAME_VARIABLE),
-            management_password=environ.get(MANAGEMENT_PASSWORD_VARIABLE) or None,
+            management_password=env.value(environ, MANAGEMENT_PASSWORD_VARIABLE),
             management_password_file=env.value(environ, MANAGEMENT_PASSWORD_FILE_VARIABLE),
             management_ca_file=env.value(environ, MANAGEMENT_CA_FILE_VARIABLE),
             **bounds,
@@ -400,14 +398,16 @@ def _check_management_url(url: str) -> None:
         host = parsed.hostname
         _ = parsed.port
     except ValueError:
-        raise Invalid(f"the management URL ({MANAGEMENT_URL_VARIABLE}) must be http(s)://host:port") from None
+        raise ConfigurationError(
+            f"the management URL ({MANAGEMENT_URL_VARIABLE}) must be http(s)://host:port"
+        ) from None
     if "@" in parsed.netloc or "@" in url.split("/", 3)[0]:
-        raise Invalid(
+        raise ConfigurationError(
             f"the management URL ({MANAGEMENT_URL_VARIABLE}) must not carry credentials: set management_username "
             "and management_password (SNODRA_RABBITMQ_MANAGEMENT_USERNAME, SNODRA_RABBITMQ_MANAGEMENT_PASSWORD)"
         )
     if parsed.scheme not in ("http", "https") or not host:
-        raise Invalid(f"the management URL ({MANAGEMENT_URL_VARIABLE}) must be http(s)://host:port")
+        raise ConfigurationError(f"the management URL ({MANAGEMENT_URL_VARIABLE}) must be http(s)://host:port")
 
 
 def _blank_none(value: str | None) -> str | None:
@@ -415,28 +415,28 @@ def _blank_none(value: str | None) -> str | None:
 
 
 def _ca_context(ca_file: str | None, variable: str) -> ssl.SSLContext:
-    """A client context (TLS 1.2 or later) verifying against ``ca_file``; :class:`~snodra.Invalid` naming the setting
-    for a file that is not a readable PEM bundle."""
+    """A client context (TLS 1.2 or later) verifying against ``ca_file``; :class:`~snodra.ConfigurationError` naming
+    the setting for a file that is not a readable PEM bundle."""
     try:
         context = ssl.create_default_context(cafile=ca_file)
     except (OSError, ssl.SSLError) as error:
-        raise Invalid(f"{variable} {ca_file} cannot be used as a CA: {error}") from None
+        raise ConfigurationError(f"{variable} {ca_file} cannot be used as a CA: {error}") from None
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     return context
 
 
 def _secret(value: str, file: str | None, variable: str) -> str:
     """``file``'s content trimmed at both ends when it is set, else ``value``. A file that cannot be read, is not UTF-8
-    or is empty raises :class:`~snodra.Invalid` naming the setting and the file, never its content."""
+    or is empty raises :class:`~snodra.ConfigurationError` naming the setting and the file, never its content."""
     if file is None:
         return value
     try:
         with open(file, encoding="utf-8") as handle:
             content = handle.read().strip()
     except (OSError, UnicodeDecodeError) as error:
-        raise Invalid(f"{variable} {file} cannot be read: {type(error).__name__}") from None
+        raise ConfigurationError(f"{variable} {file} cannot be read: {type(error).__name__}") from None
     if not content:
-        raise Invalid(f"{variable} {file} is empty: it must hold the password")
+        raise ConfigurationError(f"{variable} {file} is empty: it must hold the password")
     return content
 
 
