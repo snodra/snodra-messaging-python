@@ -325,7 +325,7 @@ library does there. Where an entry is settled, its behaviour is this library's r
   line 98, lines 455-472; the default five is `SnodraMessagingProperties.kt:314`); the Rust consumer does the same with
   its own constant.
 - **This library:** `snodra/_consumer.py` (`EventConsumer._handle`) and `snodra/_settings.py`
-  (`consumer_max_attempts`, `SNODRA_CONSUMER_MAX_ATTEMPTS`, five by default; `Timings.event_handler_backoff`, 1 s).
+  (`consumer_max_attempts`, `SNODRA_EVENTS_CONSUMER_MAX_ATTEMPTS`, five by default; `Timings.event_handler_backoff`, 1 s).
   Each attempt runs the stage-1 marker and the handlers in one transaction, so a failed attempt commits nothing (no
   marker, no published event), and then, in the `default` processor, the saga stage (level 4), also after stage 1
   failed. After the last attempt the record is logged at error, without its payload, and acknowledged as the level-2
@@ -728,7 +728,7 @@ library does there. Where an entry is settled, its behaviour is this library's r
 - **Question:** should subscribe wait for the source (making the 10 s first-assignment promise unprovable for a source
   that never appears), or refuse it as this library does?
 
-### SG-43: an explicit `processor="default"`
+### SG-43: an explicit `processing_group="default"`
 
 - **Specification:** [protocol.md, Processor status](https://snodra.damoreira.com/docs/library-authors/protocol/#processor-status)
   says the name is "`default` for the handlers without a processing group, else the group name
@@ -740,7 +740,7 @@ library does there. Where an entry is settled, its behaviour is this library's r
   the error built at `.../handler/HandlerRegistry.kt:110`); Rust's `event_in` refuses it
   (`snodra-messaging-rs@4d63802:src/processors/mod.rs:83`). Both have a separate `event()`/bare annotation for the
   unnamed processor.
-- **This library:** `App.event_handler(processor="default")` registers in `default`, exactly as omitting the parameter
+- **This library:** `App.event_handler(processing_group="default")` registers in `default`, exactly as omitting the parameter
   does; `tests/test_processors.py::test_the_processor_name_is_checked_and_default_is_the_unnamed_one` pins it. Every
   other name is checked against the pattern and the 48-character bound.
 - **Question:** should Python take a sentinel (or a separate `default_processor=True`) so that an explicit `default` is
