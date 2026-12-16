@@ -42,7 +42,7 @@ created after the source started goes unread."""
 
 FIXED_OPTIONS: Final = frozenset(
     {
-        *KafkaConfig().consumer_settings("snodra").keys(),
+        *KafkaConfig()._consumer_fixed("snodra").keys(),
         "group_id",
         "metadata_max_age_ms",
         "key_deserializer",
@@ -70,7 +70,7 @@ class ExternalSourceConfig:
     - ``topic`` (required);
     - ``group_id``, the consumer group (``None``: ``<service>.external.<name>``);
     - ``bootstrap_servers``, the partner's cluster (``None``: the given :class:`KafkaConfig`'s, by default
-      ``SNODRA_KAFKA_BOOTSTRAP``);
+      ``SNODRA_KAFKA_BOOTSTRAP_SERVERS``);
     - ``auto_offset_reset``, where a group with no committed offset starts: ``earliest`` (every record the topic still
       has) or ``latest`` (only the records produced after it joined). A group that committed resumes after its offset;
     - ``metadata_max_age_ms``, how often the consumer refreshes the cluster's metadata: a topic created after the
@@ -153,10 +153,11 @@ class KafkaExternalSource:
     :class:`snodra.ExternalSourceProvider`.
 
     ``kafka`` is the client configuration (the event store's, :meth:`KafkaConfig.from_env` by default); the source
-    takes it with ``config.bootstrap_servers`` over its servers when that is set, and ``config.consumer_options`` on
-    top. Every :meth:`subscribe` joins the group with one consumer of its own: ``config.auto_offset_reset``
-    (``earliest`` by default) for a new group, no auto-commit, the classic group protocol with the ``range`` assignor,
-    as the event store's subscriptions.
+    takes its servers (``config.bootstrap_servers`` over them when that is set) and its timeouts and poll bounds, never
+    its security settings or client options: the partner's cluster is reached with ``config.consumer_options`` on top.
+    Every :meth:`subscribe` joins the group with one consumer of its own: ``config.auto_offset_reset`` (``earliest`` by
+    default) for a new group, no auto-commit, the classic group protocol with the ``range`` assignor, as the event
+    store's subscriptions.
 
     It never creates the partner's topic, whatever the partner's broker allows (see the module). A topic that does not
     exist yet is read once it exists, found within ``config.metadata_max_age_ms``.
@@ -172,7 +173,21 @@ class KafkaExternalSource:
             raise Invalid("an external Kafka source needs a name")
         if not service.strip():
             raise Invalid(f"the external Kafka source {name!r} needs the service's name for its consumer group")
-        base = kafka if kafka is not None else KafkaConfig.from_env()
+        own = kafka if kafka is not None else KafkaConfig.from_env()
+        # The partner's security is the source's consumer_options: the service's own subset and pass-through are not
+        # taken over, as in every official library.
+        base = replace(
+            own,
+            security_protocol=None,
+            sasl_mechanism=None,
+            sasl_username=None,
+            sasl_password=None,
+            sasl_password_file=None,
+            tls_ca_file=None,
+            tls_client_cert_file=None,
+            tls_client_key_file=None,
+            client_options={},
+        )
         self._name = name
         self._topic = config.topic
         self._group = config.group_id if config.group_id is not None else f"{service}.external.{name}"

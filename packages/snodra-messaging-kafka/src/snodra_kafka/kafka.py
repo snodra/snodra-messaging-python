@@ -35,14 +35,17 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import logging
 import os
 import random
+import ssl
 from collections import deque
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field, fields
 from functools import cmp_to_key
+from types import MappingProxyType
 from typing import Any, Final
 
 from aiokafka import AIOKafkaConsumer, AIOKafkaProducer
@@ -71,6 +74,7 @@ from aiokafka.errors import (
     UnknownMemberIdError,
     UnsupportedForMessageFormatError,
 )
+from aiokafka.helpers import create_ssl_context
 from aiokafka.structs import ConsumerRecord, TopicPartition
 from snodra import (
     Assigned,
@@ -94,6 +98,7 @@ from snodra import (
     SubscriptionEvent,
     SubscriptionSpec,
     Timestamp,
+    env,
     segment_order,
 )
 
@@ -113,11 +118,69 @@ log = logging.getLogger(__name__)
 NAME: Final = "kafka"
 """The name this add-on reports as the processors' event store."""
 
-DEFAULT_BOOTSTRAP: Final = "kafka:19092"
+DEFAULT_BOOTSTRAP: Final = "broker:19092"
 """The bootstrap servers when none are configured."""
 
-BOOTSTRAP_VARIABLE: Final = "SNODRA_KAFKA_BOOTSTRAP"
+BOOTSTRAP_VARIABLE: Final = "SNODRA_KAFKA_BOOTSTRAP_SERVERS"
 """The environment variable that carries the bootstrap servers."""
+
+SECURITY_PROTOCOLS: Final = ("PLAINTEXT", "SSL", "SASL_PLAINTEXT", "SASL_SSL")
+"""The values of ``SNODRA_KAFKA_SECURITY_PROTOCOL``."""
+
+SASL_MECHANISMS: Final = ("PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512")
+"""The values of ``SNODRA_KAFKA_SASL_MECHANISM``."""
+
+_PROTOCOL: Final = "SNODRA_KAFKA_SECURITY_PROTOCOL"
+_MECHANISM: Final = "SNODRA_KAFKA_SASL_MECHANISM"
+_USERNAME: Final = "SNODRA_KAFKA_SASL_USERNAME"
+_PASSWORD: Final = "SNODRA_KAFKA_SASL_PASSWORD"
+_PASSWORD_FILE: Final = "SNODRA_KAFKA_SASL_PASSWORD_FILE"
+_CA: Final = "SNODRA_KAFKA_TLS_CA_FILE"
+_CERT: Final = "SNODRA_KAFKA_TLS_CLIENT_CERT_FILE"
+_KEY: Final = "SNODRA_KAFKA_TLS_CLIENT_KEY_FILE"
+_ADMIN_TIMEOUT: Final = "SNODRA_KAFKA_ADMIN_TIMEOUT_MS"
+_STATUS_REFRESH: Final = "SNODRA_KAFKA_STATUS_REFRESH_MS"
+_MAX_POLL_RECORDS: Final = "SNODRA_KAFKA_MAX_POLL_RECORDS"
+
+_OLD_VARIABLES: Final = (env.Rename("SNODRA_KAFKA_BOOTSTRAP", BOOTSTRAP_VARIABLE),)
+
+_SUBSET_FIELDS: Final = (
+    ("security_protocol", _PROTOCOL),
+    ("sasl_mechanism", _MECHANISM),
+    ("sasl_username", _USERNAME),
+    ("sasl_password", _PASSWORD),
+    ("sasl_password_file", _PASSWORD_FILE),
+    ("tls_ca_file", _CA),
+    ("tls_client_cert_file", _CERT),
+    ("tls_client_key_file", _KEY),
+)
+"""The shared security subset: :class:`KafkaConfig` field, variable."""
+
+_CLIENT_KEYS: Final = {
+    "security_protocol": ("security_protocol",),
+    "sasl_mechanism": ("sasl_mechanism",),
+    "sasl_username": ("sasl_plain_username",),
+    "sasl_password": ("sasl_plain_password",),
+    "sasl_password_file": ("sasl_plain_password",),
+    "tls_ca_file": ("ssl_context",),
+    "tls_client_cert_file": ("ssl_context",),
+    "tls_client_key_file": ("ssl_context",),
+}
+"""The aiokafka arguments each subset field covers: one of them in ``client_options`` too is a clash."""
+
+_CLIENT_PARAMETERS: Final = {
+    name: frozenset(
+        p
+        for p, parameter in inspect.signature(client.__init__).parameters.items()
+        if parameter.kind is inspect.Parameter.KEYWORD_ONLY
+    )
+    for name, client in (
+        ("producer", AIOKafkaProducer),
+        ("consumer", AIOKafkaConsumer),
+        ("admin", AIOKafkaAdminClient),
+    )
+}
+"""The keyword arguments each aiokafka client takes."""
 
 _TOPIC_NAME_MAX: Final = 249
 """The longest Kafka topic name."""
@@ -170,12 +233,27 @@ _PERMANENT_PUBLISH_ERRORS: Final[tuple[type[BaseException], ...]] = (
 class KafkaConfig:
     """How the store reaches Kafka, and the add-on's own bounds.
 
-    ``bootstrap_servers`` is a ``host:port`` list; :meth:`from_env` reads it from
-    ``SNODRA_KAFKA_BOOTSTRAP``. ``request_timeout_ms`` bounds one broker request; ``session_timeout_ms``
-    bounds how long a crashed instance stays a group member; ``status_refresh`` is how often a
-    subscription refreshes the committed offsets and end offsets that :meth:`segments` reports, in
-    seconds; ``max_poll_records`` is the most records one poll returns; ``admin_timeout`` bounds one
-    reset call, in seconds.
+    :meth:`from_env` reads the shared variables
+    (https://snodra.damoreira.com/docs/library-authors/configuration/#kafka-add-on): ``bootstrap_servers``
+    (``SNODRA_KAFKA_BOOTSTRAP_SERVERS``, a ``host:port`` list, ``broker:19092`` by default), ``admin_timeout`` (the
+    most one admin call, commit or offset read waits, seconds; ``SNODRA_KAFKA_ADMIN_TIMEOUT_MS``, 10 s),
+    ``status_refresh`` (how often a subscription refreshes the end offsets its lag is counted against, seconds;
+    ``SNODRA_KAFKA_STATUS_REFRESH_MS``, 1 s) and ``max_poll_records`` (``SNODRA_KAFKA_MAX_POLL_RECORDS``, 100).
+
+    The shared security subset sets aiokafka's arguments of every client the store makes: ``security_protocol``
+    (``SNODRA_KAFKA_SECURITY_PROTOCOL``: ``PLAINTEXT``, ``SSL``, ``SASL_PLAINTEXT`` or ``SASL_SSL``), ``sasl_mechanism``
+    (``SNODRA_KAFKA_SASL_MECHANISM``: ``PLAIN``, ``SCRAM-SHA-256`` or ``SCRAM-SHA-512``), ``sasl_username`` and
+    ``sasl_password`` or ``sasl_password_file`` (``SNODRA_KAFKA_SASL_*``; the file wins and is read trimmed), and the
+    PEM files ``tls_ca_file``, ``tls_client_cert_file`` and ``tls_client_key_file`` (``SNODRA_KAFKA_TLS_*``), built
+    into one ``ssl_context``. The subset has no defaults: what is unset sets nothing. A user needs a password, the
+    mechanism, and a password needs the user; a certificate needs its key and the reverse. Without a protocol, the TLS
+    files ask for TLS and a user for SASL; a protocol the other settings contradict is refused.
+
+    ``client_options`` is the pass-through: any other aiokafka keyword argument of the producer, the consumer or the
+    admin client, each given to the clients that take it. An option no client takes, one the store sets itself, or one
+    a subset setting covers (``ssl_context`` for the TLS files, ``sasl_plain_username`` for the user, ...) is refused,
+    naming both. ``client_id``, ``request_timeout_ms`` and ``session_timeout_ms`` are this library's own options. A
+    printed config shows no password and no option value. Every refusal is :class:`~snodra.Invalid`.
     """
 
     bootstrap_servers: str = DEFAULT_BOOTSTRAP
@@ -185,6 +263,15 @@ class KafkaConfig:
     max_poll_records: int = 100
     status_refresh: float = 1.0
     admin_timeout: float = 10.0
+    security_protocol: str | None = None
+    sasl_mechanism: str | None = None
+    sasl_username: str | None = None
+    sasl_password: str | None = None
+    sasl_password_file: str | None = None
+    tls_ca_file: str | None = None
+    tls_client_cert_file: str | None = None
+    tls_client_key_file: str | None = None
+    client_options: Mapping[str, Any] = field(default_factory=dict, hash=False)
 
     def __post_init__(self) -> None:
         if not self.bootstrap_servers.strip():
@@ -209,21 +296,190 @@ class KafkaConfig:
                 f"({self.session_timeout_ms} ms)"
             )
         if self.max_poll_records < 1:
-            raise Invalid(f"the Kafka max poll records must be at least 1, got {self.max_poll_records}")
+            raise Invalid(
+                f"the Kafka max poll records ({_MAX_POLL_RECORDS}) must be at least 1, got {self.max_poll_records}"
+            )
         if self.status_refresh <= 0:
-            raise Invalid(f"the Kafka status refresh must be positive, got {self.status_refresh}")
+            raise Invalid(f"the Kafka status refresh ({_STATUS_REFRESH}) must be positive, got {self.status_refresh}")
         if self.admin_timeout <= 0:
-            raise Invalid(f"the Kafka admin timeout must be positive, got {self.admin_timeout}")
+            raise Invalid(f"the Kafka admin timeout ({_ADMIN_TIMEOUT}) must be positive, got {self.admin_timeout}")
+        for name, _ in _SUBSET_FIELDS:
+            value = getattr(self, name)
+            if value is not None and not value.strip():
+                object.__setattr__(self, name, None)
+            elif value is not None and name != "sasl_password":
+                object.__setattr__(self, name, value.strip())
+        if self.security_protocol is not None:
+            object.__setattr__(self, "security_protocol", self.security_protocol.upper())
+            if self.security_protocol not in SECURITY_PROTOCOLS:
+                raise Invalid(f"{_PROTOCOL} is {self.security_protocol!r}: one of {', '.join(SECURITY_PROTOCOLS)}")
+        if self.sasl_mechanism is not None:
+            object.__setattr__(self, "sasl_mechanism", self.sasl_mechanism.upper())
+            if self.sasl_mechanism not in SASL_MECHANISMS:
+                raise Invalid(f"{_MECHANISM} is {self.sasl_mechanism!r}: one of {', '.join(SASL_MECHANISMS)}")
+        self._check_pairs()
+        object.__setattr__(self, "client_options", MappingProxyType(dict(self.client_options)))
+        self._check_client_options()
+        self._check_protocol()
+
+    def _check_pairs(self) -> None:
+        user = self.sasl_username is not None
+        password = self.sasl_password is not None or self.sasl_password_file is not None
+        if user and not password:
+            raise Invalid(
+                f"{_USERNAME} is set but neither {_PASSWORD} nor {_PASSWORD_FILE} is: a SASL user needs its password"
+            )
+        if password and not user:
+            which = _PASSWORD_FILE if self.sasl_password is None else _PASSWORD
+            raise Invalid(f"{which} is set but {_USERNAME} is not: a SASL password needs its user")
+        if user and self.sasl_mechanism is None:
+            raise Invalid(
+                f"{_USERNAME} is set but {_MECHANISM} is not: name the mechanism ({', '.join(SASL_MECHANISMS)})"
+            )
+        if self.tls_client_cert_file is not None and self.tls_client_key_file is None:
+            raise Invalid(f"{_CERT} is set but {_KEY} is not: a client certificate needs its key")
+        if self.tls_client_key_file is not None and self.tls_client_cert_file is None:
+            raise Invalid(f"{_KEY} is set but {_CERT} is not: a client key needs its certificate")
+
+    def _check_client_options(self) -> None:
+        fixed = set(self._fixed_settings())
+        every = frozenset().union(*_CLIENT_PARAMETERS.values())
+        clashes: list[str] = []
+        for key in self.client_options:
+            if key in fixed or key in ("group_id", "loop"):
+                raise Invalid(f"the Kafka client option {key!r} cannot be set: the store sets it")
+            if key not in every:
+                raise Invalid(f"the Kafka client option {key!r} is not an option of any aiokafka client")
+            for name, variable in _SUBSET_FIELDS:
+                if getattr(self, name) is not None and key in _CLIENT_KEYS[name]:
+                    clashes.append(f"{variable} and the client option {key} are both set")
+        if clashes:
+            raise Invalid("; ".join(dict.fromkeys(clashes)) + ": set each client setting once")
+
+    def _check_protocol(self) -> None:
+        protocol = self.security_protocol
+        if protocol is None:
+            return
+        tls_files = self.tls_ca_file is not None or self.tls_client_cert_file is not None
+        if tls_files and protocol not in ("SSL", "SASL_SSL"):
+            raise Invalid(f"{_PROTOCOL}={protocol} has no TLS, but {_CA} or {_CERT} is set")
+        if self.sasl_username is not None and not protocol.startswith("SASL_"):
+            raise Invalid(f"{_PROTOCOL}={protocol} has no SASL, but {_USERNAME} is set")
+
+    def __repr__(self) -> str:
+        shown = []
+        for f in fields(self):
+            value = getattr(self, f.name)
+            if f.name == "sasl_password" and value is not None:
+                shown.append("sasl_password=<hidden>")
+            elif f.name == "client_options":
+                shown.append(f"client_options={sorted(value)!r}")
+            else:
+                shown.append(f"{f.name}={value!r}")
+        return f"KafkaConfig({', '.join(shown)})"
 
     @classmethod
-    def from_env(cls) -> KafkaConfig:
-        """The configuration from the environment: ``SNODRA_KAFKA_BOOTSTRAP`` (default
-        ``kafka:19092``); the other fields keep their defaults."""
-        bootstrap = os.getenv(BOOTSTRAP_VARIABLE, "").strip()
-        return cls(bootstrap_servers=bootstrap or DEFAULT_BOOTSTRAP)
+    def from_env(cls, environ: Mapping[str, str] | None = None, **overrides: Any) -> KafkaConfig:
+        """The configuration from the shared variables of ``environ`` (the process environment by default):
+        ``SNODRA_KAFKA_BOOTSTRAP_SERVERS``, the security subset ``SNODRA_KAFKA_SECURITY_PROTOCOL``,
+        ``SNODRA_KAFKA_SASL_*`` and ``SNODRA_KAFKA_TLS_*``, ``SNODRA_KAFKA_ADMIN_TIMEOUT_MS``,
+        ``SNODRA_KAFKA_STATUS_REFRESH_MS`` (both also in their unit form) and ``SNODRA_KAFKA_MAX_POLL_RECORDS``.
+        ``overrides`` (fields, ``client_options`` included) win over the environment. A blank variable is unset; the old
+        ``SNODRA_KAFKA_BOOTSTRAP`` is refused naming its replacement; a value that does not read fails naming its
+        variable."""
+        environ = os.environ if environ is None else environ
+        env.refuse_old_names(environ, _OLD_VARIABLES)
+        values: dict[str, Any] = {}
+        if (v := env.value(environ, BOOTSTRAP_VARIABLE)) is not None:
+            values["bootstrap_servers"] = v
+        for name, variable in _SUBSET_FIELDS:
+            text = env.value(environ, variable) if name != "sasl_password" else environ.get(variable, "") or None
+            if text is not None and text.strip():
+                values[name] = text
+        if (d := env.duration(environ, _ADMIN_TIMEOUT)) is not None:
+            values["admin_timeout"] = d
+        if (d := env.duration(environ, _STATUS_REFRESH)) is not None:
+            values["status_refresh"] = d
+        if (n := env.integer(environ, _MAX_POLL_RECORDS, minimum=1)) is not None:
+            values["max_poll_records"] = n
+        return cls(**(values | overrides))
 
-    def producer_settings(self) -> dict[str, Any]:
-        """The :class:`aiokafka.AIOKafkaProducer` settings the store fixes."""
+    def _protocol(self) -> str | None:
+        """The protocol the subset sets: its own, else what the TLS files and the user ask for; None when the subset
+        sets none (the client's default, or the pass-through's)."""
+        if self.security_protocol is not None:
+            return self.security_protocol
+        if "security_protocol" in self.client_options:
+            return None
+        tls = self.tls_ca_file is not None or self.tls_client_cert_file is not None
+        sasl = self.sasl_username is not None
+        if tls and sasl:
+            return "SASL_SSL"
+        if tls:
+            return "SSL"
+        if sasl:
+            return "SASL_PLAINTEXT"
+        return None
+
+    def security_settings(self) -> dict[str, Any]:
+        """The aiokafka arguments of the security subset: the files are read here (the password file trimmed, the PEM
+        files into one ``ssl_context``), so one that cannot be used is :class:`~snodra.Invalid` naming its variable."""
+        out: dict[str, Any] = {}
+        protocol = self._protocol()
+        if protocol is not None:
+            out["security_protocol"] = protocol
+        if self.sasl_mechanism is not None:
+            out["sasl_mechanism"] = self.sasl_mechanism
+        if self.sasl_username is not None:
+            out["sasl_plain_username"] = self.sasl_username
+            out["sasl_plain_password"] = self._password()
+        if self.tls_ca_file is not None or self.tls_client_cert_file is not None:
+            out["ssl_context"] = self._ssl_context()
+        return out
+
+    def _password(self) -> str:
+        path = self.sasl_password_file
+        if path is None:
+            return self.sasl_password or ""
+        try:
+            with open(path, encoding="utf-8") as handle:
+                content = handle.read().strip()
+        except (OSError, UnicodeDecodeError) as error:
+            raise Invalid(f"{_PASSWORD_FILE} {path} cannot be read: {type(error).__name__}") from None
+        if not content:
+            raise Invalid(f"{_PASSWORD_FILE} {path} is empty: it must hold the password")
+        return content
+
+    def _ssl_context(self) -> ssl.SSLContext:
+        try:
+            context: ssl.SSLContext = create_ssl_context(cafile=self.tls_ca_file)
+        except (OSError, ssl.SSLError) as error:
+            raise Invalid(f"{_CA} {self.tls_ca_file} cannot be used as a CA: {error}") from None
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        if self.tls_client_cert_file is not None:
+            try:
+                context.load_cert_chain(self.tls_client_cert_file, self.tls_client_key_file)
+            except (OSError, ssl.SSLError) as error:
+                raise Invalid(
+                    f"{_CERT} {self.tls_client_cert_file} and {_KEY} {self.tls_client_key_file} are not a certificate "
+                    f"and its key: {error}"
+                ) from None
+        return context
+
+    def _fixed_settings(self) -> dict[str, Any]:
+        """Every setting the store fixes on its clients."""
+        return (
+            self._producer_fixed()
+            | self._consumer_fixed("snodra")
+            | {"bootstrap_servers": self.bootstrap_servers, "client_id": "", "request_timeout_ms": 0}
+        )
+
+    def _with_options(self, client: str, settings: dict[str, Any]) -> dict[str, Any]:
+        taken = _CLIENT_PARAMETERS[client]
+        options = {key: value for key, value in self.client_options.items() if key in taken}
+        return settings | self.security_settings() | options
+
+    def _producer_fixed(self) -> dict[str, Any]:
         return {
             "bootstrap_servers": self.bootstrap_servers,
             "request_timeout_ms": self.request_timeout_ms,
@@ -233,8 +489,12 @@ class KafkaConfig:
             "partitioner": _partitioner,
         }
 
-    def consumer_settings(self, client_id: str) -> dict[str, Any]:
-        """The :class:`aiokafka.AIOKafkaConsumer` settings a subscription fixes."""
+    def producer_settings(self) -> dict[str, Any]:
+        """The :class:`aiokafka.AIOKafkaProducer` settings: the store's own, the security subset and the client
+        options the producer takes."""
+        return self._with_options("producer", self._producer_fixed())
+
+    def _consumer_fixed(self, client_id: str) -> dict[str, Any]:
         return {
             "bootstrap_servers": self.bootstrap_servers,
             "client_id": client_id,
@@ -252,13 +512,19 @@ class KafkaConfig:
             "partition_assignment_strategy": (RangePartitionAssignor,),
         }
 
+    def consumer_settings(self, client_id: str) -> dict[str, Any]:
+        """The :class:`aiokafka.AIOKafkaConsumer` settings a subscription uses: the store's own, the security subset
+        and the client options the consumer takes."""
+        return self._with_options("consumer", self._consumer_fixed(client_id))
+
     def admin_settings(self, client_id: str) -> dict[str, Any]:
-        """The :class:`aiokafka.admin.AIOKafkaAdminClient` settings the admin fixes."""
-        return {
+        """The :class:`aiokafka.admin.AIOKafkaAdminClient` settings the admin uses."""
+        fixed = {
             "bootstrap_servers": self.bootstrap_servers,
             "client_id": client_id,
             "request_timeout_ms": self.request_timeout_ms,
         }
+        return self._with_options("admin", fixed)
 
 
 def _partitioner(key: bytes | None, all_partitions: list[int], available: list[int]) -> int:
@@ -277,6 +543,7 @@ class KafkaEventStore:
 
     def __init__(self, config: KafkaConfig | None = None) -> None:
         self._config = config if config is not None else KafkaConfig.from_env()
+        self._config.security_settings()  # a file that cannot be used fails here, at startup
         self._producer: AIOKafkaProducer | None = None
         self._producer_lock = asyncio.Lock()
         self._closed = False
@@ -1122,6 +1389,8 @@ __all__ = [
     "CAPABILITIES",
     "DEFAULT_BOOTSTRAP",
     "NAME",
+    "SASL_MECHANISMS",
+    "SECURITY_PROTOCOLS",
     "KafkaAdmin",
     "KafkaConfig",
     "KafkaEventStore",

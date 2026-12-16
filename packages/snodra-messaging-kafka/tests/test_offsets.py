@@ -131,11 +131,11 @@ def test_the_store_declares_replay_lag_and_native_dead_letter_not_browse() -> No
 
 
 def test_the_configuration_defaults_and_comes_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("SNODRA_KAFKA_BOOTSTRAP", raising=False)
+    monkeypatch.delenv("SNODRA_KAFKA_BOOTSTRAP_SERVERS", raising=False)
     assert KafkaConfig.from_env().bootstrap_servers == DEFAULT_BOOTSTRAP
-    monkeypatch.setenv("SNODRA_KAFKA_BOOTSTRAP", " k1:9092,k2:9092 ")
+    monkeypatch.setenv("SNODRA_KAFKA_BOOTSTRAP_SERVERS", " k1:9092,k2:9092 ")
     assert KafkaConfig.from_env().bootstrap_servers == "k1:9092,k2:9092"
-    monkeypatch.setenv("SNODRA_KAFKA_BOOTSTRAP", "  ")
+    monkeypatch.setenv("SNODRA_KAFKA_BOOTSTRAP_SERVERS", "  ")
     assert KafkaConfig.from_env().bootstrap_servers == DEFAULT_BOOTSTRAP
 
 

@@ -81,7 +81,7 @@ def test_the_group_defaults_to_the_service_and_the_source_name() -> None:
 
 
 def test_the_bootstrap_servers_come_from_the_environment_without_a_config(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("SNODRA_KAFKA_BOOTSTRAP", "env-kafka:9092")
+    monkeypatch.setenv("SNODRA_KAFKA_BOOTSTRAP_SERVERS", "env-kafka:9092")
     source = KafkaExternalSource("printer", "orders-service", ExternalSourceConfig(topic="partner.printer"))
     assert source.config.bootstrap_servers == "env-kafka:9092"
 

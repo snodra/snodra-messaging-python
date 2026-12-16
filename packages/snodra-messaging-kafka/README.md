@@ -51,9 +51,22 @@ async def serve(store: snodra.MessageStore) -> None:
 
 ### Settings
 
-`KafkaConfig()` defaults to the bootstrap servers `kafka:19092`; `KafkaConfig.from_env()` reads
-`SNODRA_KAFKA_BOOTSTRAP` and falls back to that default. `client_id`, `request_timeout_ms`, `session_timeout_ms`,
-`max_poll_records`, `status_refresh` and `admin_timeout` are the add-on's own bounds.
+`KafkaConfig.from_env()` reads the variables every Snodra library shares
+([configuration](https://snodra.damoreira.com/docs/library-authors/configuration/#kafka-add-on)):
+
+- `SNODRA_KAFKA_BOOTSTRAP_SERVERS` (default `broker:19092`);
+- `SNODRA_KAFKA_ADMIN_TIMEOUT_MS` (10 s), `SNODRA_KAFKA_STATUS_REFRESH_MS` (1 s), each also in its unit form
+  (`SNODRA_KAFKA_ADMIN_TIMEOUT=20s`), and `SNODRA_KAFKA_MAX_POLL_RECORDS` (100);
+- the security of the service's own cluster: `SNODRA_KAFKA_SECURITY_PROTOCOL`, `SNODRA_KAFKA_SASL_MECHANISM`,
+  `SNODRA_KAFKA_SASL_USERNAME`, `SNODRA_KAFKA_SASL_PASSWORD` or `SNODRA_KAFKA_SASL_PASSWORD_FILE`, and the PEM files
+  `SNODRA_KAFKA_TLS_CA_FILE`, `SNODRA_KAFKA_TLS_CLIENT_CERT_FILE` and `SNODRA_KAFKA_TLS_CLIENT_KEY_FILE`, mapped onto
+  aiokafka's `security_protocol`, `sasl_*` and one `ssl_context`. They have no defaults; an incomplete pair (a user
+  without a password or a mechanism, a certificate without its key) is refused.
+
+The same fields can be set in code (`KafkaConfig(security_protocol="SASL_SSL", ...)`). `client_options` passes any
+other aiokafka keyword argument to the clients that take it; one that a shared setting covers, set both ways, is
+refused naming both. `client_id`, `request_timeout_ms` and `session_timeout_ms` are this add-on's own options. The old
+`SNODRA_KAFKA_BOOTSTRAP` is refused, naming its replacement.
 
 ### Guarantees
 
