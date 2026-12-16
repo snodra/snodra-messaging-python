@@ -43,6 +43,7 @@ from contextvars import Token
 from dataclasses import dataclass, field, fields
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
+from urllib.parse import unquote
 
 from bson import Int64
 from pymongo import AsyncMongoClient, IndexModel, ReturnDocument
@@ -54,6 +55,7 @@ from snodra import (
     RESET_KIND,
     AppendListener,
     Association,
+    ConfigurationError,
     Conflict,
     ControlOperation,
     DeadLetter,
@@ -89,6 +91,7 @@ from snodra import (
     bind_transaction,
     check_outbox_payload,
     current_transaction,
+    env,
     now_ms,
     unbind_transaction,
 )
@@ -124,12 +127,12 @@ COLLECTIONS: Final = (
 """The ten collections of the layout, in the layout's order."""
 
 DEFAULT_OUTBOX_RETENTION: Final = 7 * 86_400.0
-DEFAULT_PROCESSED_RETENTION: Final = 30 * 86_400.0
-DEFAULT_EXTERNAL_CALL_RETENTION: Final = 30 * 86_400.0
-DEFAULT_SAGA_ENDED_RETENTION: Final = 30 * 86_400.0
-DEFAULT_SAGA_DISPATCH_RETENTION: Final = 7 * 86_400.0
-DEFAULT_DEADLINE_RETENTION: Final = 7 * 86_400.0
-DEFAULT_FAILED_RETENTION: Final = 30 * 86_400.0
+DEFAULT_IDEMPOTENCY_RETENTION: Final = 30 * 86_400.0
+DEFAULT_EXTERNAL_CALLS_RETENTION: Final = 30 * 86_400.0
+DEFAULT_SAGAS_ENDED_RETENTION: Final = 30 * 86_400.0
+DEFAULT_SAGAS_DISPATCH_RETENTION: Final = 7 * 86_400.0
+DEFAULT_DEADLINES_RETENTION: Final = 7 * 86_400.0
+DEFAULT_SAGAS_FAILED_RETENTION: Final = 30 * 86_400.0
 """The layout's retention defaults, in seconds."""
 
 MAX_TTL_SECONDS: Final = 2**31 - 1
@@ -148,42 +151,40 @@ class MongoConfig:
 
     ``url`` is the MongoDB connection string (``mongodb://...`` or ``mongodb+srv://...``) and ``database`` the
     service's own database, which holds the shared collections. The URL is required unless the store is given a client
-    it already owns; the database is always required. The retentions are in seconds; a TTL index takes whole seconds,
-    so a fraction of one is floored.
-    """
+    it already owns; the database is always required (:meth:`from_env` takes the URI's when the variable is unset).
+    The retentions follow the shared names (``outbox_retention``, ``idempotency_retention``,
+    ``external_calls_retention``, ``sagas_ended_retention``, ``sagas_dispatch_retention``, ``sagas_failed_retention``,
+    ``deadlines_retention``); each becomes a TTL index, so it is at most 2^31-1 s. The retentions are in seconds; a TTL
+    index takes whole seconds, so a fraction of one is floored. """
 
     url: str = field(repr=False)
     database: str
     outbox_retention: float = DEFAULT_OUTBOX_RETENTION
-    processed_retention: float = DEFAULT_PROCESSED_RETENTION
-    external_call_retention: float = DEFAULT_EXTERNAL_CALL_RETENTION
-    saga_ended_retention: float = DEFAULT_SAGA_ENDED_RETENTION
-    saga_dispatch_retention: float = DEFAULT_SAGA_DISPATCH_RETENTION
-    deadline_retention: float = DEFAULT_DEADLINE_RETENTION
-    failed_retention: float = DEFAULT_FAILED_RETENTION
+    idempotency_retention: float = DEFAULT_IDEMPOTENCY_RETENTION
+    external_calls_retention: float = DEFAULT_EXTERNAL_CALLS_RETENTION
+    sagas_ended_retention: float = DEFAULT_SAGAS_ENDED_RETENTION
+    sagas_dispatch_retention: float = DEFAULT_SAGAS_DISPATCH_RETENTION
+    deadlines_retention: float = DEFAULT_DEADLINES_RETENTION
+    sagas_failed_retention: float = DEFAULT_SAGAS_FAILED_RETENTION
 
     def __post_init__(self) -> None:
         url = self.url.strip()
         database = self.database.strip()
         if not database:
             raise ValueError(
-                "the MongoDB message store needs a database (MongoConfig.database, SNODRA_STORE_MONGO_DATABASE)"
+                "the MongoDB message store needs a database (MongoConfig.database, SNODRA_STORE_MONGO_DATABASE, or the "
+                "database SNODRA_STORE_MONGO_URI names)"
             )
-        for name in (
-            "outbox_retention",
-            "processed_retention",
-            "external_call_retention",
-            "saga_ended_retention",
-            "saga_dispatch_retention",
-            "deadline_retention",
-            "failed_retention",
-        ):
+        for name, variable in RETENTION_VARIABLES:
             value = getattr(self, name)
             if not math.isfinite(value) or value <= 0:
-                raise ValueError(f"the MongoDB message store needs a finite, positive {name}, has {value!r}")
+                raise ValueError(
+                    f"the MongoDB message store needs a finite, positive {name} ({variable}), has {value!r}"
+                )
             if math.floor(value) > MAX_TTL_SECONDS:
                 raise ValueError(
-                    f"the MongoDB message store needs a {name} of at most {MAX_TTL_SECONDS} s, has {value!r}"
+                    f"the MongoDB message store needs a {name} ({variable}) of at most {MAX_TTL_SECONDS} s (a TTL "
+                    f"index's bound), has {value!r}"
                 )
         object.__setattr__(self, "url", url)
         object.__setattr__(self, "database", database)
@@ -197,37 +198,50 @@ class MongoConfig:
 
     @classmethod
     def from_env(cls) -> MongoConfig:
-        """The config from the environment: ``SNODRA_STORE_MONGO_URI`` (required unless the store is given a client),
-        ``SNODRA_STORE_MONGO_DATABASE`` (required) and the retentions in milliseconds, each a positive integer:
-        ``SNODRA_OUTBOX_RETENTION_MS``, ``SNODRA_IDEMPOTENCY_RETENTION_MS``, ``SNODRA_EXTERNAL_CALLS_RETENTION_MS``,
-        ``SNODRA_SAGAS_ENDED_RETENTION_MS``, ``SNODRA_SAGAS_DISPATCH_RETENTION_MS``,
-        ``SNODRA_SAGAS_FAILED_RETENTION_MS``
-        and ``SNODRA_DEADLINES_RETENTION_MS``. A blank variable keeps the default; a value that does not read raises
-        ``ValueError`` naming the variable."""
+        """The config from the shared variables of the environment
+        (https://snodra.damoreira.com/docs/library-authors/configuration/#sql-and-mongodb-add-ons):
+        ``SNODRA_STORE_MONGO_URI`` (required unless the store is given a client), ``SNODRA_STORE_MONGO_DATABASE``
+        (optional when the URI names a database, and set it wins; required when the URI names none) and the positive
+        retentions ``SNODRA_OUTBOX_RETENTION_MS``, ``SNODRA_IDEMPOTENCY_RETENTION_MS``,
+        ``SNODRA_EXTERNAL_CALLS_RETENTION_MS``, ``SNODRA_SAGAS_ENDED_RETENTION_MS``,
+        ``SNODRA_SAGAS_DISPATCH_RETENTION_MS``, ``SNODRA_SAGAS_FAILED_RETENTION_MS`` and
+        ``SNODRA_DEADLINES_RETENTION_MS``, each also in its unit form (``SNODRA_OUTBOX_RETENTION=7d``), never both. A
+        blank variable is unset; a value that does not read raises ``ValueError`` (:class:`snodra.ConfigurationError`)
+        naming the variable."""
+        environ = os.environ
         retentions: dict[str, Any] = {}
         for name, variable in RETENTION_VARIABLES:
-            text = os.environ.get(variable, "").strip()
-            if text:
-                if not re.fullmatch(r"[0-9]+", text) or int(text) < 1:
-                    raise ValueError(f"{variable} must be a positive number of milliseconds, got {text!r}")
-                retentions[name] = int(text) / 1000
-        return cls(
-            url=os.environ.get("SNODRA_STORE_MONGO_URI", "").strip(),
-            database=os.environ.get("SNODRA_STORE_MONGO_DATABASE", "").strip(),
-            **retentions,
-        )
+            if (d := env.duration(environ, variable)) is not None:
+                if d <= 0:
+                    raise ConfigurationError(f"{variable} must be positive, got 0")
+                retentions[name] = d
+        url = env.value(environ, "SNODRA_STORE_MONGO_URI") or ""
+        database = env.value(environ, "SNODRA_STORE_MONGO_DATABASE") or _database_of(url)
+        return cls(url=url, database=database, **retentions)
 
 
 RETENTION_VARIABLES: Final = (
     ("outbox_retention", "SNODRA_OUTBOX_RETENTION_MS"),
-    ("processed_retention", "SNODRA_IDEMPOTENCY_RETENTION_MS"),
-    ("external_call_retention", "SNODRA_EXTERNAL_CALLS_RETENTION_MS"),
-    ("saga_ended_retention", "SNODRA_SAGAS_ENDED_RETENTION_MS"),
-    ("saga_dispatch_retention", "SNODRA_SAGAS_DISPATCH_RETENTION_MS"),
-    ("failed_retention", "SNODRA_SAGAS_FAILED_RETENTION_MS"),
-    ("deadline_retention", "SNODRA_DEADLINES_RETENTION_MS"),
+    ("idempotency_retention", "SNODRA_IDEMPOTENCY_RETENTION_MS"),
+    ("external_calls_retention", "SNODRA_EXTERNAL_CALLS_RETENTION_MS"),
+    ("sagas_ended_retention", "SNODRA_SAGAS_ENDED_RETENTION_MS"),
+    ("sagas_dispatch_retention", "SNODRA_SAGAS_DISPATCH_RETENTION_MS"),
+    ("sagas_failed_retention", "SNODRA_SAGAS_FAILED_RETENTION_MS"),
+    ("deadlines_retention", "SNODRA_DEADLINES_RETENTION_MS"),
 )
 """The retention fields of :class:`MongoConfig` and the variables :meth:`MongoConfig.from_env` reads them from."""
+
+
+def _database_of(url: str) -> str:
+    """The database a MongoDB connection string names (the path after the hosts, before the options), or ``""``. Read
+    from the text alone: a ``mongodb+srv://`` string is never resolved here."""
+    _, separator, rest = url.partition("://")
+    if not separator:
+        return ""
+    _, slash, path = rest.partition("/")
+    if not slash:
+        return ""
+    return unquote(path.partition("?")[0]).strip()
 
 
 def _redacted_url(url: str) -> str:
@@ -556,7 +570,7 @@ class MongoStore:
             ),
             (
                 PROCESSED_COLLECTION,
-                (_Index("processedAt_ttl", (("processedAt", 1),), ttl=_ttl_seconds(config.processed_retention)),),
+                (_Index("processedAt_ttl", (("processedAt", 1),), ttl=_ttl_seconds(config.idempotency_retention)),),
             ),
             (
                 EXTERNAL_COLLECTION,
@@ -564,7 +578,7 @@ class MongoStore:
                     _Index(
                         "updatedAt_ttl",
                         (("updatedAt", 1),),
-                        ttl=_ttl_seconds(config.external_call_retention),
+                        ttl=_ttl_seconds(config.external_calls_retention),
                     ),
                 ),
             ),
@@ -596,7 +610,7 @@ class MongoStore:
                         unique=True,
                         partial={"ended": False, "startKey": {"$exists": True}},
                     ),
-                    _Index("endedAt_ttl", (("endedAt", 1),), ttl=_ttl_seconds(config.saga_ended_retention)),
+                    _Index("endedAt_ttl", (("endedAt", 1),), ttl=_ttl_seconds(config.sagas_ended_retention)),
                 ),
             ),
             (
@@ -610,9 +624,9 @@ class MongoStore:
                     _Index(
                         "dispatchedAt_ttl",
                         (("dispatchedAt", 1),),
-                        ttl=_ttl_seconds(config.saga_dispatch_retention),
+                        ttl=_ttl_seconds(config.sagas_dispatch_retention),
                     ),
-                    _Index("failedAt_ttl", (("failedAt", 1),), ttl=_ttl_seconds(config.failed_retention)),
+                    _Index("failedAt_ttl", (("failedAt", 1),), ttl=_ttl_seconds(config.sagas_failed_retention)),
                     _Index(
                         "noticePending_noticeNextAt",
                         (("noticeNextAt", 1),),
@@ -632,7 +646,7 @@ class MongoStore:
                     _Index(
                         "finishedAt_ttl",
                         (("finishedAt", 1),),
-                        ttl=_ttl_seconds(config.deadline_retention),
+                        ttl=_ttl_seconds(config.deadlines_retention),
                     ),
                 ),
             ),
@@ -640,7 +654,7 @@ class MongoStore:
                 SAGA_FAILURES_COLLECTION,
                 (
                     _Index("sagaType_1_lastFailedAt_1", (("sagaType", 1), ("lastFailedAt", 1))),
-                    _Index("lastFailedAt_ttl", (("lastFailedAt", 1),), ttl=_ttl_seconds(config.failed_retention)),
+                    _Index("lastFailedAt_ttl", (("lastFailedAt", 1),), ttl=_ttl_seconds(config.sagas_failed_retention)),
                 ),
             ),
         )
@@ -2300,13 +2314,13 @@ def _failure(error: BaseException) -> BaseException:
 
 __all__ = [
     "COLLECTIONS",
-    "DEFAULT_DEADLINE_RETENTION",
-    "DEFAULT_EXTERNAL_CALL_RETENTION",
-    "DEFAULT_FAILED_RETENTION",
+    "DEFAULT_DEADLINES_RETENTION",
+    "DEFAULT_EXTERNAL_CALLS_RETENTION",
+    "DEFAULT_IDEMPOTENCY_RETENTION",
     "DEFAULT_OUTBOX_RETENTION",
-    "DEFAULT_PROCESSED_RETENTION",
-    "DEFAULT_SAGA_DISPATCH_RETENTION",
-    "DEFAULT_SAGA_ENDED_RETENTION",
+    "DEFAULT_SAGAS_DISPATCH_RETENTION",
+    "DEFAULT_SAGAS_ENDED_RETENTION",
+    "DEFAULT_SAGAS_FAILED_RETENTION",
     "NAME",
     "MongoConfig",
     "MongoStore",

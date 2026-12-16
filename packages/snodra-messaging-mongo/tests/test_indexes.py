@@ -111,8 +111,8 @@ async def test_a_sub_second_retention_is_floored(server: Any, make_config: Any) 
     store = MongoStore(
         make_config(
             outbox_retention=90.9,
-            processed_retention=0.5,
-            external_call_retention=0.2,
+            idempotency_retention=0.5,
+            external_calls_retention=0.2,
         )
     )
     try:

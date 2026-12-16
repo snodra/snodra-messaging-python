@@ -52,8 +52,12 @@ async def serve(events: snodra.EventStore) -> None:
 
 ### Settings
 
-`MongoConfig.from_env()` reads `SNODRA_STORE_MONGO_URI` and `SNODRA_STORE_MONGO_DATABASE`; the URI is required unless
-the store is given a client. A service that owns its PyMongo client passes it to `MongoStore(config, client=client)`
+`MongoConfig.from_env()` reads `SNODRA_STORE_MONGO_URI`, `SNODRA_STORE_MONGO_DATABASE` (optional when the URI names a
+database; set, it wins) and the core's retentions (`SNODRA_OUTBOX_RETENTION_MS`, `SNODRA_IDEMPOTENCY_RETENTION_MS`, ...),
+each also in its unit form (`SNODRA_OUTBOX_RETENTION=7d`); the URI is required unless the store is given a client. In
+code the retentions are `outbox_retention`, `idempotency_retention`, `external_calls_retention`,
+`sagas_ended_retention`, `sagas_dispatch_retention`, `sagas_failed_retention` and `deadlines_retention`, in seconds,
+each at most 2^31−1 s (a TTL index's bound). A service that owns its PyMongo client passes it to `MongoStore(config, client=client)`
 with an empty `url`: the store does not close a client it does not own.
 
 The store's transactions are MongoDB multi-document transactions on a client session, so the database must be a

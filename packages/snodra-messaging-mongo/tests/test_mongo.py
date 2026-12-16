@@ -716,7 +716,10 @@ async def test_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
         ({"url": "mongodb://127.0.0.1:1/", "database": ""}, "database"),
         ({"url": "mongodb://127.0.0.1:1/", "database": "db", "outbox_retention": -1.0}, "outbox_retention"),
         ({"url": "mongodb://127.0.0.1:1/", "database": "db", "outbox_retention": float("nan")}, "outbox_retention"),
-        ({"url": "mongodb://127.0.0.1:1/", "database": "db", "processed_retention": 2**31}, "processed_retention"),
+        (
+            {"url": "mongodb://127.0.0.1:1/", "database": "db", "idempotency_retention": 2**31},
+            "idempotency_retention .SNODRA_IDEMPOTENCY_RETENTION_MS.",
+        ),
     )
     for fields, reason in refused:
         with pytest.raises(ValueError, match=reason):
@@ -727,6 +730,18 @@ async def test_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
     assert config.url == "mongodb://localhost:27017/?directConnection=true"
     assert config.database == "orders"
     assert config.outbox_retention == 7 * 86_400
+
+
+def test_the_database_comes_from_the_uri_when_the_variable_is_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SNODRA_STORE_MONGO_URI", "mongodb://db:27017/orders?replicaSet=rs0")
+    monkeypatch.delenv("SNODRA_STORE_MONGO_DATABASE", raising=False)
+    assert MongoConfig.from_env().database == "orders"
+    monkeypatch.setenv("SNODRA_STORE_MONGO_DATABASE", " billing ")
+    assert MongoConfig.from_env().database == "billing", "set, it wins over the URI's"
+    monkeypatch.setenv("SNODRA_STORE_MONGO_DATABASE", " ")
+    monkeypatch.setenv("SNODRA_STORE_MONGO_URI", "mongodb://db:27017/")
+    with pytest.raises(ValueError, match="SNODRA_STORE_MONGO_DATABASE"):
+        MongoConfig.from_env()
 
 
 def test_the_config_needs_a_database_and_a_store_needs_a_url_without_a_client() -> None:
@@ -740,12 +755,12 @@ def test_the_config_needs_a_database_and_a_store_needs_a_url_without_a_client() 
 
 _RETENTION_VARIABLES = (
     ("SNODRA_OUTBOX_RETENTION_MS", "outbox_retention"),
-    ("SNODRA_IDEMPOTENCY_RETENTION_MS", "processed_retention"),
-    ("SNODRA_EXTERNAL_CALLS_RETENTION_MS", "external_call_retention"),
-    ("SNODRA_SAGAS_ENDED_RETENTION_MS", "saga_ended_retention"),
-    ("SNODRA_SAGAS_DISPATCH_RETENTION_MS", "saga_dispatch_retention"),
-    ("SNODRA_SAGAS_FAILED_RETENTION_MS", "failed_retention"),
-    ("SNODRA_DEADLINES_RETENTION_MS", "deadline_retention"),
+    ("SNODRA_IDEMPOTENCY_RETENTION_MS", "idempotency_retention"),
+    ("SNODRA_EXTERNAL_CALLS_RETENTION_MS", "external_calls_retention"),
+    ("SNODRA_SAGAS_ENDED_RETENTION_MS", "sagas_ended_retention"),
+    ("SNODRA_SAGAS_DISPATCH_RETENTION_MS", "sagas_dispatch_retention"),
+    ("SNODRA_SAGAS_FAILED_RETENTION_MS", "sagas_failed_retention"),
+    ("SNODRA_DEADLINES_RETENTION_MS", "deadlines_retention"),
 )
 
 
@@ -758,6 +773,13 @@ def test_the_retention_variables_are_read(monkeypatch: pytest.MonkeyPatch, varia
     assert getattr(MongoConfig.from_env(), name) == default
     monkeypatch.setenv(variable, "90500")
     assert getattr(MongoConfig.from_env(), name) == 90.5
+    monkeypatch.setenv(variable, " ")
+    monkeypatch.setenv(variable.removesuffix("_MS"), "2d")
+    assert getattr(MongoConfig.from_env(), name) == 2 * 86400.0
+    monkeypatch.setenv(variable, "1000")
+    with pytest.raises(ValueError, match=f"{variable} and {variable.removesuffix('_MS')} are both set"):
+        MongoConfig.from_env()
+    monkeypatch.delenv(variable.removesuffix("_MS"))
     for bad in ("0", "-1", "1.5", "a week"):
         monkeypatch.setenv(variable, bad)
         with pytest.raises(ValueError, match=variable):
