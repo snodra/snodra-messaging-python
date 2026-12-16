@@ -239,7 +239,8 @@ class Subscriptions:
 
 
 class Updates[Q, U]:
-    """The updates of one subscription query handler (:meth:`snodra.App.subscription_handler`): ``emit`` pushes one to
+    """The updates of one subscription query handler
+    (:meth:`snodra.App.subscription_query_handler`): ``emit`` pushes one to
     every served subscription of its type whose query matches, and ``complete``/``fail`` end them.
 
     Every method runs on the app's event loop only: an emitter that updates a subscription from a thread of its own is a

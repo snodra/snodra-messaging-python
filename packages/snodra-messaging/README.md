@@ -82,7 +82,8 @@ async def place_order(cmd: PlaceOrder) -> OrderReceipt:
 A handler's return annotation is its response in the contract its `Register` declares to the hub (`-> None` for no
 content, `AsyncIterator[Item]` for a stream handler); a handler without one is refused when it is registered. A guard
 checks the caller first: `@app.query_handler(guard=snodra.role("orders-user"))`. `snodra.Settings.from_env()` reads
-the `SNODRA_*` variables, and keyword arguments win over the environment.
+the `SNODRA_*` variables, and keyword arguments win over the environment. The shared reader is public as `snodra.env`
+for a third-party add-on.
 
 ### Two services and a hub in one test
 
