@@ -49,12 +49,12 @@ async def test_one_event_type_in_two_processors_reaches_both_with_its_own_marker
     async def in_default(event: OrderPlaced) -> None:
         seen.append("default")
 
-    @app.event_handler(processor="mail")
+    @app.event_handler(processing_group="mail")
     async def in_mail(event: OrderPlaced) -> None:
         seen.append("mail")
 
     await app.start()
-    await app.publish(OrderPlaced(order_id="o-1"), key="o-1")
+    await app.events.publish(OrderPlaced(order_id="o-1"), key="o-1")
     await eventually(lambda: sorted(seen) == ["default", "mail"])
     event_id = _event_id(app)
     for processor in ("default", "mail"):
@@ -108,12 +108,12 @@ async def test_a_failure_in_one_processor_does_not_hold_the_other(hub: FakeHub) 
     async def in_default(event: OrderPlaced) -> None:
         seen.append("default")
 
-    @app.event_handler(processor="mail")
+    @app.event_handler(processing_group="mail")
     async def in_mail(event: OrderPlaced) -> None:
         raise RuntimeError("mail is down")
 
     await app.start()
-    await app.publish(OrderPlaced(order_id="o-1"), key="o-1")
+    await app.events.publish(OrderPlaced(order_id="o-1"), key="o-1")
     await eventually(lambda: seen == ["default"])
     (letter,) = await _letters(store, "mail")
     assert (letter.processor, letter.reason.value) == ("mail", "HANDLER_FAILED")
@@ -128,7 +128,7 @@ async def test_a_failure_in_one_processor_does_not_hold_the_other(hub: FakeHub) 
 async def test_only_processors_with_handlers_start(hub: FakeHub) -> None:
     app = new_app(hub, store=MemoryStore(), event_store=MemoryEventStore(), outbox_enabled=False)
 
-    @app.event_handler(processor="mail")
+    @app.event_handler(processing_group="mail")
     async def in_mail(event: OrderPlaced) -> None:
         pass
 
@@ -147,15 +147,15 @@ def test_the_processor_name_is_checked_and_default_is_the_unnamed_one(hub: FakeH
     for processor in ("", "Default", "mail_", "a" * 49, "-mail", "mail.x"):
         with pytest.raises(ValueError, match="processor name"):
 
-            @app.event_handler(processor=processor)
+            @app.event_handler(processing_group=processor)
             async def bad(event: OrderPlaced) -> None:
                 pass
 
-    @app.event_handler(processor="a" * 48)
+    @app.event_handler(processing_group="a" * 48)
     async def longest(event: OrderPlaced) -> None:
         pass
 
-    @app.event_handler(processor="default")
+    @app.event_handler(processing_group="default")
     async def explicit_default(event: OrderPlaced) -> None:
         pass
 
@@ -168,7 +168,7 @@ async def test_the_subscription_and_the_markers_of_a_processor_are_its_own(hub: 
 
     app = new_app(hub, store=MemoryStore(), event_store=MemoryEventStore(), outbox_enabled=False)
 
-    @app.event_handler(processor="mail")
+    @app.event_handler(processing_group="mail")
     async def in_mail(event: OrderPlaced) -> None:
         pass
 

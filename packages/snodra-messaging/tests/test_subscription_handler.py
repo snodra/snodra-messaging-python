@@ -52,7 +52,7 @@ def _initial(id: str = "w#0", *, type: str = "orders.WatchOrders", payload: byte
 
 def _watch(app: App, *, shared: bool = False) -> Updates[WatchOrders, WatchUpdate]:
     """A subscription handler of orders.WatchOrders answering an initial result of value 0."""
-    register = app.subscription_handler(update=WatchUpdate, shared=shared)
+    register = app.subscription_query_handler(update=WatchUpdate, shared=shared)
 
     @register
     async def watch(q: WatchOrders) -> WatchInitial:
@@ -64,7 +64,7 @@ def _watch(app: App, *, shared: bool = False) -> Updates[WatchOrders, WatchUpdat
 async def test_every_register_declares_the_subscription_types(hub: FakeHub) -> None:
     app = new_app(hub)
     _watch(app)
-    archive = app.subscription_handler(update=WatchUpdate, shared=True)
+    archive = app.subscription_query_handler(update=WatchUpdate, shared=True)
 
     @archive
     async def watch_archive(q: WatchArchive) -> WatchInitial:
@@ -98,7 +98,7 @@ async def test_every_register_declares_the_subscription_types(hub: FakeHub) -> N
 async def test_a_subscription_registers_on_its_target_request(hub: FakeHub) -> None:
     app = new_app(hub)
     seen: list[str] = []
-    register = app.subscription_handler(update=WatchUpdate)
+    register = app.subscription_query_handler(update=WatchUpdate)
 
     @register
     async def updates(q: WatchOrders) -> WatchInitial:
@@ -127,7 +127,7 @@ async def test_a_subscription_registers_on_its_target_request(hub: FakeHub) -> N
 async def test_emits_before_the_admission_are_buffered(hub: FakeHub, jwks: Jwks) -> None:
     jwks.delay = 0.2  # the admission waits for the token's keys
     app = new_app(hub, jwks_url=jwks.url, issuer=ISSUER)
-    register = app.subscription_handler(update=WatchUpdate, guard=authenticated())
+    register = app.subscription_query_handler(update=WatchUpdate, guard=authenticated())
 
     @register
     async def updates(q: WatchOrders) -> WatchInitial:

@@ -50,7 +50,7 @@ async def test_every_tick_carries_one_status_per_processor_with_its_fields(hub: 
     async def in_default(event: OrderPlaced) -> None:
         pass
 
-    @app.event_handler(processor="mail")
+    @app.event_handler(processing_group="mail")
     async def in_mail(event: OrderPlaced) -> None:
         pass
 
@@ -58,8 +58,8 @@ async def test_every_tick_carries_one_status_per_processor_with_its_fields(hub: 
     s = await hub.next_stream()
     await s.recv_register()
     await s.ack(hub_pb2.RegisterAck(hub_id="hub-1", heartbeat_interval_ms=3000, default_timeout_ms=5000))
-    await app.publish(OrderPlaced(order_id="o-1"), key="o-1")
-    await app.publish(OrderPlaced(order_id="o-2"), key="o-2")
+    await app.events.publish(OrderPlaced(order_id="o-1"), key="o-1")
+    await app.events.publish(OrderPlaced(order_id="o-2"), key="o-2")
 
     def both_processed() -> bool:
         if not s.statuses:

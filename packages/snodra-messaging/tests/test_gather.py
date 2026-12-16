@@ -91,7 +91,7 @@ async def test_a_shared_query_is_registered_as_shared(hub: FakeHub) -> None:
 async def test_gather_collects_the_parts_until_the_end(hub: FakeHub) -> None:
     app = await start_app(hub)
     s = await acknowledged(hub)
-    call = asyncio.create_task(app.gather(STOCK, Stock))
+    call = asyncio.create_task(app.queries.scatter_gather(STOCK, Stock))
     r = await s.recv_request()
     assert (r.mode, r.kind, r.type, r.max_results, r.routing_key, r.timeout_ms) == (
         hub_pb2.SCATTER_GATHER,
@@ -128,7 +128,7 @@ async def test_gather_collects_the_parts_until_the_end(hub: FakeHub) -> None:
 async def test_a_targets_failure_keeps_its_code_and_message(hub: FakeHub) -> None:
     app = await start_app(hub)
     s = await acknowledged(hub)
-    call = asyncio.create_task(app.gather(STOCK, Stock))
+    call = asyncio.create_task(app.queries.scatter_gather(STOCK, Stock))
     r = await s.recv_request()
     await s.send(_part(r.id, 0, "A", "a1", error=(hub_pb2.HANDLER_DISCONNECTED, "the instance left")))
     await s.send(_part(r.id, 1, "A", "a2", error=(99, "a code of a later hub"), details=b"[1]"))
@@ -148,7 +148,7 @@ async def test_a_targets_failure_keeps_its_code_and_message(hub: FakeHub) -> Non
 async def test_an_undecodable_part_is_a_failed_part(hub: FakeHub) -> None:
     app = await start_app(hub)
     s = await acknowledged(hub)
-    call = asyncio.create_task(app.gather(STOCK, Stock))
+    call = asyncio.create_task(app.queries.scatter_gather(STOCK, Stock))
     r = await s.recv_request()
     await s.send(_part(r.id, 0, "A", "a1", b'{"count":"many"}'))
     await s.send(_part(r.id, 1, "B", "b1", b'{"count":4}'))
@@ -166,7 +166,7 @@ async def test_max_results_and_the_deadline_count_apart(hub: FakeHub) -> None:
     app = await start_app(hub)
     s = await acknowledged(hub)
     # max_results: the hub cancels the targets still working and counts them nowhere.
-    call = asyncio.create_task(app.gather(STOCK, Stock, max_results=2, timeout=1.5, priority=3))
+    call = asyncio.create_task(app.queries.scatter_gather(STOCK, Stock, max_results=2, timeout=1.5, priority=3))
     r = await s.recv_request()
     assert (r.max_results, r.timeout_ms, r.priority) == (2, 1500, 3)
     await s.send(_part(r.id, 0, "A", "a1", b'{"count":1}'))
@@ -175,7 +175,7 @@ async def test_max_results_and_the_deadline_count_apart(hub: FakeHub) -> None:
     g = await call
     assert (len(g.parts), g.targets, g.failed, g.timed_out) == (2, 2, 0, 0)
     # The deadline: the targets that had not answered are timed out, and count as targets.
-    call = asyncio.create_task(app.gather(STOCK, Stock))
+    call = asyncio.create_task(app.queries.scatter_gather(STOCK, Stock))
     r = await s.recv_request()
     await s.send(_part(r.id, 0, "A", "a1", b'{"count":1}'))
     await s.send(_end(r.id, 1, 0, 2))
@@ -188,9 +188,9 @@ async def test_a_gather_refuses_bad_options_before_anything_is_sent(hub: FakeHub
     s = await acknowledged(hub)
     for bad in (-1, 2**32, True, 1.0, "2"):
         with pytest.raises((ValueError, TypeError), match="max_results"):
-            await app.gather(STOCK, Stock, max_results=bad)  # type: ignore[arg-type]
+            await app.queries.scatter_gather(STOCK, Stock, max_results=bad)  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="priority"):
-        await app.gather(STOCK, Stock, priority=2**31)
+        await app.queries.scatter_gather(STOCK, Stock, priority=2**31)
     await s.nothing(0.1, "request")
 
 
@@ -199,7 +199,7 @@ async def test_late_frames_are_ignored(hub: FakeHub) -> None:
     await app.start()
     s = await acknowledged(hub)
     # After the end: a part and a second end.
-    call = asyncio.create_task(app.gather(STOCK, Stock))
+    call = asyncio.create_task(app.queries.scatter_gather(STOCK, Stock))
     r = await s.recv_request()
     await s.send(_part(r.id, 0, "A", "a1", b'{"count":1}'))
     await s.send(_end(r.id, 1))
@@ -209,13 +209,13 @@ async def test_late_frames_are_ignored(hub: FakeHub) -> None:
     assert (g.parts, g.targets) == ([Part("A", "a1", Stock(1), None)], 1)
     # After the local guard (the hub's bound plus the margin): TIMEOUT, then its part is dropped.
     with pytest.raises(HubError) as timed_out:
-        await app.gather(STOCK, Stock, timeout=0.05)
+        await app.queries.scatter_gather(STOCK, Stock, timeout=0.05)
     assert timed_out.value.code == ErrorCode.TIMEOUT
     late = await s.recv_request()
     assert late.timeout_ms == 50
     assert not _pending(app)
     # After the caller's cancellation.
-    call = asyncio.create_task(app.gather(STOCK, Stock))
+    call = asyncio.create_task(app.queries.scatter_gather(STOCK, Stock))
     r = await s.recv_request()
     call.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -225,7 +225,7 @@ async def test_late_frames_are_ignored(hub: FakeHub) -> None:
         await s.send(_end(id, 1))
     assert not _pending(app)
     # The stream is up and the next gather gets only its own parts.
-    call = asyncio.create_task(app.gather(STOCK, Stock))
+    call = asyncio.create_task(app.queries.scatter_gather(STOCK, Stock))
     r = await s.recv_request()
     await s.send(_end(r.id, 0, 0, 1))
     g = await call
@@ -235,20 +235,20 @@ async def test_late_frames_are_ignored(hub: FakeHub) -> None:
 async def test_gather_without_targets_is_no_handler(hub: FakeHub) -> None:
     app = await start_app(hub)
     s = await acknowledged(hub)
-    call = asyncio.create_task(app.gather(STOCK, Stock))
+    call = asyncio.create_task(app.queries.scatter_gather(STOCK, Stock))
     r = await s.recv_request()
     await s.send(hub_error(r.id, hub_pb2.NO_HANDLER, "no live instance has registered orders.GetStock"))
     with pytest.raises(HubError) as e:
         await call
     assert (e.value.code, e.value.message) == (ErrorCode.NO_HANDLER, "No handler registered for 'orders.GetStock'")
     # A command type, or an end that carries an error: the gather fails as a whole.
-    call = asyncio.create_task(app.gather(STOCK, Stock))
+    call = asyncio.create_task(app.queries.scatter_gather(STOCK, Stock))
     r = await s.recv_request()
     await s.send(hub_error(r.id, hub_pb2.INVALID_REQUEST, "invalid request: orders.GetStock is a command"))
     with pytest.raises(HubError) as e:
         await call
     assert e.value.code == ErrorCode.INVALID_REQUEST
-    call = asyncio.create_task(app.gather(STOCK, Stock))
+    call = asyncio.create_task(app.queries.scatter_gather(STOCK, Stock))
     r = await s.recv_request()
     await s.send(_part(r.id, 0, "A", "a1", b'{"count":1}'))
     error = hub_pb2.Error(request_id=r.id, code=hub_pb2.CANCELLED, message="ended by the hub")
@@ -263,7 +263,7 @@ async def test_a_retried_gather_holds_only_its_own_parts(hub: FakeHub) -> None:
     app = await start_app(hub)
     s = await acknowledged(hub)
     policy = RetryPolicy(max_attempts=2, initial_backoff=0.01)
-    call = asyncio.create_task(app.gather(STOCK, Stock, timeout=2.0, retry=policy))
+    call = asyncio.create_task(app.queries.scatter_gather(STOCK, Stock, timeout=2.0, retry=policy))
     first = await s.recv_request()
     assert first.timeout_ms == 2000
     await s.send(hub_error(first.id, hub_pb2.NO_HANDLER, "no live instance"))
@@ -283,7 +283,7 @@ async def test_a_retried_gather_holds_only_its_own_parts(hub: FakeHub) -> None:
 async def test_gather_on_a_lost_stream_is_outcome_unknown(hub: FakeHub) -> None:
     app = await start_app(hub)
     s = await acknowledged(hub)
-    call = asyncio.create_task(app.gather(STOCK, Stock, timeout=2.0))
+    call = asyncio.create_task(app.queries.scatter_gather(STOCK, Stock, timeout=2.0))
     r = await s.recv_request()
     await s.send(_part(r.id, 0, "A", "a1", b'{"count":1}'))
     await s.close(grpc.StatusCode.UNAVAILABLE, "hub restart")
@@ -297,7 +297,7 @@ async def test_gather_on_a_lost_stream_is_outcome_unknown(hub: FakeHub) -> None:
 async def test_a_cancelled_gather_leaves_nothing_pending(hub: FakeHub) -> None:
     app = await start_app(hub)
     s = await acknowledged(hub)
-    call = asyncio.create_task(app.gather(STOCK, Stock))
+    call = asyncio.create_task(app.queries.scatter_gather(STOCK, Stock))
     r = await s.recv_request()
     await s.send(_part(r.id, 0, "A", "a1", b'{"count":1}'))
     call.cancel()
@@ -311,7 +311,7 @@ async def test_a_cancelled_gather_leaves_nothing_pending(hub: FakeHub) -> None:
 
     with pytest.raises(TimeoutError):
         async with asyncio.timeout(0.1):
-            await app.gather(STOCK, Stock)
+            await app.queries.scatter_gather(STOCK, Stock)
     await s.recv_request()
     assert not _pending(app)
 
@@ -325,7 +325,7 @@ async def test_a_gather_always_goes_through_the_hub(hub: FakeHub) -> None:
 
     await app.start()
     s = await acknowledged(hub)
-    call = asyncio.create_task(app.gather(STOCK, Stock))
+    call = asyncio.create_task(app.queries.scatter_gather(STOCK, Stock))
     r = await s.recv_request()  # this instance owns the type, and the hub still gets the gather
     assert r.mode == hub_pb2.SCATTER_GATHER
     await s.send(_end(r.id, 0))
@@ -338,7 +338,7 @@ async def test_a_hubs_no_handler_is_the_gathers_answer(hub: FakeHub, hub2: FakeH
     s1 = await acknowledged(hub, "hub-1")
     s2 = await acknowledged(hub2, "hub-2")
     await eventually(lambda: app.hub_ids() == ["hub-1", "hub-2"])
-    call = asyncio.create_task(app.gather(STOCK, Stock))
+    call = asyncio.create_task(app.queries.scatter_gather(STOCK, Stock))
     r = await s1.recv_request()
     await s1.send(hub_error(r.id, hub_pb2.NO_HANDLER, "no live target"))
     with pytest.raises(HubError) as e:

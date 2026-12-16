@@ -42,7 +42,7 @@ async def _collect(app: App, *, read: int | None = None, **options: object) -> t
     """The initial result and the updates of a subscription, read inside its block; stops after ``read`` of them."""
     initial: WatchInitial | None = None
     updates: list[WatchUpdate] = []
-    async with app.subscribe(WatchOrders("t"), WatchInitial, WatchUpdate, **options) as sub:  # type: ignore[arg-type]
+    async with app.queries.subscribe(WatchOrders("t"), WatchInitial, WatchUpdate, **options) as sub:  # type: ignore[arg-type]
         initial = sub.initial
         async for update in sub:
             updates.append(update)
@@ -170,7 +170,7 @@ async def test_leaving_the_subscription_block_early_cancels(hub: FakeHub) -> Non
 
     # An exception in the body: the Cancel names the failure, and the exception reaches the caller.
     async def failing() -> None:
-        async with app.subscribe(WatchOrders("t"), WatchInitial, WatchUpdate, initial_credit=2) as sub:
+        async with app.queries.subscribe(WatchOrders("t"), WatchInitial, WatchUpdate, initial_credit=2) as sub:
             async for _ in sub:
                 raise RuntimeError("the body broke")
 
@@ -188,7 +188,7 @@ async def test_leaving_the_subscription_block_early_cancels(hub: FakeHub) -> Non
     seen: list[WatchUpdate] = []
 
     async def waiting() -> None:
-        async with app.subscribe(WatchOrders("t"), WatchInitial, WatchUpdate, initial_credit=2) as sub:
+        async with app.queries.subscribe(WatchOrders("t"), WatchInitial, WatchUpdate, initial_credit=2) as sub:
             async for update in sub:
                 seen.append(update)
 
@@ -205,7 +205,7 @@ async def test_leaving_the_subscription_block_early_cancels(hub: FakeHub) -> Non
     assert not app._sender.pending
 
     # Never entering the block sends no Request; iterating outside it, or entering it twice, is a RuntimeError.
-    never = app.subscribe(WatchOrders("t"), WatchInitial, WatchUpdate)
+    never = app.queries.subscribe(WatchOrders("t"), WatchInitial, WatchUpdate)
     await s.nothing(0.2, "request")
     with pytest.raises(RuntimeError, match="async with"):
         async for _ in never:  # pragma: no cover
@@ -228,7 +228,7 @@ async def test_a_subscription_never_entered_sends_nothing(hub: FakeHub) -> None:
     app = new_app(hub)
     await app.start()
     s = await acknowledged(hub)
-    dropped = app.subscribe(WatchOrders("t"), WatchInitial, WatchUpdate)
+    dropped = app.queries.subscribe(WatchOrders("t"), WatchInitial, WatchUpdate)
     await s.nothing(0.2, "request")
     with pytest.raises(RuntimeError, match="async with"):
         async for _ in dropped:  # pragma: no cover
@@ -237,7 +237,7 @@ async def test_a_subscription_never_entered_sends_nothing(hub: FakeHub) -> None:
 
 async def _enter(app: App, **options: object) -> AsyncIterator[WatchUpdate]:
     """Enters a subscription and yields its updates (the block the guards and retries run around)."""
-    async with app.subscribe(WatchOrders("t"), WatchInitial, WatchUpdate, **options) as sub:  # type: ignore[arg-type]
+    async with app.queries.subscribe(WatchOrders("t"), WatchInitial, WatchUpdate, **options) as sub:  # type: ignore[arg-type]
         async for update in sub:
             yield update
 

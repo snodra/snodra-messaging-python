@@ -139,7 +139,7 @@ async def test_one_request_record_per_call(hub: FakeHub) -> None:
         )
 
     task = asyncio.create_task(answer())
-    result = await app.send(PlaceOrder("o-1"), OrderPlaced, retry=policy)
+    result = await app.commands.send(PlaceOrder("o-1"), OrderPlaced, retry=policy)
     await task
     assert result == OrderPlaced("o-1")
 
@@ -288,7 +288,7 @@ async def test_inject_may_replace_the_forwarded_traceparent(hub: FakeHub) -> Non
     @app.command_handler
     async def place_order(cmd: PlaceOrder) -> None:
         # Outbound call
-        await app.send(GetOrder("o-1"), None)
+        await app.commands.send(GetOrder("o-1"), None)
 
     await app.start()
     s = await hub.next_stream()
@@ -442,7 +442,7 @@ async def test_buggy_telemetry_does_not_crash(hub: FakeHub, token_endpoint: Any)
     @app.command_handler
     async def place_order(cmd: PlaceOrder) -> OrderPlaced:
         # Outbound call within handler
-        await app.send(GetOrder("o-out"), None)
+        await app.commands.send(GetOrder("o-out"), None)
         return OrderPlaced("o-1")
 
     # 1. start() must not crash even if observe_gauges raises
@@ -660,7 +660,7 @@ async def test_gauges_carry_the_outbox_and_every_processor(hub: FakeHub) -> None
     async def on_placed(event: Placed) -> None:
         pass
 
-    @app.event_handler(processor="billing")
+    @app.event_handler(processing_group="billing")
     async def bill(event: Placed) -> None:
         pass
 
@@ -1009,7 +1009,7 @@ class OrderSaga:
     async def placed(self, event: OrderPlaced, ctx: SagaContext) -> None:
         self.order_id = event.order_id
         ctx.send(ChargeCard(event.order_id), routing_key=event.order_id)
-        ctx.schedule(0, "timeout")
+        ctx.deadlines.schedule(0, "timeout")
 
     @saga_event("order_id", end=True)
     async def confirmed(self, event: OrderConfirmed, ctx: SagaContext) -> None:
@@ -1034,8 +1034,8 @@ class DeadlineSaga:
     @saga_start("order_id")
     async def placed(self, event: OrderPlaced, ctx: SagaContext) -> None:
         self.order_id = event.order_id
-        ctx.schedule(30, "reminder")
-        ctx.schedule(60, "timeout")
+        ctx.deadlines.schedule(30, "reminder")
+        ctx.deadlines.schedule(60, "timeout")
 
     @saga_event("order_id", end=True)
     async def confirmed(self, event: OrderConfirmed, ctx: SagaContext) -> None:
@@ -1203,7 +1203,7 @@ async def test_each_external_call_outcome_is_counted(hub: FakeHub) -> None:
 
     async def send(key: str, order_id: str) -> None:
         with contextlib.suppress(HubError):
-            await app.send(ChargeCard(order_id), CardCharged, headers={"idempotency-key": key})
+            await app.commands.send(ChargeCard(order_id), CardCharged, headers={"idempotency-key": key})
 
     await app.start()
     try:
@@ -1539,7 +1539,7 @@ async def test_the_handler_label_unwraps_a_decorator_and_names_an_idempotent_eve
 
     await app.start()
     try:
-        await app.send(ChargeCard("o-1"), CardCharged, headers={"idempotency-key": "k-1"})
+        await app.commands.send(ChargeCard("o-1"), CardCharged, headers={"idempotency-key": "k-1"})
         await app.accept_external("test", "e-1", OrderPlaced("o-1"))
     finally:
         await app.shutdown()
@@ -1590,7 +1590,7 @@ async def test_the_retryable_paths_of_an_external_idempotent_handler_are_counted
     try:
         for key, order_id in (("k-1", "busy"), ("in-flight", "ok")):
             with contextlib.suppress(HubError):
-                await app.send(ChargeCard(order_id), CardCharged, headers={"idempotency-key": key})
+                await app.commands.send(ChargeCard(order_id), CardCharged, headers={"idempotency-key": key})
     finally:
         await app.shutdown()
     handler = "test_the_retryable_paths_of_an_external_idempotent_handler_are_counted.charge"

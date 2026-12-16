@@ -40,7 +40,7 @@ async def _relaying(hub: FakeHub, **settings: Any) -> tuple[App, FakeStream]:
 
     @app.command_handler
     async def place_order(cmd: PlaceOrder) -> None:
-        await app.send(CancelOrder(cmd.order_id), headers={"x-tenant": "t-1"})
+        await app.commands.send(CancelOrder(cmd.order_id), headers={"x-tenant": "t-1"})
 
     await app.start()
     return app, await acknowledged(hub)
@@ -88,7 +88,7 @@ async def test_outside_any_handling_the_correlation_id_is_fresh(hub: FakeHub) ->
     s = await acknowledged(hub)
     ids: list[str] = []
     for _ in range(2):
-        call = asyncio.create_task(app.send(CancelOrder("o-1")))
+        call = asyncio.create_task(app.commands.send(CancelOrder("o-1")))
         r = await s.recv_request()
         assert set(r.headers) == {"correlationId", "snodra-schema-version", "snodra-response-schema-version"}
         ids.append(r.headers["correlationId"])
@@ -140,13 +140,15 @@ async def test_reserved_headers_are_refused_before_anything_is_sent(hub: FakeHub
     s = await acknowledged(hub)
     for h in RESERVED:
         with pytest.raises(ReservedHeader, match=h):
-            await app.send(CancelOrder("o-1"), headers={h: "x"})
+            await app.commands.send(CancelOrder("o-1"), headers={h: "x"})
         with pytest.raises(ReservedHeader, match=h):
-            await app.query(CancelOrder("o-1"), dict, headers={"x-tenant": "t-1", h: "x"})
+            await app.queries.send(CancelOrder("o-1"), dict, headers={"x-tenant": "t-1", h: "x"})
         with pytest.raises(ReservedHeader, match=h):
-            await app.send(PlaceOrder("o-1", []), headers={h: "x"})
+            await app.commands.send(PlaceOrder("o-1", []), headers={h: "x"})
     await s.nothing(0.2, "request")
-    call = asyncio.create_task(app.send(CancelOrder("o-1"), headers={"x-tenant": "t-1", "correlationIdx": "c"}))
+    call = asyncio.create_task(
+        app.commands.send(CancelOrder("o-1"), headers={"x-tenant": "t-1", "correlationIdx": "c"})
+    )
     r = await s.recv_request()
     assert (r.headers["x-tenant"], r.headers["correlationIdx"]) == ("t-1", "c")
     await s.send(hub_pb2.ServerMessage(reply=hub_pb2.Reply(request_id=r.id, payload=b"{}")))

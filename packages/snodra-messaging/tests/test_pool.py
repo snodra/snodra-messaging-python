@@ -121,7 +121,7 @@ async def _close_held(s: FakeStream, connection: HubConnection) -> None:
 async def test_unkeyed_requests_go_round_robin_over_acknowledged_hubs(hub: FakeHub, hub2: FakeHub) -> None:
     app, s1, s2 = await _two_hubs(hub, hub2)
     for n, s in enumerate((s1, s2, s1, s2)):
-        call = asyncio.create_task(app.send(PlaceOrder(f"o-{n}", ["x"]), Placed))
+        call = asyncio.create_task(app.commands.send(PlaceOrder(f"o-{n}", ["x"]), Placed))
         r = await s.recv_request()
         await s.send(_reply(r.id))
         assert (await call).order_id == "o-1"
@@ -131,7 +131,7 @@ async def test_unkeyed_requests_go_round_robin_over_acknowledged_hubs(hub: FakeH
     reconnecting = await hub2.next_stream()  # not acknowledged: the hub is not live
     await reconnecting.recv_register()
     for _ in range(2):
-        call = asyncio.create_task(app.send(PLACE, Placed))
+        call = asyncio.create_task(app.commands.send(PLACE, Placed))
         r = await s1.recv_request()
         await s1.send(_reply(r.id))
         await call
@@ -141,7 +141,7 @@ async def test_unkeyed_requests_go_round_robin_over_acknowledged_hubs(hub: FakeH
 async def test_a_keyed_request_goes_to_the_rendezvous_winner(hub: FakeHub, hub2: FakeHub) -> None:
     app, s1, s2 = await _two_hubs(hub, hub2)
     assert rank(["hub-1", "hub-2"], "order-42")[0] == "hub-2"  # the shared test vectors
-    call = asyncio.create_task(app.send(PLACE, Placed, routing_key="order-42"))
+    call = asyncio.create_task(app.commands.send(PLACE, Placed, routing_key="order-42"))
     r = await s2.recv_request()
     assert r.routing_key == "order-42"
     await s2.send(_reply(r.id))
@@ -152,7 +152,7 @@ async def test_a_keyed_request_goes_to_the_rendezvous_winner(hub: FakeHub, hub2:
 async def test_a_keyed_request_stays_on_its_hub_while_the_hubs_are_stable(hub: FakeHub, hub2: FakeHub) -> None:
     app, s1, s2 = await _two_hubs(hub, hub2)
     for _ in range(3):
-        call = asyncio.create_task(app.send(PLACE, Placed, routing_key="order-42"))
+        call = asyncio.create_task(app.commands.send(PLACE, Placed, routing_key="order-42"))
         r = await s2.recv_request()
         await s2.send(_reply(r.id))
         await call
@@ -361,7 +361,7 @@ async def test_a_rolled_hub_stays_in_the_split(tls_hub: FakeHub, tls_hub2: FakeH
 
 async def _stream_items(app: App) -> list[Placed]:
     items: list[Placed] = []
-    async with app.stream(ListOrders("o-1"), Placed, initial_credit=1) as stream:
+    async with app.queries.stream(ListOrders("o-1"), Placed, initial_credit=1) as stream:
         async for item in stream:
             items.append(item)
     return items
@@ -369,7 +369,7 @@ async def _stream_items(app: App) -> list[Placed]:
 
 async def _subscription_updates(app: App) -> list[WatchUpdate]:
     updates: list[WatchUpdate] = []
-    async with app.subscribe(WatchOrders("t"), WatchInitial, WatchUpdate, initial_credit=1) as sub:
+    async with app.queries.subscribe(WatchOrders("t"), WatchInitial, WatchUpdate, initial_credit=1) as sub:
         async for update in sub:
             updates.append(update)
     return updates
@@ -383,7 +383,7 @@ async def test_an_unwritten_request_moves_with_its_id_and_full_timeout(hub: Fake
 
     # A unary request: the first hub's writer is held, its stream breaks before the request was written.
     first._block_writer(True)
-    call = asyncio.create_task(app.send(PLACE, Placed, routing_key=key, timeout=5.0))
+    call = asyncio.create_task(app.commands.send(PLACE, Placed, routing_key=key, timeout=5.0))
     await eventually(lambda: _buffered(app))
     (id_,) = _pending(app)
     await _close_held(s1, first)
@@ -446,7 +446,7 @@ async def test_the_ninth_loss_is_never_sent(hub: FakeHub) -> None:
     await s.recv_register()
     connection._block_writer(True)
     await s.ack(ack("hub-1"))
-    call = asyncio.create_task(app.send(PLACE, timeout=10.0))
+    call = asyncio.create_task(app.commands.send(PLACE, timeout=10.0))
     ids: set[str] = set()
     for lost in range(1, 10):
         await eventually(lambda: _buffered(app), within=2.0)
@@ -470,7 +470,7 @@ async def test_the_ninth_loss_is_never_sent(hub: FakeHub) -> None:
 async def test_no_handler_is_tried_on_each_other_hub_once(hub: FakeHub, hub2: FakeHub) -> None:
     app, s1, s2 = await _two_hubs(hub, hub2)
     # Keyed: the rendezvous order. hub-2 first (the test vectors), then hub-1 with the same id and timeout.
-    call = asyncio.create_task(app.send(PLACE, Placed, routing_key="order-42", timeout=5.0))
+    call = asyncio.create_task(app.commands.send(PLACE, Placed, routing_key="order-42", timeout=5.0))
     r2 = await s2.recv_request()
     await s2.send(hub_error(r2.id, hub_pb2.NO_HANDLER, "no live instance"))
     r1 = await s1.recv_request()
@@ -479,7 +479,7 @@ async def test_no_handler_is_tried_on_each_other_hub_once(hub: FakeHub, hub2: Fa
     assert (await call).order_id == "o-1"
 
     # Both decline: the last NO_HANDLER is the answer, at once after the last answer.
-    call = asyncio.create_task(app.send(PLACE, Placed, routing_key="order-42", timeout=5.0))
+    call = asyncio.create_task(app.commands.send(PLACE, Placed, routing_key="order-42", timeout=5.0))
     r2 = await s2.recv_request()
     await s2.send(hub_error(r2.id, hub_pb2.NO_HANDLER, "no live instance"))
     r1 = await s1.recv_request()
@@ -495,7 +495,7 @@ async def test_no_handler_is_tried_on_each_other_hub_once(hub: FakeHub, hub2: Fa
 
 async def test_no_new_hop_after_the_deadline(hub: FakeHub, hub2: FakeHub) -> None:
     app, s1, s2 = await _two_hubs(hub, hub2)
-    call = asyncio.create_task(app.send(PLACE, Placed, routing_key="order-42", timeout=0.3))
+    call = asyncio.create_task(app.commands.send(PLACE, Placed, routing_key="order-42", timeout=0.3))
     r2 = await s2.recv_request()
     await asyncio.sleep(0.5)  # the deadline passes while the hub holds the request
     await s2.send(hub_error(r2.id, hub_pb2.NO_HANDLER, "no live instance"))
@@ -518,7 +518,7 @@ async def test_a_hub_that_did_not_take_the_request_is_not_tried_again(
 
     first = _connection(app, hub.address)
     first._block_writer(True)  # the first hub's writer is held: the request waits in its buffer
-    call = asyncio.create_task(app.send(PLACE, Placed, routing_key=key, timeout=5.0))
+    call = asyncio.create_task(app.commands.send(PLACE, Placed, routing_key=key, timeout=5.0))
     await eventually(lambda: _buffered(app))
     (id_,) = _pending(app)
     await _close_held(s1, first)  # its stream breaks before it was written: the request moves
@@ -546,7 +546,7 @@ async def test_the_unkeyed_next_hub_is_the_reference_order(hub: FakeHub, hub2: F
     s3 = await acknowledged(hub3, "hub-3")
     # The first unkeyed request takes the first turn (hub-1); the next hop is the untried live hubs as a list, at the
     # shared counter: [hub-2, hub-3][1 % 2] = hub-3 (the reference's list[counter % size], not a rotation).
-    call = asyncio.create_task(app.send(PLACE, Placed, timeout=2.0))
+    call = asyncio.create_task(app.commands.send(PLACE, Placed, timeout=2.0))
     r1 = await s1.recv_request()
     await s1.send(hub_error(r1.id, hub_pb2.NO_HANDLER, "no live instance"))
     r3 = await s3.recv_request()

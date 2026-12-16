@@ -124,7 +124,7 @@ async def test_without_a_jwks_no_token_is_an_identity(hub: FakeHub) -> None:
     @app.command_handler
     async def place_order(cmd: PlaceOrder) -> None:
         seen.append(current_caller())
-        await app.send(CancelOrder(cmd.order_id))  # another service's type: through the hub
+        await app.commands.send(CancelOrder(cmd.order_id))  # another service's type: through the hub
 
     await app.start()
     s = await acknowledged(hub)
@@ -542,7 +542,7 @@ async def test_a_message_guard_applies_to_a_streaming_request(hub: FakeHub, jwks
     app = new_app(hub, jwks_url=jwks.url, issuer=ISSUER)
     ran: list[str] = []
 
-    @app.stream_handler(guard=message_matches(lambda caller, query: False))
+    @app.streaming_query_handler(guard=message_matches(lambda caller, query: False))
     async def rows(query: ListOrders) -> AsyncIterator[Placed]:
         ran.append(query.order_id)
         yield Placed(query.order_id, 1)
@@ -572,7 +572,7 @@ async def test_a_message_guard_applies_to_a_subscription_request(hub: FakeHub, j
     app = new_app(hub, jwks_url=jwks.url, issuer=ISSUER)
     ran: list[str] = []
 
-    @app.subscription_handler(update=WatchUpdate, guard=message_matches(lambda caller, query: False))
+    @app.subscription_query_handler(update=WatchUpdate, guard=message_matches(lambda caller, query: False))
     async def watch(query: WatchOrders) -> WatchInitial:
         ran.append(query.topic)
         return WatchInitial(query.topic, 0)
@@ -610,7 +610,7 @@ async def test_a_message_guard_applies_to_an_in_process_call(hub: FakeHub, jwks:
     @app.command_handler
     async def place_order(command: PlaceOrder) -> Placed:
         try:
-            await app.query(GetOrder("o-1"), Placed)
+            await app.queries.send(GetOrder("o-1"), Placed)
         except HubError as error:
             nested.append(error)
         return Placed(command.order_id, 1)

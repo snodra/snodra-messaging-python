@@ -189,15 +189,15 @@ def _register(app: App) -> None:
     async def prices(query: Prices) -> list[Price]:
         return []
 
-    @app.stream_handler
+    @app.streaming_query_handler
     async def export(query: Export) -> AsyncIterator[Row]:
         yield Row(1)
 
-    @app.subscription_handler(update=Change)
+    @app.subscription_query_handler(update=Change)
     async def watch(query: Watch) -> Balance:
         return Balance(1)
 
-    @app.subscription_handler(update=Change, shared=True)
+    @app.subscription_query_handler(update=Change, shared=True)
     async def watch_all(query: WatchAll) -> Balance:
         return Balance(1)
 
@@ -209,7 +209,7 @@ def _events(app: App) -> None:
     @app.event_handler
     async def paid(event: Paid) -> None: ...
 
-    @app.event_handler(processor="audit")
+    @app.event_handler(processing_group="audit")
     async def audited(event: Paid) -> None: ...
 
 
@@ -390,7 +390,7 @@ async def test_an_app_without_handlers_declares_no_contract(hub: FakeHub) -> Non
 async def test_a_stream_handler_may_be_annotated_with_an_async_generator(hub: FakeHub) -> None:
     app = _app(hub)
 
-    @app.stream_handler
+    @app.streaming_query_handler
     async def rows(query: Rows) -> AsyncGenerator[Row, None]:
         yield Row(1)
 
@@ -413,13 +413,13 @@ async def test_a_handler_without_a_return_annotation_is_a_registration_error_nam
         yield Row(1)
 
     with pytest.raises(TypeError, match=r"handler .*rows.*no return annotation"):
-        app.stream_handler(rows)
+        app.streaming_query_handler(rows)
 
     async def watch(query: Watch):  # type: ignore[no-untyped-def]
         return Balance(1)
 
     with pytest.raises(TypeError, match=r"handler .*watch.*no return annotation"):
-        app.subscription_handler(update=Change)(watch)
+        app.subscription_query_handler(update=Change)(watch)
 
 
 async def test_a_stream_handler_annotated_with_something_else_fails_the_start_naming_it(hub: FakeHub) -> None:
@@ -428,7 +428,7 @@ async def test_a_stream_handler_annotated_with_something_else_fails_the_start_na
     async def rows(query: Rows) -> Row:  # type: ignore[misc]
         yield Row(1)
 
-    app.stream_handler(rows)  # type: ignore[type-var]
+    app.streaming_query_handler(rows)  # type: ignore[type-var]
     with pytest.raises(InvalidContract, match=r"rows.*AsyncIterator\[Item\]"):
         await app.start()
     await hub.no_stream_within(0.3)
@@ -484,7 +484,7 @@ async def test_the_saga_failure_notice_is_local_and_never_declared_as_an_event_c
     @app.event_handler
     async def notice(event: SagaCommandFailed) -> None: ...
 
-    @app.event_handler(processor="mail")
+    @app.event_handler(processing_group="mail")
     async def mail_notice(event: SagaCommandFailed) -> None: ...
 
     @app.event_handler
@@ -501,7 +501,7 @@ async def test_a_service_that_only_publishes_an_event_type_declares_nothing_for_
 
     @app.command_handler
     async def place(command: PlaceOrder) -> None:
-        await app.publish(Shipped(command.order_id))
+        await app.events.publish(Shipped(command.order_id))
 
     await app.start()
     register = await _first_register(hub)
@@ -515,7 +515,7 @@ async def test_two_handlers_of_one_event_type_with_different_versions_fail_start
     @app.event_handler
     async def tick_one(event: TickOne) -> None: ...
 
-    @app.event_handler(processor="other")
+    @app.event_handler(processing_group="other")
     async def tick_two(event: TickTwo) -> None: ...
 
     with pytest.raises(InvalidContract) as e:
@@ -563,7 +563,7 @@ async def test_two_handlers_of_one_event_type_that_agree_declare_it_once(hub: Fa
     @app.event_handler
     async def tick_one(event: TickOne) -> None: ...
 
-    @app.event_handler(processor="other")
+    @app.event_handler(processing_group="other")
     async def tick_same(event: TickSame) -> None: ...
 
     await app.start()
@@ -706,7 +706,7 @@ async def test_response_schema_on_the_request_type_of_a_handler_is_accepted(hub:
     async def handle(query: WithResponse) -> list[int]:
         return []
 
-    @app.subscription_handler(update=Change)
+    @app.subscription_query_handler(update=Change)
     async def watch(query: Watch) -> Balance:
         return Balance(1)
 

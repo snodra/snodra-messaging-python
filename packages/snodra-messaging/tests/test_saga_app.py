@@ -156,7 +156,7 @@ async def test_a_blocking_saga_handler_does_not_stall_an_in_process_command(hub:
         assert _blocking_entered is not None
         assert _blocking_release is not None
         await asyncio.wait_for(_blocking_entered.wait(), 2.0)
-        assert await asyncio.wait_for(app.send(Ask("pong"), str), 2.0) == "pong"
+        assert await asyncio.wait_for(app.commands.send(Ask("pong"), str), 2.0) == "pong"
         _blocking_release.set()
     finally:
         if _blocking_release is not None:
@@ -194,7 +194,7 @@ async def test_a_permanent_command_failure_sends_a_local_notice(hub: Any) -> Non
     async def notice(event: SagaCommandFailed) -> None:
         ordinary.append(type(event).__name__)
 
-    @app.event_handler(processor="mail")
+    @app.event_handler(processing_group="mail")
     async def mail_notice(event: SagaCommandFailed) -> None:
         named.append(type(event).__name__)
 
@@ -260,9 +260,9 @@ async def test_app_send_and_publish_refuse_inside_a_saga_handler(hub: Any) -> No
     app = new_app(hub)
     with saga_handling():
         with pytest.raises(ConfigurationError, match="SagaContext"):
-            await app.send(Ask("x"))
+            await app.commands.send(Ask("x"))
         with pytest.raises(ConfigurationError, match="SagaContext"):
-            await app.publish(AppStarted("o-1"))
+            await app.events.publish(AppStarted("o-1"))
 
 
 @message_type("test.Blocked")
@@ -480,7 +480,7 @@ class AppUsingSaga:
     @saga_start("order_id")
     async def started(self, event: AppStarted, ctx: SagaContext) -> None:
         assert _saga_app is not None
-        await _saga_app.send(Ask("x"))
+        await _saga_app.commands.send(Ask("x"))
 
 
 async def test_a_real_saga_handler_cannot_call_app_send(hub: Any) -> None:
@@ -499,7 +499,7 @@ async def test_a_real_saga_handler_cannot_call_app_send(hub: Any) -> None:
                 break
             await asyncio.sleep(0.01)
         assert len(failures) == 1
-        assert "App.send cannot be used inside a saga handler" in failures[0].error
+        assert "App.commands.send cannot be used inside a saga handler" in failures[0].error
         assert "SagaContext" in failures[0].error
     finally:
         _saga_app = None
@@ -544,7 +544,7 @@ async def test_a_failing_notice_handler_holds_back_neither_the_saga_nor_the_othe
             raise RuntimeError("the notice handler failed on purpose")
         ordinary.append(event.saga_id)
 
-    @app.event_handler(processor="mail")
+    @app.event_handler(processing_group="mail")
     async def mail_notice(event: SagaCommandFailed) -> None:
         named.append(event.saga_id)
 

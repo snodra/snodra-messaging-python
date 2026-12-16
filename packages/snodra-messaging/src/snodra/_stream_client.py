@@ -79,11 +79,11 @@ class _StreamEntry(OutboundRequest):
 class Stream[T]:
     """The items of a streaming query, read inside ``async with``.
 
-    ``stream = app.stream(query, Item)`` sends nothing; ``async with stream as items`` sends the request and waits for
-    the stream to open (its first part, or its end), and ``async for item in items`` yields the items as the hub relays
-    them, under the credit this library grants. Leaving the block cancels the stream on the hub when it has not ended,
-    whether the caller broke out of the loop, an exception left the block or its task was cancelled: nothing is left
-    running here, and the credits stop.
+    ``stream = app.queries.stream(query, Item)`` sends nothing; ``async with stream as items`` sends the request and
+    waits for the stream to open (its first part, or its end), and ``async for item in items`` yields the items as the
+    hub relays them, under the credit this library grants. Leaving the block cancels the stream on the hub when it has
+    not ended, whether the caller broke out of the loop, an exception left the block or its task was cancelled: nothing
+    is left running here, and the credits stop.
 
     A stream is entered once (a second ``async with`` is a ``RuntimeError``), and its items are read inside the block
     only (``async for`` outside it is a ``RuntimeError``).
@@ -115,7 +115,8 @@ class Stream[T]:
         """Sends the request and returns once the stream is open: its first part, or its end."""
         if self._state is not _State.NEW:
             raise RuntimeError(
-                f"a stream of {self._type} is entered once: `async with app.stream(...)` is the one block that sends it"
+                f"a stream of {self._type} is entered once: `async with app.queries.stream(...)` is the one block that "
+                "sends it"
             )
         self._state = _State.OPEN
         try:
@@ -140,7 +141,8 @@ class Stream[T]:
     def __aiter__(self) -> AsyncIterator[T]:
         if self._state is not _State.OPEN or self._items is None:
             raise RuntimeError(
-                f"the items of {self._type} are read inside `async with app.stream(...) as items`, with `async for`"
+                f"the items of {self._type} are read inside `async with app.queries.stream(...) as items`, with "
+                "`async for`"
             )
         return self._items
 

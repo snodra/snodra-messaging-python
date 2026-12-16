@@ -175,9 +175,9 @@ class Sends:
             reply_cls = _REPLIES.get(m.target, RawJson)
             call: Coroutine[Any, Any, Any]
             if is_query:
-                call = self._app.query(cls(m.payload), reply_cls, **options)
+                call = self._app.queries.send(cls(m.payload), reply_cls, **options)
             else:
-                call = self._app.send(cls(m.payload), reply_cls, **options)
+                call = self._app.commands.send(cls(m.payload), reply_cls, **options)
             reply = await call
         except Exception as e:
             return {"result": "error", "error": classify(e)}
@@ -198,7 +198,7 @@ class Sends:
         try:
             options = _options(m)
             del options["routing_key"]  # a stream goes to one target: unkeyed
-            async with self._app.stream(
+            async with self._app.queries.stream(
                 _request(cls, m.payload),
                 RawJson,
                 initial_credit=m.initial_credit,
@@ -227,7 +227,7 @@ class Sends:
         try:
             options = _options(m)
             del options["routing_key"]  # a subscription goes to every target: unkeyed
-            async with self._app.subscribe(
+            async with self._app.queries.subscribe(
                 _request(cls, m.payload),
                 RawJson,
                 RawJson,
@@ -259,7 +259,7 @@ class Sends:
         try:
             options = _options(m)
             del options["routing_key"]  # a gather goes to every target: unkeyed
-            gathered: Gathered[RawJson] = await self._app.gather(
+            gathered: Gathered[RawJson] = await self._app.queries.scatter_gather(
                 cls(m.payload), RawJson, max_results=m.max_results or 0, **options
             )
         except Exception as e:

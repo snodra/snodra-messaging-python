@@ -27,7 +27,7 @@ async def test_a_note_reaches_the_other_service() -> None:
 
         async with service, caller:
             await caller.ready(5)
-            assert await caller.query(Note("hello"), Note) == Note("hello")
+            assert await caller.queries.send(Note("hello"), Note) == Note("hello")
             assert hub.registered() == sorted([caller.instance_id, service.instance_id])
 
 

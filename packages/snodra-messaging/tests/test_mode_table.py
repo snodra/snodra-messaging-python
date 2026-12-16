@@ -62,8 +62,8 @@ def _register(app: App) -> Updates[WatchOrders, WatchUpdate]:
     """The four kinds of handler of the table: a command, a query, a streaming one and a subscription one."""
     app.command_handler(_command)
     app.query_handler(_query)
-    app.stream_handler(_stream)
-    register = app.subscription_handler(update=WatchUpdate)
+    app.streaming_query_handler(_stream)
+    register = app.subscription_query_handler(update=WatchUpdate)
     return register(_watch)
 
 
@@ -218,9 +218,9 @@ async def test_a_point_query_of_an_own_subscription_type_is_invalid_in_process(h
     await app.start()
     s = await acknowledged(hub)
     with pytest.raises(HubError) as raised:
-        await app.query(WatchOrders("t"), WatchInitial)
+        await app.queries.send(WatchOrders("t"), WatchInitial)
     assert (raised.value.code, raised.value.message) == (
         ErrorCode.INVALID_REQUEST,
-        "orders.WatchOrders is a subscription query: send it with App.subscribe (mode SUBSCRIPTION)",
+        "orders.WatchOrders is a subscription query: send it with app.queries.subscribe (mode SUBSCRIPTION)",
     )
     await s.nothing(0.2, "request", "permits")  # nothing went to the hub

@@ -45,13 +45,13 @@ retries and timeouts.
 - **Events through the outbox**: publish inside the same transaction as the service's own writes; a relay publishes what the
   outbox holds, at least once, and event handlers commit their processed-event marker with their work.
 - **Event processors and their status**: handlers run in the `default` processor or in a named one
-  (`processor="orders"`), each with one subscription, `<prefix>.<processor>` (the prefix is
+  (`processing_group="orders"`), each with one subscription, `<prefix>.<processor>` (the prefix is
   `Settings.subscription_prefix`, `SNODRA_EVENTS_SUBSCRIPTION_PREFIX`, the service name by default), and
   `processor:<processor>:<eventId>` markers, so a redelivery is
   skipped and one processor's failure does not hold another's. Every started processor reports its state, segments,
   counters and dead-letter count to the hub.
-- **Processor control**: the dashboard, or `app.pause_processor` and `app.resume_processor` from code, pauses and
-  resumes a processor persistently on every instance; a leased reset stops its subscription, runs the
+- **Processor control**: the dashboard, or `app.processor_control.pause` and `app.processor_control.resume` from
+  code, pauses and resumes a processor persistently on every instance; a leased reset stops its subscription, runs the
   `@app.reset_handler` handlers before anything is deleted or replayed, deletes the replayed range's markers, and
   replays from earliest, latest, timestamp or explicit positions. A handler declared with `replay=False` stays out of a
   replay, and control runs off the hub read loop.
@@ -75,9 +75,9 @@ retries and timeouts.
   backoff and send timeout, the deadline scheduler's poll and lease, and the external-call lease (`SNODRA_SAGAS_*`,
   `SNODRA_DEADLINES_*`, `SNODRA_EXTERNAL_CALLS_LEASE_MS`); `sagas_enabled=False` (`SNODRA_SAGAS_ENABLED`) runs no
   saga.
-- **Saga deadlines**: `ctx.schedule(...)` records a deadline and returns its id; `ctx.cancel_deadline(id)` and
-  `ctx.cancel_deadlines(name)` cancel one or every deadline of a name, and `@saga_deadline("charge-timeout", end=True)`
-  handles it. A leased scheduler claims the due deadlines, up to 100 a poll, runs each handler and marks it fired in
+- **Saga deadlines**: `ctx.deadlines.schedule(...)` records a deadline and returns its id;
+  `ctx.deadlines.cancel(id)` and `ctx.deadlines.cancel_all(name)` cancel one or every deadline of a name, and
+  `@saga_deadline("charge-timeout", end=True)` handles it. A leased scheduler claims the due deadlines, up to 100 a poll, runs each handler and marks it fired in
   one transaction.
 - **Testing**: `snodra.testing.SagaFixture` drives one saga class with events, command failures and time on the
   in-memory stores, using the real saga runtime with one attempt and firing due deadlines in order, so a test reads as
@@ -195,7 +195,7 @@ name of its own.
 @app.command_handler
 async def place_order(cmd: PlaceOrder) -> OrderReceipt:
     # A request sent while a request is handled carries its correlation id, the caller's token and the trace on.
-    stock = await app.query(CheckStock(items=cmd.items), Stock)
+    stock = await app.queries.send(CheckStock(items=cmd.items), Stock)
     if not stock.available:
         raise snodra.HandlerError("out of stock", details={"orderId": cmd.order_id})
     return OrderReceipt(order_id=cmd.order_id, total=42)
@@ -221,22 +221,22 @@ class OrderPlaced:
     total: int
 
 
-@app.event_handler(processor="orders")
+@app.event_handler(processing_group="orders")
 async def on_order_placed(event: OrderPlaced) -> None:
     await project_order(event)
 
 
 async with store.transaction():
-    await app.publish(OrderPlaced(order_id=cmd.order_id, total=cmd.total), key=cmd.order_id)
+    await app.events.publish(OrderPlaced(order_id=cmd.order_id, total=cmd.total), key=cmd.order_id)
 ```
 
 The relay publishes what the outbox holds, at least once; a redelivered event finds its
-`processor:orders:<eventId>` marker and is skipped. A handler without `processor=` runs in `default`.
+`processor:orders:<eventId>` marker and is skipped. A handler without `processing_group=` runs in `default`.
 
 A service's own admin endpoints work the dead letters and the pause from code, as the hub's dashboard does:
 `await app.dead_letters.retry(letter_id)` answers `Retried`, `Failed`, `Blocked` (behind its key's head) and so on,
-and `await app.pause_processor("orders")` pauses the processor on every instance. They also work the parked saga
-events, which the dashboard does not: `await app.saga_failures.retry(failure_id)` applies a parked saga event once.
+and `await app.processor_control.pause("orders")` pauses the processor on every instance. They also work the parked
+saga events, which the dashboard does not: `await app.saga_failures.retry(failure_id)` applies a parked saga event once.
 
 ## Documentation
 

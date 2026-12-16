@@ -321,12 +321,12 @@ class Probe:
             self._allowed.update(command.ids)
             return AllowReply(instance=self.instance, allowed=len(self._allowed))
 
-        @app.event_handler(processor=processor_name(self.family.name))
+        @app.event_handler(processing_group=processor_name(self.family.name))
         async def on_placed(event: OrderPlaced) -> None:
             self._fail_if_poison(event)
             self.ledger.observe_handled(event)
 
-        @app.event_handler(processor=processor_name(self.family.name), replay=False)
+        @app.event_handler(processing_group=processor_name(self.family.name), replay=False)
         async def on_placed_opt_out(event: OrderPlaced) -> None:
             self._fail_if_poison(event)
             self._opted_out += 1
@@ -376,7 +376,7 @@ class Probe:
                 ctx.associate_with(SAGA_ASSOCIATION_KEY, event.order_id)
                 if event.mode == "deadline":
                     delay = event.deadline_delay_ms / 1000 if event.deadline_delay_ms > 0 else 2.0
-                    ctx.schedule(
+                    ctx.deadlines.schedule(
                         delay,
                         SAGA_DEADLINE_NAME,
                         SagaDeadlinePayload(order_id=event.order_id, run=event.run, family=event.family),
@@ -451,7 +451,7 @@ class Probe:
         async def saga_slow(command: SagaSlow) -> SagaSlowReply:
             # The driver answers this send only after it probed the lease from the other language:
             # the command stays in flight, and the relay holds the saga's lease, until then.
-            await self.app.send(
+            await self.app.commands.send(
                 SagaSlowStarted(saga_id=command.saga_id, order_id=command.order_id, language=probe.settings.language)
             )
             return SagaSlowReply()

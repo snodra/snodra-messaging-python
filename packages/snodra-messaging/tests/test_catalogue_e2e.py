@@ -196,13 +196,13 @@ async def test_two_services_of_one_type_at_1_1_and_2_2_route_exactly_and_catalog
     _, v2 = await _serve_v2(hub)
     sender = await _sender(hub)
 
-    assert (await sender.send(PlaceOrderV1("a"), ReceiptV1)).order_id == "v1:a"
-    assert (await sender.send(PlaceOrderV2("b", 4), ReceiptV2)).order_id == "v2:b"
+    assert (await sender.commands.send(PlaceOrderV1("a"), ReceiptV1)).order_id == "v1:a"
+    assert (await sender.commands.send(PlaceOrderV2("b", 4), ReceiptV2)).order_id == "v2:b"
     assert len(v1) == 1
     assert len(v2) == 1
     assert (v1[0]["snodra-schema-version"], v1[0]["snodra-response-schema-version"]) == ("1", "1")
     assert (v2[0]["snodra-schema-version"], v2[0]["snodra-response-schema-version"]) == ("2", "2")
-    assert (await sender.send(PlaceOrderV2("c", 4), ReceiptV2)).total == 40
+    assert (await sender.commands.send(PlaceOrderV2("c", 4), ReceiptV2)).total == 40
 
     async with _catalogue(hub) as catalogue:
         listed = await catalogue.List(hub_pb2.ListCatalogRequest())
@@ -272,9 +272,11 @@ async def test_a_request_for_a_version_nobody_serves_is_no_handler_naming_the_li
     sender = await _sender(hub)
 
     with pytest.raises(HubError) as raised:
-        await sender.send(PlaceOrderV1("lonely"), ReceiptV1)
+        await sender.commands.send(PlaceOrderV1("lonely"), ReceiptV1)
     assert raised.value.code == ErrorCode.NO_HANDLER
     hubs_text = "no handler for cat.PlaceOrder (payload 1, response 1); live: (payload 2, response 2)"
     assert raised.value.detail == hubs_text, "the hub's exact text, with the live versions, is exposed"
     assert raised.value.message == f"No handler registered for 'cat.PlaceOrder': {hubs_text}"
-    assert (await sender.send(PlaceOrderV2("ok", 1), ReceiptV2)).order_id == "v2:ok", "the served version still answers"
+    assert (await sender.commands.send(PlaceOrderV2("ok", 1), ReceiptV2)).order_id == "v2:ok", (
+        "the served version still answers"
+    )

@@ -133,7 +133,7 @@ def test_call_deadline() -> None:
 async def test_send_writes_the_request_and_decodes_the_reply(hub: FakeHub) -> None:
     app = await start_app(hub, priorities={"orders.PlaceOrder": 7})
     s = await acknowledged(hub)
-    call = asyncio.create_task(app.send(PLACE, Placed, routing_key="o-1"))
+    call = asyncio.create_task(app.commands.send(PLACE, Placed, routing_key="o-1"))
     r = await s.recv_request()
     assert (r.kind, r.type, r.routing_key, r.timeout_ms, r.mode, r.priority) == (
         hub_pb2.COMMAND,
@@ -148,7 +148,7 @@ async def test_send_writes_the_request_and_decodes_the_reply(hub: FakeHub) -> No
     await s.send(_reply(r.id, b'{"orderId":"o-1","total":42}'))
     assert await call == Placed("o-1", 42)
 
-    query = asyncio.create_task(app.query(GetOrder("o-2"), Placed, priority=3, headers={"x-tenant": "t-1"}))
+    query = asyncio.create_task(app.queries.send(GetOrder("o-2"), Placed, priority=3, headers={"x-tenant": "t-1"}))
     r = await s.recv_request()
     assert (r.kind, r.type, r.routing_key, r.priority, dict(r.headers)) == (
         hub_pb2.QUERY,
@@ -165,7 +165,7 @@ async def test_send_writes_the_request_and_decodes_the_reply(hub: FakeHub) -> No
     await s.send(_reply(r.id, b'{"orderId":"o-2","total":7}'))
     assert await query == Placed("o-2", 7)
 
-    no_result = asyncio.create_task(app.send(CancelOrder("o-3")))  # no result type: None
+    no_result = asyncio.create_task(app.commands.send(CancelOrder("o-3")))  # no result type: None
     r = await s.recv_request()
     assert r.priority == 0
     await s.send(_reply(r.id, b"{}"))
@@ -185,22 +185,22 @@ async def test_a_call_refuses_bad_options_before_anything_is_sent(hub: FakeHub) 
         {"retry": True},
     ):
         with pytest.raises((ValueError, TypeError)):
-            await app.send(PLACE, **options)
+            await app.commands.send(PLACE, **options)
     with pytest.raises(TypeError, match="message_type"):
-        await app.send(Placed("o-1", 1))
+        await app.commands.send(Placed("o-1", 1))
     await s.nothing(0.1, "request")
 
 
 async def test_every_attempt_has_a_fresh_id(hub: FakeHub) -> None:
     app = await start_app(hub)
     s = await acknowledged(hub)
-    calls = [asyncio.create_task(app.send(PlaceOrder(f"o-{i}", []))) for i in range(10)]
+    calls = [asyncio.create_task(app.commands.send(PlaceOrder(f"o-{i}", []))) for i in range(10)]
     first = [await s.recv_request() for _ in range(10)]
     assert len(_pending(app)) == 10  # ten pending at once
     for r in first:
         await s.send(_reply(r.id))
     await asyncio.gather(*calls)
-    calls = [asyncio.create_task(app.send(PlaceOrder(f"o-{i}", []))) for i in range(5)]
+    calls = [asyncio.create_task(app.commands.send(PlaceOrder(f"o-{i}", []))) for i in range(5)]
     rest = [await s.recv_request() for _ in range(5)]
     for r in rest:
         await s.send(_reply(r.id))
@@ -218,7 +218,7 @@ async def test_the_local_guard_waits_the_hubs_bound_plus_one_second(hub: FakeHub
     await s.ack(ack("hub-1", max_ms=200))
     await app.ready(timeout=1.0)
     started = time.monotonic()
-    call = asyncio.create_task(app.send(PLACE))
+    call = asyncio.create_task(app.commands.send(PLACE))
     r = await s.recv_request()
     assert r.timeout_ms == 0
     with pytest.raises(HubError) as raised:
@@ -230,7 +230,7 @@ async def test_the_local_guard_waits_the_hubs_bound_plus_one_second(hub: FakeHub
     )
     assert not _pending(app)
     await s.send(_reply(r.id))  # a late reply is dropped
-    call = asyncio.create_task(app.send(PLACE))  # the stream is fine
+    call = asyncio.create_task(app.commands.send(PLACE))  # the stream is fine
     r = await s.recv_request()
     await s.send(_reply(r.id))
     await call
@@ -242,12 +242,12 @@ async def test_no_hub_waits_until_the_deadline_then_never_sent(hub: FakeHub) -> 
     await s.recv_register()
     started = time.monotonic()
     with pytest.raises(NeverSent, match=r"^no hub connected within 300 ms$"):
-        await app.send(PLACE, timeout=0.3)
+        await app.commands.send(PLACE, timeout=0.3)
     within(time.monotonic() - started, 0.28, 0.45)
     await s.nothing(0.05, "request")
     assert not _pending(app)
     # Woken by the ack, not by the deadline.
-    call = asyncio.create_task(app.send(PLACE, timeout=1.0))
+    call = asyncio.create_task(app.commands.send(PLACE, timeout=1.0))
     await asyncio.sleep(0.1)  # the call waits for a hub meanwhile
     acked = time.monotonic()
     await s.ack(ack("hub-1"))
@@ -265,7 +265,7 @@ async def test_a_reconnected_hub_wakes_a_waiting_call(hub: FakeHub) -> None:
     s = await hub.next_stream()
     await s.recv_register()
     await eventually(lambda: app.hub_ids() == [])
-    call = asyncio.create_task(app.send(PLACE, timeout=2.0))
+    call = asyncio.create_task(app.commands.send(PLACE, timeout=2.0))
     await asyncio.sleep(0.1)  # the call waits for a hub meanwhile
     acked = time.monotonic()
     await s.ack(ack("hub-1"))
@@ -281,7 +281,7 @@ async def test_a_buffered_request_is_never_sent_when_the_stream_breaks(hub: Fake
     conn = _connection(app)
     conn._block_writer(True)
     started = time.monotonic()
-    call = asyncio.create_task(app.send(PLACE, timeout=0.4))
+    call = asyncio.create_task(app.commands.send(PLACE, timeout=0.4))
     await eventually(lambda: _buffered_on_current_stream(app))
     await s.close(grpc.StatusCode.UNAVAILABLE, "restart")
     s2 = await hub.next_stream()  # the writer is still held: no Register, no ack
@@ -300,7 +300,7 @@ async def test_an_unwritten_request_moves_to_the_next_stream_with_its_id_and_ful
     s = await acknowledged(hub)
     conn = _connection(app)
     conn._block_writer(True)
-    call = asyncio.create_task(app.send(PLACE, timeout=2.0))
+    call = asyncio.create_task(app.commands.send(PLACE, timeout=2.0))
     await eventually(lambda: _buffered_on_current_stream(app))
     (id_,) = _pending(app)
     await _close_held(s, conn)
@@ -319,7 +319,7 @@ async def test_the_ninth_lost_buffer_is_never_sent(hub: FakeHub) -> None:
     await s.recv_register()
     conn._block_writer(True)
     await s.ack(ack("hub-1"))
-    call = asyncio.create_task(app.send(PLACE, timeout=10.0))
+    call = asyncio.create_task(app.commands.send(PLACE, timeout=10.0))
     ids: set[str] = set()
     for lost in range(1, 10):
         await eventually(lambda: _buffered_on_current_stream(app), within=2.0)
@@ -340,7 +340,7 @@ async def test_the_ninth_lost_buffer_is_never_sent(hub: FakeHub) -> None:
 async def test_a_written_request_is_outcome_unknown_when_the_stream_breaks(hub: FakeHub) -> None:
     app = await start_app(hub)
     s = await acknowledged(hub)
-    call = asyncio.create_task(app.send(PLACE, timeout=2.0))
+    call = asyncio.create_task(app.commands.send(PLACE, timeout=2.0))
     await s.recv_request()
     await s.close(grpc.StatusCode.UNAVAILABLE, "hub restart")
     with pytest.raises(OutcomeUnknown, match=r"^hub stream closed: UNAVAILABLE \(hub restart\)$"):
@@ -370,7 +370,7 @@ async def test_every_error_code_reaches_the_caller(hub: FakeHub) -> None:
         42: (ErrorCode.HANDLER_ERROR, "hub said 42"),
     }
     for wire, (code, message) in expected.items():
-        call = asyncio.create_task(app.send(PLACE))
+        call = asyncio.create_task(app.commands.send(PLACE))
         r = await s.recv_request()
         await s.send(hub_error(r.id, wire, f"hub said {wire}"))
         with pytest.raises(HubError) as raised:
@@ -378,7 +378,7 @@ async def test_every_error_code_reaches_the_caller(hub: FakeHub) -> None:
         assert (raised.value.code, raised.value.message, raised.value.details) == (code, message, b""), wire
     # A request for a version nobody serves: the hub names the live ones, and the caller reads them as `detail`.
     unserved = "no handler for orders.PlaceOrder (payload 1, response 1); live: (payload 2, response 2)"
-    call = asyncio.create_task(app.send(PLACE))
+    call = asyncio.create_task(app.commands.send(PLACE))
     r = await s.recv_request()
     await s.send(hub_error(r.id, 1, unserved))
     with pytest.raises(HubError) as raised:
@@ -392,7 +392,7 @@ async def test_every_error_code_reaches_the_caller(hub: FakeHub) -> None:
         (ErrorCode.PERMISSION_DENIED, "not your order", b""),
         (ErrorCode.INVALID_REQUEST, "unknown sku", b""),
     ):
-        call = asyncio.create_task(app.send(PLACE))
+        call = asyncio.create_task(app.commands.send(PLACE))
         r = await s.recv_request()
         await s.send(_reply_error(r.id, code, message, details))
         with pytest.raises(HubError) as raised:
@@ -406,7 +406,7 @@ async def test_a_handlers_no_handler_answer_is_not_tried_elsewhere(hub: FakeHub,
     s1 = await acknowledged(hub, "hub-1")
     s2 = await acknowledged(hub2, "hub-2")
     await eventually(lambda: app.hub_ids() == ["hub-1", "hub-2"])
-    call = asyncio.create_task(app.send(PLACE))
+    call = asyncio.create_task(app.commands.send(PLACE))
     r = await s1.recv_request()
     await s1.send(_reply_error(r.id, ErrorCode.NO_HANDLER, "no handler for type orders.PlaceOrder"))
     with pytest.raises(HubError) as raised:
@@ -430,7 +430,7 @@ async def test_after_no_handler_the_other_hub_gets_the_same_request_with_the_ful
     hub: FakeHub, hub2: FakeHub
 ) -> None:
     app, s1, s2 = await _two_hubs(hub, hub2)
-    call = asyncio.create_task(app.send(PLACE, Placed, timeout=1.0))
+    call = asyncio.create_task(app.commands.send(PLACE, Placed, timeout=1.0))
     r1 = await s1.recv_request()
     await asyncio.sleep(0.2)  # the first hub answers late: the next hop still carries the full timeout
     await s1.send(hub_error(r1.id, ErrorCode.NO_HANDLER, "no handler"))
@@ -446,7 +446,7 @@ async def test_after_no_handler_the_other_hub_gets_the_same_request_with_the_ful
 async def test_when_every_live_hub_declined_the_last_no_handler_comes_at_once(hub: FakeHub, hub2: FakeHub) -> None:
     app, s1, s2 = await _two_hubs(hub, hub2)
     started = time.monotonic()
-    call = asyncio.create_task(app.send(PLACE, timeout=0.3))
+    call = asyncio.create_task(app.commands.send(PLACE, timeout=0.3))
     r = await s1.recv_request()
     await s1.send(hub_error(r.id, ErrorCode.NO_HANDLER, "no handler"))
     r = await s2.recv_request()
@@ -464,7 +464,7 @@ async def test_when_every_live_hub_declined_the_last_no_handler_comes_at_once(hu
 async def test_no_new_hop_after_the_deadline(hub: FakeHub, hub2: FakeHub) -> None:
     app, s1, s2 = await _two_hubs(hub, hub2)
     started = time.monotonic()
-    call = asyncio.create_task(app.send(PLACE, timeout=0.3))
+    call = asyncio.create_task(app.commands.send(PLACE, timeout=0.3))
     r = await s1.recv_request()
     await asyncio.sleep(max(0.0, started + 0.5 - time.monotonic()))
     await s1.send(hub_error(r.id, ErrorCode.NO_HANDLER, "no handler"))
@@ -478,7 +478,7 @@ async def test_a_hub_that_did_not_take_the_request_is_not_tried_again(hub: FakeH
     app, s1, s2 = await _two_hubs(hub, hub2)
     first = _connection(app, 0)
     first._block_writer(True)
-    call = asyncio.create_task(app.send(PLACE, timeout=2.0))
+    call = asyncio.create_task(app.commands.send(PLACE, timeout=2.0))
     await eventually(lambda: _buffered_on_current_stream(app, 0))
     (id_,) = _pending(app)
     await _close_held(s1, first)
@@ -501,7 +501,7 @@ async def test_the_next_unkeyed_hub_is_taken_from_the_untried_ones_by_the_shared
     b = await acknowledged(hub2, "hub-b")
     c = await acknowledged(hub3, "hub-c")
     await eventually(lambda: app.hub_ids() == ["hub-a", "hub-b", "hub-c"])
-    call = asyncio.create_task(app.send(PLACE))
+    call = asyncio.create_task(app.commands.send(PLACE))
     r = await a.recv_request()  # turn 0 of three
     await a.send(hub_error(r.id, ErrorCode.NO_HANDLER, "no handler"))
     r = await c.recv_request()  # the untried [b, c], turn 1: c
@@ -512,7 +512,7 @@ async def test_the_next_unkeyed_hub_is_taken_from_the_untried_ones_by_the_shared
 
 async def test_an_answer_counts_only_from_the_stream_the_request_was_written_to(hub: FakeHub, hub2: FakeHub) -> None:
     app, s1, s2 = await _two_hubs(hub, hub2)
-    call = asyncio.create_task(app.send(PLACE, Placed))
+    call = asyncio.create_task(app.commands.send(PLACE, Placed))
     r = await s1.recv_request()
     await s2.send(_reply(r.id, b'{"orderId":"o-1","total":2}'))  # the same id on another stream: dropped
     await s1.send(_reply(r.id, b'{"orderId":"o-1","total":1}'))
@@ -535,7 +535,7 @@ async def test_a_half_closed_stream_is_never_picked(hub: FakeHub) -> None:
 async def test_retry_after_no_handler_with_a_fresh_id_and_the_remaining_budget(hub: FakeHub) -> None:
     app = await start_app(hub)
     s = await acknowledged(hub)
-    call = asyncio.create_task(app.send(PLACE, Placed, timeout=5.0, retry=RetryPolicy(3, 0.02)))
+    call = asyncio.create_task(app.commands.send(PLACE, Placed, timeout=5.0, retry=RetryPolicy(3, 0.02)))
     r1 = await s.recv_request()
     assert 4900 < r1.timeout_ms <= 5000
     await s.send(hub_error(r1.id, ErrorCode.NO_HANDLER, "no handler"))
@@ -551,7 +551,7 @@ async def test_retry_after_no_handler_with_a_fresh_id_and_the_remaining_budget(h
 async def test_retry_without_a_caller_timeout_never_sends_zero(hub: FakeHub) -> None:
     app = await start_app(hub, retry=RetryPolicy(3, 0.02))
     s = await acknowledged(hub)  # default_timeout_ms 5000
-    call = asyncio.create_task(app.send(PLACE))
+    call = asyncio.create_task(app.commands.send(PLACE))
     r1 = await s.recv_request()
     assert 4900 < r1.timeout_ms <= 5000
     await s.send(hub_error(r1.id, ErrorCode.NO_HANDLER, "no handler"))
@@ -562,13 +562,13 @@ async def test_retry_without_a_caller_timeout_never_sends_zero(hub: FakeHub) -> 
     # The type's override is the budget.
     await s.send(hub_pb2.ServerMessage(register_ack=ack("hub-1", type_timeouts_ms={"orders.PlaceOrder": 1500})))
     await eventually(lambda: bool(_ack(app).type_timeouts_ms))
-    call = asyncio.create_task(app.send(PLACE))
+    call = asyncio.create_task(app.commands.send(PLACE))
     r = await s.recv_request()
     assert 1400 < r.timeout_ms <= 1500
     await s.send(_reply(r.id))
     await call
     # retry=False sends once, and 0.
-    call = asyncio.create_task(app.send(PLACE, retry=False))
+    call = asyncio.create_task(app.commands.send(PLACE, retry=False))
     r = await s.recv_request()
     assert r.timeout_ms == 0
     await s.send(hub_error(r.id, ErrorCode.NO_HANDLER, "no handler"))
@@ -581,14 +581,14 @@ async def test_a_command_is_never_retried_after_an_unknown_outcome(hub: FakeHub)
     app = await start_app(hub, retry=RetryPolicy(3, 0.02))
     s = await acknowledged(hub)
     for code in (ErrorCode.TIMEOUT, ErrorCode.HANDLER_DISCONNECTED):
-        call = asyncio.create_task(app.send(PLACE, timeout=2.0))
+        call = asyncio.create_task(app.commands.send(PLACE, timeout=2.0))
         r = await s.recv_request()
         await s.send(hub_error(r.id, code, "lost"))
         with pytest.raises(HubError) as raised:
             await call
         assert raised.value.code == code
         await s.nothing(0.2, "request")
-    call = asyncio.create_task(app.send(PLACE, timeout=2.0))
+    call = asyncio.create_task(app.commands.send(PLACE, timeout=2.0))
     await s.recv_request()
     await s.close(grpc.StatusCode.UNAVAILABLE, "broken after the write")
     with pytest.raises(OutcomeUnknown):
@@ -597,7 +597,7 @@ async def test_a_command_is_never_retried_after_an_unknown_outcome(hub: FakeHub)
     await s.nothing(0.2, "request")
     # A query is retried after the same answers.
     for code in (ErrorCode.TIMEOUT, ErrorCode.HANDLER_DISCONNECTED):
-        query = asyncio.create_task(app.query(GetOrder("o-1"), Placed, timeout=2.0))
+        query = asyncio.create_task(app.queries.send(GetOrder("o-1"), Placed, timeout=2.0))
         r = await s.recv_request()
         await s.send(hub_error(r.id, code, "lost"))
         r2 = await s.recv_request()
@@ -610,7 +610,7 @@ async def test_no_retry_with_less_than_the_minimum_left(hub: FakeHub) -> None:
     app = await start_app(hub)
     s = await acknowledged(hub)
     started = time.monotonic()
-    call = asyncio.create_task(app.send(PLACE, timeout=0.3, retry=RetryPolicy(3, initial_backoff=0.1)))
+    call = asyncio.create_task(app.commands.send(PLACE, timeout=0.3, retry=RetryPolicy(3, initial_backoff=0.1)))
     r = await s.recv_request()
     await asyncio.sleep(max(0.0, started + 0.1 - time.monotonic()))  # the first answer at 0.1 s
     await s.send(hub_error(r.id, ErrorCode.NO_HANDLER, "no handler"))
@@ -621,7 +621,7 @@ async def test_no_retry_with_less_than_the_minimum_left(hub: FakeHub) -> None:
     # Given up at once, without the wait: budget 1 s, the first answer at 0.5 s, a wait of 0.24 to 0.36 s would leave
     # less than max(0.3, 0.25) s. Waiting first would end the call 0.74 s in at the earliest.
     started = time.monotonic()
-    call = asyncio.create_task(app.send(PLACE, timeout=1.0, retry=RetryPolicy(3, initial_backoff=0.3)))
+    call = asyncio.create_task(app.commands.send(PLACE, timeout=1.0, retry=RetryPolicy(3, initial_backoff=0.3)))
     r = await s.recv_request()
     await asyncio.sleep(max(0.0, started + 0.5 - time.monotonic()))
     await s.send(hub_error(r.id, ErrorCode.NO_HANDLER, "no handler"))
@@ -635,7 +635,7 @@ async def test_a_zero_timeout_lets_the_hub_decide_over_the_default(hub: FakeHub)
     app = await start_app(hub, request_timeout=5.0)
     s = await acknowledged(hub)
     for timeout in (0, -1.0):
-        call = asyncio.create_task(app.send(PLACE, timeout=timeout))
+        call = asyncio.create_task(app.commands.send(PLACE, timeout=timeout))
         r = await s.recv_request()
         assert r.timeout_ms == 0
         await s.send(_reply(r.id))
@@ -648,7 +648,7 @@ async def test_a_zero_timeout_still_waits_the_default_for_a_hub(hub: FakeHub) ->
     await s.recv_register()
     started = time.monotonic()
     with pytest.raises(NeverSent, match=r"^no hub connected within 300 ms$"):
-        await app.send(PLACE, timeout=0)
+        await app.commands.send(PLACE, timeout=0)
     within(time.monotonic() - started, 0.28, 0.6)
 
 
@@ -656,7 +656,7 @@ async def test_the_per_call_timeout_wins_over_the_default(hub: FakeHub) -> None:
     app = await start_app(hub, request_timeout=5.0)
     s = await acknowledged(hub)
     for timeout, sent in ((1.2, 1200), (None, 5000)):
-        call = asyncio.create_task(app.send(PLACE, timeout=timeout))
+        call = asyncio.create_task(app.commands.send(PLACE, timeout=timeout))
         r = await s.recv_request()
         assert r.timeout_ms == sent
         await s.send(_reply(r.id))
@@ -671,7 +671,7 @@ async def test_a_full_outbound_buffer_makes_send_wait_until_the_stream_ends(hub:
     s = await acknowledged(hub)
     conn = _connection(app)
     conn._block_writer(True)
-    calls = [asyncio.create_task(app.send(PlaceOrder(f"o-{i}", []), timeout=5.0)) for i in range(257)]
+    calls = [asyncio.create_task(app.commands.send(PlaceOrder(f"o-{i}", []), timeout=5.0)) for i in range(257)]
     await eventually(lambda: len(_pending(app)) == 256)
     stream = conn._stream
     assert stream is not None
@@ -693,7 +693,7 @@ async def test_shutdown_wakes_a_send_waiting_for_room(hub: FakeHub) -> None:
     conn = _connection(app)
     conn._block_writer(True)
     try:
-        calls = [asyncio.create_task(app.send(PlaceOrder(f"o-{i}", []), timeout=5.0)) for i in range(257)]
+        calls = [asyncio.create_task(app.commands.send(PlaceOrder(f"o-{i}", []), timeout=5.0)) for i in range(257)]
         await eventually(lambda: len(_pending(app)) == 256)
         started = time.monotonic()
         await app.shutdown()
@@ -717,7 +717,7 @@ async def test_a_handler_being_drained_can_still_send(hub: FakeHub) -> None:
     async def place_order(cmd: PlaceOrder) -> Placed:
         started.set()
         await release.wait()
-        order = await app.query(GetOrder(cmd.order_id), Placed, timeout=2.0)
+        order = await app.queries.send(GetOrder(cmd.order_id), Placed, timeout=2.0)
         return Placed(cmd.order_id, order.total + 1)
 
     await app.start()
@@ -750,7 +750,7 @@ async def test_a_stream_dropped_during_the_drain_comes_back_empty_and_carries_th
     async def place_order(cmd: PlaceOrder) -> Placed:
         started.set()
         await release.wait()
-        order = await app.query(GetOrder(cmd.order_id), Placed, timeout=2.0)
+        order = await app.queries.send(GetOrder(cmd.order_id), Placed, timeout=2.0)
         answered.append(order)
         return Placed(cmd.order_id, order.total + 1)
 
@@ -786,7 +786,7 @@ async def test_a_send_after_the_drain_is_never_sent(hub: FakeHub, monkeypatch: p
 
     async def drain_then_send(timeout: float) -> None:  # noqa: ASYNC109 (the drain's bound)
         await drain(timeout)
-        after.append(asyncio.create_task(app.send(PLACE, timeout=1.0)))  # runs once the drain is over
+        after.append(asyncio.create_task(app.commands.send(PLACE, timeout=1.0)))  # runs once the drain is over
 
     monkeypatch.setattr(app._dispatcher, "drain", drain_then_send)
     started = time.monotonic()
@@ -796,14 +796,14 @@ async def test_a_send_after_the_drain_is_never_sent(hub: FakeHub, monkeypatch: p
     assert time.monotonic() - started < 0.6  # at once, not at the call's deadline
     assert not await _requests_until_end(s)
     with pytest.raises(NeverSent, match="shutting down"):
-        await app.send(PLACE, timeout=1.0)
+        await app.commands.send(PLACE, timeout=1.0)
     assert not _pending(app)
 
 
 async def test_a_written_request_is_outcome_unknown_at_shutdown(hub: FakeHub) -> None:
     app = await start_app(hub)
     s = await acknowledged(hub)
-    call = asyncio.create_task(app.send(PLACE, timeout=5.0))
+    call = asyncio.create_task(app.commands.send(PLACE, timeout=5.0))
     await s.recv_request()
     await app.shutdown()
     with pytest.raises(OutcomeUnknown, match=r"^hub connection stopped$"):
@@ -817,7 +817,7 @@ async def test_a_written_request_is_outcome_unknown_at_shutdown(hub: FakeHub) ->
 async def test_a_cancelled_caller_gets_cancelled_error_and_nothing_leaks(hub: FakeHub) -> None:
     app = await start_app(hub)
     s = await acknowledged(hub)
-    call = asyncio.create_task(app.send(PLACE))
+    call = asyncio.create_task(app.commands.send(PLACE))
     r = await s.recv_request()
     call.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -828,7 +828,7 @@ async def test_a_cancelled_caller_gets_cancelled_error_and_nothing_leaks(hub: Fa
     started = time.monotonic()
     with pytest.raises(TimeoutError) as timed_out:
         async with asyncio.timeout(0.1):
-            await app.send(PLACE)
+            await app.commands.send(PLACE)
     assert not isinstance(timed_out.value, SnodraError)
     within(time.monotonic() - started, 0.09, 0.3)
     r = await s.recv_request()
@@ -843,7 +843,7 @@ async def test_a_cancelled_caller_gets_cancelled_error_and_nothing_leaks(hub: Fa
 
     async def group_of_two() -> None:
         async with asyncio.TaskGroup() as tg:
-            sent.append(tg.create_task(app.send(PLACE)))
+            sent.append(tg.create_task(app.commands.send(PLACE)))
             tg.create_task(sibling())
 
     with pytest.raises(ExceptionGroup) as group:
@@ -860,7 +860,7 @@ async def test_a_call_cancelled_while_buffered_is_never_written(hub: FakeHub) ->
     s = await acknowledged(hub)
     conn = _connection(app)
     conn._block_writer(True)
-    call = asyncio.create_task(app.send(PLACE))
+    call = asyncio.create_task(app.commands.send(PLACE))
     await eventually(lambda: _buffered_on_current_stream(app))
     call.cancel()
     with pytest.raises(asyncio.CancelledError):

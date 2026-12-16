@@ -124,11 +124,11 @@ def _register_all(app: App) -> None:
     async def ask(query: Ask) -> Answer:
         return Answer(query.n)
 
-    @app.stream_handler
+    @app.streaming_query_handler
     async def rows(query: Rows) -> AsyncIterator[Row]:
         yield Row(query.n)
 
-    @app.subscription_handler(update=Change)
+    @app.subscription_query_handler(update=Change)
     async def watch(query: Watch) -> Balance:
         return Balance(query.n)
 
@@ -370,32 +370,32 @@ async def test_every_mode_sends_both_headers_with_the_declared_versions(hub: Fak
     s = await acknowledged(hub)
     await app.ready(2.0)
 
-    unary = asyncio.create_task(app.query(Ask(1), Answer))
+    unary = asyncio.create_task(app.queries.send(Ask(1), Answer))
     r = await s.recv_request()
     assert _versions(r) == ("2", "3")
     await s.send(_answer(r))
     assert await unary == Answer(1)
 
-    plain = asyncio.create_task(app.send(Cmd(1), Plain))
+    plain = asyncio.create_task(app.commands.send(Cmd(1), Plain))
     r = await s.recv_request()
     assert _versions(r) == ("9", "1"), "a plain reply type is version 1"
     await s.send(_answer(r))
     assert await plain == Plain(1)
 
-    optional = asyncio.create_task(app.query(Ask(1), Answer | None))  # type: ignore[arg-type]
+    optional = asyncio.create_task(app.queries.send(Ask(1), Answer | None))  # type: ignore[arg-type]
     r = await s.recv_request()
     assert _versions(r) == ("2", "3"), "an optional reply has its own version"
     await s.send(_answer(r))
     assert await optional == Answer(1)
 
-    gathered = asyncio.create_task(app.gather(Ask(1), Answer))
+    gathered = asyncio.create_task(app.queries.scatter_gather(Ask(1), Answer))
     r = await s.recv_request()
     assert (r.mode, _versions(r)) == (hub_pb2.SCATTER_GATHER, ("2", "3"))
     await s.send(hub_pb2.ServerMessage(end=hub_pb2.ReplyEnd(request_id=r.id, parts=0)))
     await gathered
 
     async def read_stream() -> None:
-        async with app.stream(Rows(1), Row) as items:
+        async with app.queries.stream(Rows(1), Row) as items:
             async for _ in items:
                 pass
 
@@ -406,7 +406,7 @@ async def test_every_mode_sends_both_headers_with_the_declared_versions(hub: Fak
     await streamed
 
     async def follow() -> None:
-        async with app.subscribe(Watch(1), Balance, Change) as sub:
+        async with app.queries.subscribe(Watch(1), Balance, Change) as sub:
             async for _ in sub:
                 pass
 
@@ -423,7 +423,7 @@ async def test_a_call_that_names_no_result_sends_version_1_of_the_response(hub: 
     await app.start()
     s = await acknowledged(hub)
     await app.ready(2.0)
-    call = asyncio.create_task(app.send(Cmd(1)))
+    call = asyncio.create_task(app.commands.send(Cmd(1)))
     r = await s.recv_request()
     assert _versions(r) == ("9", "1")
     await s.send(_answer(r, b"{}"))
@@ -453,9 +453,9 @@ async def test_the_local_path_carries_both_headers_too(hub: FakeHub) -> None:
         return Plain(1)
 
     await app.start()
-    assert await app.query(Ask(1), Answer) == Answer(1)
-    await app.send(Cmd(1), Plain)
-    await app.send(Cmd(1))  # no result named: what this instance's handler answers
+    assert await app.queries.send(Ask(1), Answer) == Answer(1)
+    await app.commands.send(Cmd(1), Plain)
+    await app.commands.send(Cmd(1))  # no result named: what this instance's handler answers
     assert [(h[PAYLOAD_HEADER], h[RESPONSE_HEADER]) for h in seen] == [("2", "3"), ("9", "1"), ("9", "1")]
 
 
@@ -476,15 +476,15 @@ async def test_a_user_header_with_a_reserved_version_name_is_refused_before_anyt
     s = await acknowledged(hub)
     await app.ready(2.0)
     with pytest.raises(ReservedHeader, match="snodra-schema-version"):
-        await app.send(Cmd(1), headers={name: "9"})
+        await app.commands.send(Cmd(1), headers={name: "9"})
     with pytest.raises(ReservedHeader):
-        await app.query(Ask(1), Answer, headers={name: "9"})
+        await app.queries.send(Ask(1), Answer, headers={name: "9"})
     with pytest.raises(ReservedHeader):
-        app.stream(Rows(1), Row, headers={name: "9"})
+        app.queries.stream(Rows(1), Row, headers={name: "9"})
     with pytest.raises(ReservedHeader):
-        app.subscribe(Watch(1), Balance, Change, headers={name: "9"})
+        app.queries.subscribe(Watch(1), Balance, Change, headers={name: "9"})
     with pytest.raises(ReservedHeader):
-        await app.gather(Ask(1), Answer, headers={name: "9"})
+        await app.queries.scatter_gather(Ask(1), Answer, headers={name: "9"})
     await s.nothing(0.2, "request")
 
 
@@ -497,7 +497,7 @@ async def test_a_local_call_refuses_the_reserved_names_too(hub: FakeHub) -> None
 
     await app.start()
     with pytest.raises(ReservedHeader):
-        await app.send(Cmd(1), headers={"Snodra-Response-Schema-Version": "1"})
+        await app.commands.send(Cmd(1), headers={"Snodra-Response-Schema-Version": "1"})
 
 
 # ---- the saga records both and the relay forwards them ---------------------------------------
@@ -644,8 +644,8 @@ async def test_a_published_event_carries_snodra_schema_version(hub: FakeHub) -> 
     app = new_app(hub, store=store, event_store=events)
     await app.start()
     async with store.transaction():
-        await app.publish(Fact(1))
-        await app.publish(Quiet(2))
+        await app.events.publish(Fact(1))
+        await app.events.publish(Quiet(2))
     await eventually(lambda: len(events.events) == 2, 5.0)
     published = {e.type_name: e.headers for e in events.events}
     assert published["v.Fact"][EventHeaders.SCHEMA_VERSION] == "2"
@@ -864,7 +864,7 @@ async def test_two_handlers_of_one_event_type_in_one_processor_with_other_versio
         assert "version 2" in str(e.value)
         assert "version 3" in str(e.value)
 
-        @app.event_handler(processor="other")  # another processor consumes its own version
+        @app.event_handler(processing_group="other")  # another processor consumes its own version
         async def other(event: FactThree) -> None: ...
     finally:
         await hub.stop()

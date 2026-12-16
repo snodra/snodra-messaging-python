@@ -62,7 +62,7 @@ def build(settings: snodra.Settings | None = None, projection: Projection | None
     @app.command_handler
     async def place_order(command: PlaceOrder) -> None:
         # The event commits with the command's transaction (in memory, the outbox append does it alone).
-        await app.publish(OrderPlaced(order_id=command.order_id, total=command.total), key=command.order_id)
+        await app.events.publish(OrderPlaced(order_id=command.order_id, total=command.total), key=command.order_id)
 
     @app.event_handler
     async def on_placed(event: OrderPlaced) -> None:

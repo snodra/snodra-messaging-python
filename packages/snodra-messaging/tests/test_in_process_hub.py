@@ -97,8 +97,8 @@ async def test_two_services_exchange_a_command_through_the_hub() -> None:
             await owner.ready(5)
             await caller.ready(5)
             assert hub.registered() == ["c-1", "o-1"]
-            assert await caller.send(PlaceOrder("a", ["one", "two"]), Placed) == Placed("a", 2)
-            assert await caller.query(GetOrder("a"), Placed) == Placed("a", 5)
+            assert await caller.commands.send(PlaceOrder("a", ["one", "two"]), Placed) == Placed("a", 2)
+            assert await caller.queries.send(GetOrder("a"), Placed) == Placed("a", 5)
     assert hub.registered() == []
 
 
@@ -106,7 +106,7 @@ async def test_a_type_nobody_serves_is_no_handler() -> None:
     async with InProcessHub() as hub, _app(hub, "client", "c-1") as caller:
         await caller.ready(5)
         with pytest.raises(HubError) as error:
-            await caller.query(GetOrder("a"), Placed)
+            await caller.queries.send(GetOrder("a"), Placed)
         assert error.value.code == ErrorCode.NO_HANDLER
         assert error.value.detail is None  # nothing of the type is live: the plain text names no version
 
@@ -123,7 +123,7 @@ async def test_a_scatter_gather_collects_every_instance() -> None:
         async with a, b:
             await a.ready(5)
             await b.ready(5)
-            gathered = await a.gather(GetOrder("o"), Placed)
+            gathered = await a.queries.scatter_gather(GetOrder("o"), Placed)
             assert sorted((part.service, part.instance) for part in gathered.parts) == [
                 ("orders", "o-1"),
                 ("orders", "o-2"),
@@ -136,7 +136,7 @@ async def test_a_streaming_query_yields_every_item() -> None:
     async with InProcessHub() as hub:
         owner = _app(hub, instance_id="o-1")
 
-        @owner.stream_handler
+        @owner.streaming_query_handler
         async def items(q: ListOrders) -> AsyncIterator[Placed]:
             for i in range(5):
                 yield Placed(q.order_id, i)
@@ -145,7 +145,7 @@ async def test_a_streaming_query_yields_every_item() -> None:
             await owner.ready(5)
             await caller.ready(5)
             # A credit of 2 makes the client refill through the hub, not only receive the first two items.
-            async with caller.stream(ListOrders("a"), Placed, initial_credit=2) as stream:
+            async with caller.queries.stream(ListOrders("a"), Placed, initial_credit=2) as stream:
                 assert [p.total async for p in stream] == list(range(5))
 
 
@@ -153,14 +153,14 @@ async def test_a_subscription_receives_its_updates() -> None:
     async with InProcessHub() as hub:
         owner = _app(hub, instance_id="o-1")
 
-        @owner.subscription_handler(update=WatchUpdate)
+        @owner.subscription_query_handler(update=WatchUpdate)
         async def updates(q: WatchOrders) -> WatchInitial:
             return WatchInitial(q.topic, 0)
 
         async with owner, _app(hub, "client", "c-1") as caller:
             await owner.ready(5)
             await caller.ready(5)
-            async with caller.subscribe(WatchOrders("t"), WatchInitial, WatchUpdate, initial_credit=1) as sub:
+            async with caller.queries.subscribe(WatchOrders("t"), WatchInitial, WatchUpdate, initial_credit=1) as sub:
                 assert sub.initial == WatchInitial("t", 0)
                 for n in range(4):
                     assert updates.emit(lambda q: q.topic == "t", WatchUpdate("t", n)) == 1
@@ -234,11 +234,11 @@ async def test_every_mode_routes_by_the_contract_its_headers_name() -> None:
         async def ask(query: Ask) -> Answer:
             return Answer(query.q)
 
-        @owner.stream_handler
+        @owner.streaming_query_handler
         async def stream(query: StreamAsk) -> AsyncIterator[Answer]:
             yield Answer(query.q)
 
-        @owner.subscription_handler(update=Answer)
+        @owner.subscription_query_handler(update=Answer)
         async def watch(query: Watch) -> Answer:
             return Answer(query.topic)
 
@@ -283,7 +283,7 @@ async def test_two_hubs_of_an_instance_and_a_type_one_service_owns() -> None:
             await owner.ready(5)
             await caller.ready(5)
             assert len(set(caller.hub_ids())) == 2
-            assert await caller.query(GetOrder("a"), Placed) == Placed("a", 1)
+            assert await caller.queries.send(GetOrder("a"), Placed) == Placed("a", 1)
             rival = _app(first, "rival", "r-1")
 
             @rival.query_handler
@@ -358,7 +358,7 @@ async def test_a_duplicate_id_is_refused_and_the_earlier_request_stays() -> None
             await held.wait()
             return Placed(query.order_id, 1)
 
-        @owner.stream_handler
+        @owner.streaming_query_handler
         async def items(q: ListOrders) -> AsyncIterator[Placed]:
             yield Placed(q.order_id, 0)
             await held.wait()
@@ -391,7 +391,7 @@ async def test_a_subscription_update_target_id_is_not_pending() -> None:
         owner = _app(hub, instance_id="o-1")
         held = asyncio.Event()
 
-        @owner.subscription_handler(update=WatchUpdate)
+        @owner.subscription_query_handler(update=WatchUpdate)
         async def updates(q: WatchOrders) -> WatchInitial:
             await held.wait()  # the initial request stays in flight meanwhile
             return WatchInitial(q.topic, 0)
@@ -470,7 +470,7 @@ async def test_a_subscription_ends_at_max_results() -> None:
     async with InProcessHub() as hub:
         owner = _app(hub, instance_id="o-1")
 
-        @owner.subscription_handler(update=WatchUpdate)
+        @owner.subscription_query_handler(update=WatchUpdate)
         async def updates(q: WatchOrders) -> WatchInitial:
             return WatchInitial(q.topic, 0)
 
@@ -501,7 +501,7 @@ async def test_a_subscription_buffer_overflow_ends_it_with_resource_exhausted() 
     async with InProcessHub() as hub:
         owner = _app(hub, instance_id="o-1")
 
-        @owner.subscription_handler(update=WatchUpdate)
+        @owner.subscription_query_handler(update=WatchUpdate)
         async def updates(q: WatchOrders) -> WatchInitial:
             return WatchInitial(q.topic, 0)
 
@@ -534,7 +534,7 @@ async def test_a_sender_that_leaves_ends_its_stream_and_the_handler_stops() -> N
         owner = _app(hub, instance_id="o-1")
         stopped = asyncio.Event()
 
-        @owner.stream_handler
+        @owner.streaming_query_handler
         async def items(q: ListOrders) -> AsyncIterator[Placed]:
             yield Placed(q.order_id, 0)
             try:
@@ -545,7 +545,7 @@ async def test_a_sender_that_leaves_ends_its_stream_and_the_handler_stops() -> N
         async with owner, _app(hub, "client", "c-1") as caller:
             await owner.ready(5)
             await caller.ready(5)
-            stream = caller.stream(ListOrders("a"), Placed)
+            stream = caller.queries.stream(ListOrders("a"), Placed)
             async with stream as items_:
                 assert await anext(items_.__aiter__()) == Placed("a", 0)
             async with asyncio.timeout(5):

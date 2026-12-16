@@ -678,24 +678,24 @@ async def test_a_service_without_a_hub_answers_its_own_types_in_process() -> Non
 
     await app.start()
     try:
-        assert await app.send(PlaceOrder("o-1", ["x"]), Placed) == Placed("o-1", 1)
-        assert await app.query(GetOrder("o-1"), Placed) == Placed("o-1", 2)
-        assert await app.query(GetStock("sku-1"), Stock) == Stock(3)  # shared, answered here
+        assert await app.commands.send(PlaceOrder("o-1", ["x"]), Placed) == Placed("o-1", 1)
+        assert await app.queries.send(GetOrder("o-1"), Placed) == Placed("o-1", 2)
+        assert await app.queries.send(GetStock("sku-1"), Stock) == Stock(3)  # shared, answered here
         assert seen == ["o-1"]
         with pytest.raises(HubError) as raised:
-            await app.send(HublessUnknown("x"))
+            await app.commands.send(HublessUnknown("x"))
         assert raised.value.code is ErrorCode.NO_HANDLER
         with pytest.raises(HubError) as raised:
-            await app.query(HublessUnknown("x"), HublessUnknown)
+            await app.queries.send(HublessUnknown("x"), HublessUnknown)
         assert raised.value.code is ErrorCode.NO_HANDLER
         started = time.monotonic()
         with pytest.raises(NeverSent, match="no hub"):
-            await app.gather(GetStock("sku-1"), Stock)
+            await app.queries.scatter_gather(GetStock("sku-1"), Stock)
         with pytest.raises(NeverSent, match="no hub"):
-            async with app.stream(ListOrders("o-1"), Placed):
+            async with app.queries.stream(ListOrders("o-1"), Placed):
                 pass
         with pytest.raises(NeverSent, match="no hub"):
-            async with app.subscribe(WatchOrders("t"), WatchInitial, WatchUpdate):
+            async with app.queries.subscribe(WatchOrders("t"), WatchInitial, WatchUpdate):
                 pass
         within(time.monotonic() - started, 0.0, 0.5)
         with pytest.raises(RuntimeError, match="no hub"):

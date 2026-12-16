@@ -67,25 +67,25 @@ async def test_own_types_are_answered_in_process(hub: FakeHub) -> None:
 
     await app.start()
     s = await acknowledged(hub)
-    assert await app.send(PlaceOrder("o-1", ["a", "b"]), Placed, routing_key="o-1") == Placed("o-1", 2)
-    assert await app.send(PlaceOrder("o-2", [])) is None  # type: ignore[func-returns-value]
-    assert await app.query(GetOrder("o-3"), Placed) == Placed("o-3", 7)
+    assert await app.commands.send(PlaceOrder("o-1", ["a", "b"]), Placed, routing_key="o-1") == Placed("o-1", 2)
+    assert await app.commands.send(PlaceOrder("o-2", [])) is None  # type: ignore[func-returns-value]
+    assert await app.queries.send(GetOrder("o-3"), Placed) == Placed("o-3", 7)
     with pytest.raises(HubError) as raised:
-        await app.send(PlaceOrder("raise", []), Placed)
+        await app.commands.send(PlaceOrder("raise", []), Placed)
     assert (raised.value.code, raised.value.message) == (ErrorCode.HANDLER_ERROR, "RuntimeError: out of stock")
     with pytest.raises(HubError) as raised:
-        await app.send(PlaceOrder("details", []), Placed)
+        await app.commands.send(PlaceOrder("details", []), Placed)
     assert (raised.value.code, raised.value.message) == (ErrorCode.HANDLER_ERROR, "refused")
     assert json.loads(raised.value.details) == {"reason": "stock"}
     with pytest.raises(HubError) as raised:
-        await app.send(PlaceOrder("invalid", []), Placed)
+        await app.commands.send(PlaceOrder("invalid", []), Placed)
     assert (raised.value.code, raised.value.message, raised.value.details) == (
         ErrorCode.INVALID_REQUEST,
         "no lines",
         b"",
     )
     with pytest.raises(DecodeError):
-        await app.query(GetOrder("o-4"), PlaceOrder)  # the answer does not decode as the result asked for
+        await app.queries.send(GetOrder("o-4"), PlaceOrder)  # the answer does not decode as the result asked for
     await s.nothing(0.2, "request", "permits")  # the hub saw nothing, and no permit came back
 
     info = seen[0]
@@ -105,7 +105,7 @@ async def test_an_in_process_handler_sees_the_handled_context(hub: FakeHub) -> N
 
     @app.command_handler
     async def cancel_order(cmd: CancelOrder) -> None:
-        await app.send(PlaceOrder(cmd.order_id, []), headers={"x-tenant": "t-1"})
+        await app.commands.send(PlaceOrder(cmd.order_id, []), headers={"x-tenant": "t-1"})
         assert current_message() is not None
         assert current_message().id == "r-1"  # type: ignore[union-attr]
 
@@ -142,7 +142,7 @@ async def test_a_guarded_own_handler_sees_the_caller_the_hub_path_would_carry(
     @app.command_handler
     async def cancel_order(cmd: CancelOrder) -> None:
         try:
-            await app.send(PlaceOrder(cmd.order_id, []))
+            await app.commands.send(PlaceOrder(cmd.order_id, []))
             outcomes.append("ok")
         except HubError as e:
             outcomes.append((e.code, e.message))
@@ -157,7 +157,7 @@ async def test_a_guarded_own_handler_sees_the_caller_the_hub_path_would_carry(
     assert (await next_reply(s)).WhichOneof("result") == "payload"
     # Outside any handling: an anonymous caller.
     with pytest.raises(HubError) as raised:
-        await app.send(PlaceOrder("o-1", []))
+        await app.commands.send(PlaceOrder("o-1", []))
     assert raised.value.code == ErrorCode.UNAUTHENTICATED
     assert raised.value.message.endswith("place_order requires authentication")
     if forward_jwt:  # the handled request's caller
@@ -181,12 +181,12 @@ async def test_always_route_through_hub_sends_own_types_through_the_hub(hub: Fak
 
     await app.start()
     s = await acknowledged(hub)
-    call = asyncio.create_task(app.send(PlaceOrder("o-1", []), Placed, routing_key="o-1"))
+    call = asyncio.create_task(app.commands.send(PlaceOrder("o-1", []), Placed, routing_key="o-1"))
     r = await s.recv_request()
     assert (r.type, r.routing_key) == ("orders.PlaceOrder", "o-1")
     await s.send(hub_pb2.ServerMessage(reply=hub_pb2.Reply(request_id=r.id, payload=b'{"orderId":"o-1","total":3}')))
     assert await call == Placed("o-1", 3)
-    query = asyncio.create_task(app.query(GetOrder("o-1"), Placed))
+    query = asyncio.create_task(app.queries.send(GetOrder("o-1"), Placed))
     r = await s.recv_request()
     assert r.type == "orders.GetOrder"
     await s.send(hub_pb2.ServerMessage(reply=hub_pb2.Reply(request_id=r.id, payload=b'{"orderId":"o-1","total":4}')))
@@ -202,7 +202,7 @@ async def test_a_point_query_of_an_own_shared_type_goes_through_the_hub(hub: Fak
 
     await app.start()
     s = await acknowledged(hub)
-    query = asyncio.create_task(app.query(GetStock("sku-1"), Stock))
+    query = asyncio.create_task(app.queries.send(GetStock("sku-1"), Stock))
     r = await s.recv_request()
     assert (r.type, r.kind, r.mode) == ("orders.GetStock", hub_pb2.QUERY, hub_pb2.UNARY)
     await s.send(hub_pb2.ServerMessage(reply=hub_pb2.Reply(request_id=r.id, payload=b'{"count":5}')))
@@ -223,14 +223,14 @@ async def test_an_in_process_call_has_no_timeout_or_retry(hub: FakeHub) -> None:
 
     await app.start()
     for timeout in (0.01, 0, -1, None):
-        assert await app.send(PlaceOrder("o-1", []), Placed, timeout=timeout) == Placed("o-1", 1)
+        assert await app.commands.send(PlaceOrder("o-1", []), Placed, timeout=timeout) == Placed("o-1", 1)
     from snodra import RetryPolicy
 
     with pytest.raises(HubError, match="RuntimeError: once"):
-        await app.send(PlaceOrder("fail", []), Placed, retry=RetryPolicy(max_attempts=3, initial_backoff=0.01))
+        await app.commands.send(PlaceOrder("fail", []), Placed, retry=RetryPolicy(max_attempts=3, initial_backoff=0.01))
     assert calls.count("fail") == 1
     with pytest.raises((TypeError, ValueError)):
-        await app.send(PlaceOrder("o-1", []), timeout=float("nan"))  # the options are still checked
+        await app.commands.send(PlaceOrder("o-1", []), timeout=float("nan"))  # the options are still checked
 
 
 async def test_a_cancelled_in_process_caller_cancels_its_handler(hub: FakeHub) -> None:
@@ -248,7 +248,7 @@ async def test_a_cancelled_in_process_caller_cancels_its_handler(hub: FakeHub) -
             raise
 
     await app.start()
-    call = asyncio.create_task(app.send(PlaceOrder("o-1", [])))
+    call = asyncio.create_task(app.commands.send(PlaceOrder("o-1", [])))
     await asyncio.wait_for(started.wait(), 1.0)
     call.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -265,7 +265,7 @@ async def test_a_draining_handler_can_call_a_local_handler(hub: FakeHub, monkeyp
     async def cancel_order(cmd: CancelOrder) -> Placed:
         started.set()
         await release.wait()
-        return await app.query(GetOrder(cmd.order_id), Placed)
+        return await app.queries.send(GetOrder(cmd.order_id), Placed)
 
     @app.query_handler
     async def get_order(q: GetOrder) -> Placed:
@@ -280,7 +280,7 @@ async def test_a_draining_handler_can_call_a_local_handler(hub: FakeHub, monkeyp
 
     async def drain_then_call(timeout: float) -> None:  # noqa: ASYNC109 (the drain's bound)
         await drain(timeout)
-        after.append(asyncio.create_task(app.query(GetOrder("o-2"), Placed)))  # runs once the drain is over
+        after.append(asyncio.create_task(app.queries.send(GetOrder("o-2"), Placed)))  # runs once the drain is over
 
     monkeypatch.setattr(app._dispatcher, "drain", drain_then_call)
     shutdown = asyncio.create_task(app.shutdown())

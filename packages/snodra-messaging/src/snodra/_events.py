@@ -1,8 +1,8 @@
 """Events: registering handlers, building the event, and publishing it through the outbox.
 
 An event handler is registered on the app (``@app.event_handler``) and runs in the ``default`` processor unless another
-is named. :meth:`snodra.App.publish` builds the event (its type, a fresh id, the key, the creation time, the correlation
-id, the source, the user id and the trace context), appends it to the message store's outbox in the caller's
+is named. :meth:`snodra.EventBus.publish` builds the event (its type, a fresh id, the key, the creation time, the
+correlation id, the source, the user id and the trace context), appends it to the message store's outbox in the caller's
 transaction, and every instance's outbox relay publishes it to the event store.
 
 The seven headers every event carries are :class:`snodra._eventstore.EventHeaders`: ``type``, ``id``,

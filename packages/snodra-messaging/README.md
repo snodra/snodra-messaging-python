@@ -73,7 +73,7 @@ describe raises `snodra.InvalidContract` before the app connects.
 @app.command_handler
 async def place_order(cmd: PlaceOrder) -> OrderReceipt:
     # A request sent while a request is handled carries its correlation id, the caller's token and the trace on.
-    stock = await app.query(CheckStock(items=cmd.items), Stock)
+    stock = await app.queries.send(CheckStock(items=cmd.items), Stock)
     if not stock.available:
         raise snodra.HandlerError("out of stock", details={"orderId": cmd.order_id})
     return OrderReceipt(order_id=cmd.order_id, total=42)
@@ -116,7 +116,7 @@ async def test_a_note_reaches_the_other_service() -> None:
 
         async with service, caller:
             await caller.ready(5)
-            assert await caller.query(Note("hello"), Note) == Note("hello")
+            assert await caller.queries.send(Note("hello"), Note) == Note("hello")
             assert hub.registered() == sorted([caller.instance_id, service.instance_id])
 ```
 
@@ -137,18 +137,18 @@ class OrderPlaced:
     total: int
 
 
-@app.event_handler(processor="orders")
+@app.event_handler(processing_group="orders")
 async def on_order_placed(event: OrderPlaced) -> None:
     await project_order(event)
 
 
 async with store.transaction():
-    await app.publish(OrderPlaced(order_id=cmd.order_id, total=cmd.total), key=cmd.order_id)
+    await app.events.publish(OrderPlaced(order_id=cmd.order_id, total=cmd.total), key=cmd.order_id)
 ```
 
 The relay publishes what the outbox holds, at least once; a redelivered event finds its `processor:orders:<eventId>`
-marker and is skipped. A handler without `processor=` runs in `default`. Dead letters and the pause are worked from code
-as from the hub's dashboard (`app.dead_letters`, `app.pause_processor`), and parked saga events from code only
+marker and is skipped. A handler without `processing_group=` runs in `default`. Dead letters and the pause are worked
+from code as from the hub's dashboard (`app.dead_letters`, `app.processor_control.pause`), and parked saga events from code only
 (`app.saga_failures`).
 
 ### An event handler in a test

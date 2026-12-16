@@ -29,7 +29,7 @@ async def test_a_published_event_carries_the_seven_headers(hub: FakeHub) -> None
     store = MemoryStore()
     events = RecordingEventStore()
     app = await start_app(hub, store=store, event_store=events, outbox_poll_interval=0.01)
-    await app.publish(OrderPlaced(order_id="o-1", total=42), key="o-1")
+    await app.events.publish(OrderPlaced(order_id="o-1", total=42), key="o-1")
     await asyncio.wait_for(events.published.wait(), 2.0)
     (event,) = events.events
     headers = event.headers
@@ -109,7 +109,7 @@ async def test_a_published_event_carries_the_callers_user_and_the_requests_corre
     current = _CURRENT.set(info)
     calling = _CALLER.set(Caller("u-9", (), {}))
     try:
-        await app.publish(OrderPlaced(order_id="o-1"))
+        await app.events.publish(OrderPlaced(order_id="o-1"))
     finally:
         _CALLER.reset(calling)
         _CURRENT.reset(current)
@@ -124,13 +124,13 @@ async def test_a_publish_joins_the_transaction_of_the_context(hub: FakeHub) -> N
     store = MemoryStore()
     app = new_app(hub, store=store, event_store=RecordingEventStore())
     async with store.transaction():
-        await app.publish(OrderPlaced(order_id="o-1"))
+        await app.events.publish(OrderPlaced(order_id="o-1"))
         assert await store.outbox.pending() == 0
     assert await store.outbox.pending() == 1
 
     async def fail() -> None:
         async with store.transaction():
-            await app.publish(OrderPlaced(order_id="o-2"))
+            await app.events.publish(OrderPlaced(order_id="o-2"))
             raise RuntimeError("the handler failed")
 
     with pytest.raises(RuntimeError):
@@ -142,7 +142,7 @@ async def test_a_cancellation_of_a_publish_stays_a_cancelled_error(hub: FakeHub)
     store = MemoryStore()
     store.outbox = SlowOutbox(store.outbox, 0.5)
     app = new_app(hub, store=store, event_store=RecordingEventStore())
-    task = asyncio.create_task(app.publish(OrderPlaced(order_id="o-1")))
+    task = asyncio.create_task(app.events.publish(OrderPlaced(order_id="o-1")))
     await asyncio.sleep(0.01)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -175,13 +175,13 @@ async def test_an_event_handler_without_an_event_store_fails_at_start(hub: FakeH
 async def test_the_first_publish_names_the_missing_message_store(hub: FakeHub) -> None:
     app = new_app(hub)
     with pytest.raises(ConfigurationError, match=r"message store.*store="):
-        await app.publish(OrderPlaced(order_id="o-1"))
+        await app.events.publish(OrderPlaced(order_id="o-1"))
 
 
 async def test_the_first_publish_names_the_missing_event_store(hub: FakeHub) -> None:
     app = new_app(hub, store=MemoryStore())
     with pytest.raises(ConfigurationError, match=r"event store.*event_store="):
-        await app.publish(OrderPlaced(order_id="o-1"))
+        await app.events.publish(OrderPlaced(order_id="o-1"))
 
 
 async def test_a_service_with_only_commands_queries_and_subscriptions_starts_without_stores(hub: FakeHub) -> None:
@@ -240,7 +240,7 @@ async def test_the_processor_name_and_replay_flag_are_checked(hub: FakeHub) -> N
     for processor in ("", "Default", "mail_", "a" * 49):
         with pytest.raises(ValueError, match="processor name"):
 
-            @app.event_handler(processor=processor)
+            @app.event_handler(processing_group=processor)
             async def bad(event: OrderPlaced) -> None:
                 pass
 
@@ -250,7 +250,7 @@ async def test_the_processor_name_and_replay_flag_are_checked(hub: FakeHub) -> N
         async def bad_replay(event: OrderPlaced) -> None:
             pass
 
-    @app.event_handler(processor="default", replay=False)
+    @app.event_handler(processing_group="default", replay=False)
     async def accepted(event: OrderPlaced) -> None:
         pass
 
@@ -273,7 +273,7 @@ async def test_an_event_payload_no_store_holds_is_refused_naming_the_type(hub: F
 
     app = new_app(hub, store=MemoryStore(), event_store=RecordingEventStore())
     with pytest.raises(InvalidMessage, match=r"orders\.OrderPlaced"):
-        await app.publish(OrderPlaced(order_id="o-1", total=2**63))
+        await app.events.publish(OrderPlaced(order_id="o-1", total=2**63))
 
 
 def test_a_delivery_without_a_correlation_id_names_the_event_in_the_message_info() -> None:

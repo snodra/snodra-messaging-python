@@ -60,7 +60,7 @@ def _subscription_target(id: str = "lost-2#1") -> hub_pb2.ServerMessage:
 async def _read_stream(app: App) -> list[Placed]:
     """A streaming query of the app, read to its end."""
     items: list[Placed] = []
-    async with app.stream(ListOrders("o-1"), Placed, initial_credit=1) as stream:
+    async with app.queries.stream(ListOrders("o-1"), Placed, initial_credit=1) as stream:
         async for item in stream:
             items.append(item)
     return items
@@ -69,7 +69,7 @@ async def _read_stream(app: App) -> list[Placed]:
 async def _read_subscription(app: App) -> list[WatchUpdate]:
     """A subscription of the app, read to its end."""
     updates: list[WatchUpdate] = []
-    async with app.subscribe(WatchOrders("t"), WatchInitial, WatchUpdate, initial_credit=1) as sub:
+    async with app.queries.subscribe(WatchOrders("t"), WatchInitial, WatchUpdate, initial_credit=1) as sub:
         async for update in sub:
             updates.append(update)
     return updates
@@ -79,7 +79,7 @@ async def test_a_lost_stream_ends_what_arrived_on_it(hub: FakeHub) -> None:
     stopped = asyncio.Event()
     app = new_app(hub, max_concurrent_handlers=1)  # the streaming handler holds the instance's only handler slot
 
-    @app.stream_handler
+    @app.streaming_query_handler
     async def stream_orders(q: ListOrders) -> AsyncIterator[Placed]:
         try:
             yield Placed(q.order_id, 1)
@@ -87,7 +87,7 @@ async def test_a_lost_stream_ends_what_arrived_on_it(hub: FakeHub) -> None:
         finally:
             stopped.set()
 
-    register = app.subscription_handler(update=WatchUpdate)
+    register = app.subscription_query_handler(update=WatchUpdate)
 
     @register
     async def updates(q: WatchOrders) -> WatchInitial:

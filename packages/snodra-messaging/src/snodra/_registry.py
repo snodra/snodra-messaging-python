@@ -55,7 +55,8 @@ class Handler:
     it): the reply of a command or query, the stream's items (``AsyncIterator[Item]``), a subscription's initial
     result."""
     update: Any = None
-    """A subscription handler's update class (``subscription_handler(update=...)``); None for any other handler."""
+    """A subscription handler's update class (``subscription_query_handler(update=...)``); None for any other
+    handler."""
     key: Callable[[Any, Any], str] | None = None
     """An idempotent command handler's key function over the decoded message and its ``MessageInfo``; None reads the
     ``idempotency-key`` header."""

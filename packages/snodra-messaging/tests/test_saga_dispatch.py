@@ -305,7 +305,7 @@ async def test_a_deadline_fires_once_after_it_is_due_and_a_cancelled_one_never_f
 
         @saga_start("order_id")
         async def started(self, event: Start, ctx: SagaContext) -> None:
-            ctx.schedule(60, "timeout", {"why": "late"})
+            ctx.deadlines.schedule(60, "timeout", {"why": "late"})
 
         @saga_deadline("timeout", end=True)
         async def timeout(self, payload: dict[str, str], ctx: SagaContext) -> None:

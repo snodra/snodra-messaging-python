@@ -172,14 +172,14 @@ async def test_a_processor_paused_locally_stops_and_resumes(hub: FakeHub) -> Non
         calls.append(event.order_id)
 
     with pytest.raises(RuntimeError, match="started app"):
-        await app.pause_processor("default")
+        await app.processor_control.pause("default")
     with pytest.raises(RuntimeError, match="started app"):
-        await app.resume_processor("default")
+        await app.processor_control.resume("default")
     sub = await _started(hub, app, events)
     s = await acknowledged(hub)
 
-    await app.pause_processor("default")
-    await app.pause_processor("default")  # idempotent
+    await app.processor_control.pause("default")
+    await app.processor_control.pause("default")  # idempotent
     doc = await store.control.get("default")
     assert (doc.paused, doc.paused_at_ms, doc.paused_by) == (True, NOW, "local")
     assert sub.pause_calls == 1
@@ -196,8 +196,8 @@ async def test_a_processor_paused_locally_stops_and_resumes(hub: FakeHub) -> Non
     assert processors_of(app).statuses()[0].state == hub_pb2.PROCESSOR_PAUSED
     assert (await store.control.get("default")).paused_by == "local"
 
-    await app.resume_processor("default")
-    await app.resume_processor("default")  # idempotent
+    await app.processor_control.resume("default")
+    await app.processor_control.resume("default")  # idempotent
     doc = await store.control.get("default")
     assert (doc.paused, doc.paused_by) == (False, None)
     assert sub.resume_calls == 1
@@ -207,13 +207,13 @@ async def test_a_processor_paused_locally_stops_and_resumes(hub: FakeHub) -> Non
     assert calls == ["o-1"]
 
     with pytest.raises(NotRunHere, match="audit"):
-        await app.pause_processor("audit")
+        await app.processor_control.pause("audit")
     with pytest.raises(NotRunHere, match="audit"):
-        await app.resume_processor("audit")
+        await app.processor_control.resume("audit")
     assert isinstance(NotRunHere("x"), ValueError)
     await app.shutdown()
     with pytest.raises(RuntimeError, match="shut down"):
-        await app.pause_processor("default")
+        await app.processor_control.pause("default")
 
 
 async def test_a_pause_from_code_and_one_from_the_hub_follow_the_last_writer(hub: FakeHub) -> None:
@@ -241,16 +241,16 @@ async def test_a_pause_from_code_and_one_from_the_hub_follow_the_last_writer(hub
     # The hub pauses, the code resumes.
     await hub_says("pause", "p-1")
     assert await state() == (True, "p-1", hub_pb2.PROCESSOR_PAUSED)
-    await app.resume_processor("default")
+    await app.processor_control.resume("default")
     assert await state() == (False, None, hub_pb2.PROCESSOR_RUNNING)
 
     # The code pauses, the hub resumes, and pauses again.
-    await app.pause_processor("default")
+    await app.processor_control.pause("default")
     assert await state() == (True, "local", hub_pb2.PROCESSOR_PAUSED)
     await hub_says("resume", "r-1")
     assert await state() == (False, None, hub_pb2.PROCESSOR_RUNNING)
     await hub_says("pause", "p-2")
-    await app.pause_processor("default")
+    await app.processor_control.pause("default")
     assert await state() == (True, "local", hub_pb2.PROCESSOR_PAUSED), "the last writer is the author"
     await asyncio.sleep(0.15)  # a few control polls change nothing
     assert await state() == (True, "local", hub_pb2.PROCESSOR_PAUSED)

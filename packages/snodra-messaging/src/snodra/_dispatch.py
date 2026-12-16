@@ -354,7 +354,7 @@ class Dispatcher:
                 return _error_reply(
                     request.id,
                     ErrorCode.INVALID_REQUEST,
-                    f"{handler.type} is a subscription query: send it with App.subscribe (mode SUBSCRIPTION)",
+                    f"{handler.type} is a subscription query: send it with app.queries.subscribe (mode SUBSCRIPTION)",
                 )
         elif handler.stream:
             # A streaming handler's type is served in mode STREAMING only: a unary request of it (a point query this
@@ -362,7 +362,7 @@ class Dispatcher:
             return _error_reply(
                 request.id,
                 ErrorCode.INVALID_REQUEST,
-                f"{handler.type} is a streaming query: send it with App.stream (mode STREAMING)",
+                f"{handler.type} is a streaming query: send it with app.queries.stream (mode STREAMING)",
             )
         message, refused = self._prepare(handler, request, caller)
         if refused is not None:

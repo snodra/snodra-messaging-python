@@ -16,7 +16,7 @@ manager uses to bind the transaction the core sees. ``StoreLifecycle`` is the op
 
 from importlib.metadata import version
 
-from snodra._app import App
+from snodra._app import App, CommandBus, EventBus, ProcessorControl, QueryBus
 from snodra._auth_status import AuthStatus
 from snodra._catalogue import Contracts, EventContract, MessageContract
 from snodra._codec import Codec, JsonCodec, RawJson
@@ -84,7 +84,7 @@ from snodra._eventstore import (
 )
 from snodra._eventstore_memory import MemoryEventStore
 from snodra._external import IDEMPOTENCY_KEY_HEADER
-from snodra._gather import Gathered, Part
+from snodra._gather import Gathered, GatherStream, Part
 from snodra._identity import Caller, Guard, authenticated, caller_matches, message_matches, role
 from snodra._ingress import INGRESS_MARKER_PREFIX, IngressResult
 from snodra._messages import message_type
@@ -93,6 +93,7 @@ from snodra._retry import RetryPolicy
 from snodra._saga import (
     SagaCommandFailed,
     SagaContext,
+    SagaDeadlines,
     SagaError,
     saga_command_failed,
     saga_deadline,
@@ -187,6 +188,7 @@ __all__ = [
     "ClientCertificate",
     "ClientCredentials",
     "Codec",
+    "CommandBus",
     "ConfigurationError",
     "Conflict",
     "Contracts",
@@ -207,6 +209,7 @@ __all__ = [
     "DispatchKind",
     "Earliest",
     "ErrorCode",
+    "EventBus",
     "EventContract",
     "EventHeaders",
     "EventStore",
@@ -221,6 +224,7 @@ __all__ = [
     "Failed",
     "FailureReason",
     "FailureStore",
+    "GatherStream",
     "Gathered",
     "Gauges",
     "Guard",
@@ -259,9 +263,11 @@ __all__ = [
     "Positions",
     "ProcessedMarker",
     "ProcessedStore",
+    "ProcessorControl",
     "ProcessorControlState",
     "ProcessorControlStore",
     "ProcessorGauges",
+    "QueryBus",
     "RawJson",
     "RegistrationClosed",
     "RegistrationRejected",
@@ -278,6 +284,7 @@ __all__ = [
     "Revoked",
     "SagaCommandFailed",
     "SagaContext",
+    "SagaDeadlines",
     "SagaDispatchDocument",
     "SagaDispatchStore",
     "SagaDocument",

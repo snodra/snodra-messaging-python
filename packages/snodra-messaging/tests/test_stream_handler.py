@@ -59,7 +59,7 @@ async def test_stream_parts_are_numbered_under_the_credit(hub: FakeHub) -> None:
     produced: list[int] = []
     app = new_app(hub)
 
-    @app.stream_handler
+    @app.streaming_query_handler
     async def stream_orders(q: ListOrders) -> AsyncIterator[Placed]:
         for n in range(1, 6):
             produced.append(n)
@@ -89,7 +89,7 @@ async def test_a_stream_stops_on_cancel(hub: FakeHub) -> None:
     release = asyncio.Event()
     app = new_app(hub, max_concurrent_handlers=1)
 
-    @app.stream_handler
+    @app.streaming_query_handler
     async def stream_orders(q: ListOrders) -> AsyncIterator[Placed]:
         try:
             yield Placed(q.order_id, 1)
@@ -114,7 +114,7 @@ async def test_a_stream_stops_on_cancel(hub: FakeHub) -> None:
 async def test_no_credit_within_the_bound_ends_with_timeout(hub: FakeHub) -> None:
     app = new_app(hub, stream_credit_timeout=0.3)
 
-    @app.stream_handler
+    @app.streaming_query_handler
     async def stream_orders(q: ListOrders) -> AsyncIterator[Placed]:
         for n in range(1, 3):
             yield Placed(q.order_id, n)
@@ -133,7 +133,7 @@ async def test_no_credit_within_the_bound_ends_with_timeout(hub: FakeHub) -> Non
 async def test_a_stream_handlers_failure_ends_the_stream(hub: FakeHub) -> None:
     app = new_app(hub)
 
-    @app.stream_handler
+    @app.streaming_query_handler
     async def stream_orders(q: ListOrders) -> AsyncIterator[Placed]:
         yield Placed(q.order_id, 1)
         raise RuntimeError("out of stock")
@@ -154,7 +154,7 @@ async def test_a_stream_holds_its_permit_until_it_ends(hub: FakeHub) -> None:
     release = asyncio.Event()
     app = new_app(hub, max_concurrent_handlers=1)
 
-    @app.stream_handler
+    @app.streaming_query_handler
     async def stream_orders(q: ListOrders) -> AsyncIterator[Placed]:
         yield Placed(q.order_id, 1)
         await release.wait()
@@ -181,7 +181,7 @@ async def test_a_stream_holds_its_permit_until_it_ends(hub: FakeHub) -> None:
 async def test_the_streaming_cells_of_the_mode_table(hub: FakeHub) -> None:
     app = new_app(hub)
 
-    @app.stream_handler
+    @app.streaming_query_handler
     async def list_orders(q: ListOrders) -> AsyncIterator[Placed]:
         yield Placed(q.order_id, 1)
 
@@ -203,7 +203,7 @@ async def test_the_streaming_cells_of_the_mode_table(hub: FakeHub) -> None:
     assert reply.WhichOneof("result") == "error"
     assert (reply.error.code, reply.error.message) == (
         hub_pb2.INVALID_REQUEST,
-        "orders.ListOrders is a streaming query: send it with App.stream (mode STREAMING)",
+        "orders.ListOrders is a streaming query: send it with app.queries.stream (mode STREAMING)",
     )
     # A unary command to a streaming handler: NO_HANDLER.
     await s.send(forward(hub_pb2.Request(id="u-2", kind=hub_pb2.COMMAND, type="orders.ListOrders", payload=b"{}")))
@@ -237,7 +237,7 @@ async def test_the_streaming_cells_of_the_mode_table(hub: FakeHub) -> None:
 async def test_a_point_query_of_an_own_streaming_type_is_invalid_in_process(hub: FakeHub) -> None:
     app = new_app(hub)
 
-    @app.stream_handler
+    @app.streaming_query_handler
     async def stream_orders(q: ListOrders) -> AsyncIterator[Placed]:
         raise AssertionError("a streaming type is never answered in-process")
         yield Placed(q.order_id, 1)  # pragma: no cover
@@ -245,10 +245,10 @@ async def test_a_point_query_of_an_own_streaming_type_is_invalid_in_process(hub:
     await app.start()
     s = await acknowledged(hub)
     with pytest.raises(HubError) as raised:
-        await app.query(ListOrders("o-1"), Placed)
+        await app.queries.send(ListOrders("o-1"), Placed)
     assert (raised.value.code, raised.value.message) == (
         ErrorCode.INVALID_REQUEST,
-        "orders.ListOrders is a streaming query: send it with App.stream (mode STREAMING)",
+        "orders.ListOrders is a streaming query: send it with app.queries.stream (mode STREAMING)",
     )
     await s.nothing(0.2, "request", "permits")  # nothing went to the hub
 
@@ -256,11 +256,11 @@ async def test_a_point_query_of_an_own_streaming_type_is_invalid_in_process(hub:
 async def test_a_shared_streaming_type_is_registered_as_shared(hub: FakeHub) -> None:
     app = new_app(hub)
 
-    @app.stream_handler(shared=True)
+    @app.streaming_query_handler(shared=True)
     async def stream_orders(q: ListOrders) -> AsyncIterator[Placed]:
         yield Placed(q.order_id, 1)
 
-    @app.stream_handler(shared=False)
+    @app.streaming_query_handler(shared=False)
     async def stream_order(q: GetOrder) -> AsyncIterator[Placed]:
         yield Placed(q.order_id, 2)
 
@@ -280,7 +280,7 @@ async def test_a_shared_streaming_type_is_registered_as_shared(hub: FakeHub) -> 
 async def test_a_stream_of_a_shared_type_is_served(hub: FakeHub) -> None:
     app = new_app(hub)
 
-    @app.stream_handler(shared=True)
+    @app.streaming_query_handler(shared=True)
     async def stream_orders(q: ListOrders) -> AsyncIterator[Placed]:
         yield Placed(q.order_id, 1)
         yield Placed(q.order_id, 2)
@@ -296,21 +296,21 @@ async def test_a_stream_of_a_shared_type_is_served(hub: FakeHub) -> None:
 async def test_a_point_query_of_an_own_shared_streaming_type_goes_through_the_hub(hub: FakeHub) -> None:
     app = new_app(hub)
 
-    @app.stream_handler(shared=True)
+    @app.streaming_query_handler(shared=True)
     async def stream_orders(q: ListOrders) -> AsyncIterator[Placed]:
         raise AssertionError("a streaming type is never answered in-process")
         yield Placed(q.order_id, 1)  # pragma: no cover
 
     await app.start()
     s = await acknowledged(hub)
-    call = asyncio.create_task(app.query(ListOrders("o-1"), Placed))
+    call = asyncio.create_task(app.queries.send(ListOrders("o-1"), Placed))
     r = await s.recv_request()  # a shared type is never answered here: the point query goes to the hub
     assert (r.type, r.kind, r.mode) == ("orders.ListOrders", hub_pb2.QUERY, hub_pb2.UNARY)
     await s.send(forward(r))  # the hub forwards it here: the streaming-handler mode cell refuses it
     reply = await next_reply(s)
     assert reply.request_id == r.id
     assert reply.WhichOneof("result") == "error"
-    expected = "orders.ListOrders is a streaming query: send it with App.stream (mode STREAMING)"
+    expected = "orders.ListOrders is a streaming query: send it with app.queries.stream (mode STREAMING)"
     assert (reply.error.code, reply.error.message) == (hub_pb2.INVALID_REQUEST, expected)
     await s.send(hub_pb2.ServerMessage(reply=reply))  # the hub routes the refusal back to the caller
     with pytest.raises(HubError) as raised:
@@ -321,7 +321,7 @@ async def test_a_point_query_of_an_own_shared_streaming_type_goes_through_the_hu
 async def test_a_stream_answers_on_its_arrival_stream(hub: FakeHub, hub2: FakeHub) -> None:
     app = new_app([hub, hub2])
 
-    @app.stream_handler
+    @app.streaming_query_handler
     async def stream_orders(q: ListOrders) -> AsyncIterator[Placed]:
         yield Placed(q.order_id, 1)
         yield Placed(q.order_id, 2)

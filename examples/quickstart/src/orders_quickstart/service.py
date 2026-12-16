@@ -61,7 +61,7 @@ def build(settings: snodra.Settings | None = None) -> snodra.App:
     @app.command_handler
     async def place_order(cmd: PlaceOrder) -> OrderReceipt:
         # A request sent while a request is handled carries its correlation id, the caller's token and the trace on.
-        stock = await app.query(CheckStock(items=cmd.items), Stock)
+        stock = await app.queries.send(CheckStock(items=cmd.items), Stock)
         if not stock.available:
             raise snodra.HandlerError("out of stock", details={"orderId": cmd.order_id})
         return OrderReceipt(order_id=cmd.order_id, total=42)
@@ -101,13 +101,13 @@ async def _readme_event(
         total: int
 
 
-    @app.event_handler(processor="orders")
+    @app.event_handler(processing_group="orders")
     async def on_order_placed(event: OrderPlaced) -> None:
         await project_order(event)
 
 
     async with store.transaction():
-        await app.publish(OrderPlaced(order_id=cmd.order_id, total=cmd.total), key=cmd.order_id)
+        await app.events.publish(OrderPlaced(order_id=cmd.order_id, total=cmd.total), key=cmd.order_id)
     # fmt: on
     # snippet:event end
 

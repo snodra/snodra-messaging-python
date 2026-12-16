@@ -668,7 +668,7 @@ async def test_the_subscription_prefix_names_the_subscriptions(hub: Any) -> None
             hub, store=MemoryStore(), event_store=MemoryEventStore(), outbox_enabled=False, subscription_prefix=prefix
         )
 
-        @app.event_handler(processor="mail")
+        @app.event_handler(processing_group="mail")
         async def in_mail(event: OrderPlaced) -> None:
             pass
 

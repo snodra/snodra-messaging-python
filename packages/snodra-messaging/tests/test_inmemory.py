@@ -39,16 +39,16 @@ class AuditDone:
 
 async def _call(app: App, kind: str, message: object) -> None:
     if kind == "command":
-        await app.send(message)
+        await app.commands.send(message)
     elif kind == "query":
-        await app.query(message, AuditNote)
+        await app.queries.send(message, AuditNote)
     elif kind == "gather":
-        await app.gather(message, AuditNote)
+        await app.queries.scatter_gather(message, AuditNote)
     elif kind == "stream":
-        async with app.stream(message, AuditNote):
+        async with app.queries.stream(message, AuditNote):
             pytest.fail("stream opened")
     else:
-        async with app.subscribe(message, AuditNote, AuditNote):
+        async with app.queries.subscribe(message, AuditNote, AuditNote):
             pytest.fail("subscription opened")
 
 
@@ -74,7 +74,7 @@ async def test_what_the_service_publishes_is_read_back_with_its_source() -> None
     def register(app: App) -> None:
         @app.event_handler
         async def audit(note: AuditNote) -> None:
-            await app.publish(AuditDone(note.note_id), key=note.note_id)
+            await app.events.publish(AuditDone(note.note_id), key=note.note_id)
 
     async with InMemory("audit", register=register) as memory:
         await memory.publish(AuditNote("n-1", "hello"), key="n-1")
@@ -148,7 +148,7 @@ async def test_output_order_is_append_order_even_with_one_timestamp(monkeypatch:
     monkeypatch.setattr("snodra._eventstore_memory._now_ms", lambda: 1000)
     async with InMemory() as memory:
         for n in range(5):
-            await memory.app.publish(AuditDone(str(n)))
+            await memory.app.events.publish(AuditDone(str(n)))
         deliveries = await memory.await_published(5)
         assert [json.loads(d.payload)["noteId"] for d in deliveries] == list("01234")
         assert [(d.segment, d.position) for d in deliveries] == [
@@ -219,8 +219,8 @@ async def test_hubless_point_calls_use_own_handlers(shared: bool) -> None:
         return AuditNote(query.note_id, "got it")
 
     async with memory:
-        assert await memory.app.send(AuditNote("n", "note"), AuditDone) == AuditDone("n")
-        assert await memory.app.query(AuditDone("n"), AuditNote) == AuditNote("n", "got it")
+        assert await memory.app.commands.send(AuditNote("n", "note"), AuditDone) == AuditDone("n")
+        assert await memory.app.queries.send(AuditDone("n"), AuditNote) == AuditNote("n", "got it")
 
 
 @pytest.mark.parametrize("kind", ["command", "query", "gather", "stream", "subscribe"])

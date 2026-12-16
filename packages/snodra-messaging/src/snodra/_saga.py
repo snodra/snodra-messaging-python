@@ -27,8 +27,8 @@ Postponed annotations (``from __future__ import annotations``) are resolved from
 written ``ctx: snodra.SagaContext`` registers like one that imported ``SagaContext`` directly.
 
 Handlers never send or publish directly: :meth:`SagaContext.send`, :meth:`~SagaContext.publish` and
-:meth:`~SagaContext.schedule` record messages and deadlines in the saga's transaction, and the runtime's relay sends
-them after the commit, in order, under the saga's lease. See
+:meth:`SagaDeadlines.schedule` (``ctx.deadlines.schedule``) record messages and deadlines in the saga's transaction,
+and the runtime's relay sends them after the commit, in order, under the saga's lease. See
 https://snodra.damoreira.com/docs/library-authors/writing-a-library/#level-4-sagas.
 """
 
@@ -579,7 +579,7 @@ def _check_state(cls: type, name: str, instance: object) -> None:
 class SagaContext:
     """What a saga handler uses to change its instance and record what it sends.
 
-    ``send`` and ``publish`` record dispatch entries, ``schedule``/``cancel_deadline`` record deadline changes, and
+    ``send`` and ``publish`` record dispatch entries, ``deadlines`` records deadline changes, and
     ``associate_with``/``remove_association_with``/``end`` change the instance. Everything is written in the saga's
     transaction after the handler returns; a handler never sends directly.
     """
@@ -693,6 +693,20 @@ class SagaContext:
             )
         )
 
+    @property
+    def deadlines(self) -> SagaDeadlines:
+        """The instance's deadlines: :meth:`SagaDeadlines.schedule`, :meth:`~SagaDeadlines.cancel` and
+        :meth:`~SagaDeadlines.cancel_all`."""
+        return SagaDeadlines(self)
+
+
+class SagaDeadlines:
+    """Schedules and cancels the deadlines of the saga instance a handler works on. Get it as
+    :attr:`SagaContext.deadlines`; what it records commits with the handler's other effects."""
+
+    def __init__(self, ctx: SagaContext) -> None:
+        self._ctx = ctx
+
     def schedule(
         self,
         after: float | dt.timedelta | dt.datetime | None = None,
@@ -701,7 +715,10 @@ class SagaContext:
         *,
         at: dt.datetime | int | None = None,
     ) -> str:
-        """Records a deadline relative to now (seconds or timedelta) or at an instant; returns its id."""
+        """Records a deadline named ``name`` to fire after ``after`` (seconds or a timedelta) or at an instant (a
+        datetime with a time zone, as ``after`` or ``at``, or ``at`` in epoch milliseconds), with ``payload`` (None for
+        none); returns its id, which :meth:`cancel` cancels."""
+        ctx = self._ctx
         if not name:
             raise ValueError("a deadline needs a name")
         if at is not None:
@@ -709,21 +726,21 @@ class SagaContext:
         elif isinstance(after, dt.datetime):
             due = _at_ms(after)
         elif isinstance(after, dt.timedelta):
-            due = self._now_ms + int(after.total_seconds() * 1000)
+            due = ctx._now_ms + int(after.total_seconds() * 1000)
         elif isinstance(after, int | float) and not isinstance(after, bool):
-            due = self._now_ms + int(float(after) * 1000)
+            due = ctx._now_ms + int(float(after) * 1000)
         else:
             raise TypeError("schedule needs a number of seconds, a timedelta or an instant")
         deadline_id = str(uuid.uuid4())
-        encoded = None if payload is None else self._codec.encode(payload).decode()
+        encoded = None if payload is None else ctx._codec.encode(payload).decode()
         payload_type = None if payload is None else _payload_type(payload)
-        self._deadline_ops.append(
+        ctx._deadline_ops.append(
             (
                 "schedule",
                 DeadlineDocument(
                     id=deadline_id,
-                    saga_type=self._type_name,
-                    saga_id=self.saga_id,
+                    saga_type=ctx._type_name,
+                    saga_id=ctx.saga_id,
                     name=name,
                     payload=encoded,
                     payload_type=payload_type,
@@ -732,23 +749,19 @@ class SagaContext:
                     claimed_by=None,
                     claimed_until_ms=None,
                     finished_at_ms=None,
-                    correlation_id=self.correlation_id or None,
+                    correlation_id=ctx.correlation_id or None,
                 ),
             )
         )
         return deadline_id
 
-    def cancel_deadline(self, deadline_id: str) -> None:
-        self._deadline_ops.append(("cancel", deadline_id))
-
     def cancel(self, deadline_id: str) -> None:
-        """Alias of :meth:`cancel_deadline`, as the reference libraries spell it."""
-        self.cancel_deadline(deadline_id)
+        """Cancels the deadline ``deadline_id``; nothing happens when it fired or was cancelled already."""
+        self._ctx._deadline_ops.append(("cancel", deadline_id))
 
-    def cancel_deadlines(self, name: str) -> None:
-        self._deadline_ops.append(("cancel_name", name))
-
-    cancel_all = cancel_deadlines
+    def cancel_all(self, name: str) -> None:
+        """Cancels every deadline named ``name`` of the instance."""
+        self._ctx._deadline_ops.append(("cancel_name", name))
 
 
 def _payload_type(payload: object) -> str:
@@ -774,6 +787,7 @@ __all__ = [
     "SagaCommandFailed",
     "SagaContext",
     "SagaDeadlineBinding",
+    "SagaDeadlines",
     "SagaDefinition",
     "SagaError",
     "SagaEventBinding",

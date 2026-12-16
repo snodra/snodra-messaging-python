@@ -57,7 +57,7 @@ class PostponedSaga:
         self.order_id = event.order_id
         self.calls += 1
         ctx.send(Command(event.order_id), routing_key=event.order_id)
-        ctx.schedule(1, "timeout")
+        ctx.deadlines.schedule(1, "timeout")
 
     @snodra.saga_deadline("timeout")
     async def timed_out(self, ctx: snodra.SagaContext) -> None:
@@ -121,7 +121,7 @@ async def test_an_idempotent_command_handler_accepts_postponed_annotations(hub: 
 
     await app.start()
     try:
-        await app.send(
+        await app.commands.send(
             PostponedCharge("o-1"),
             headers={"idempotency-key": "postponed-1"},
         )

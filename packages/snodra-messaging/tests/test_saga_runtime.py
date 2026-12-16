@@ -68,7 +68,7 @@ class PaymentSaga:
         ctx.associate_with("ref", self.ref)
         ctx.send(Charge(event.order_id), routing_key=event.order_id)
         ctx.publish(Done(event.order_id), key=event.order_id)
-        ctx.schedule(60, "timeout")
+        ctx.deadlines.schedule(60, "timeout")
 
     @saga_event("ref", end=True)
     async def paid(self, event: Paid, ctx: SagaContext) -> None:

@@ -69,7 +69,7 @@ def _app(hub: FakeHub, store: MemoryStore | None = None, **settings: Any) -> App
 
 async def _send(app: App, key: str | None = "job-1", *, mode: str = "") -> Receipt:
     headers = None if key is None else {"idempotency-key": key}
-    return await app.send(Charge("c-1", mode), Receipt, headers=headers)
+    return await app.commands.send(Charge("c-1", mode), Receipt, headers=headers)
 
 
 async def test_external_call_idempotency_returns_first_result(hub: FakeHub) -> None:
@@ -1071,7 +1071,7 @@ async def test_a_blank_derived_key_is_a_handler_error(hub: FakeHub) -> None:
             ("awaitable", "plain function"),
         ]:
             with pytest.raises(HubError) as refused:
-                await app.send(Charge("c-1", mode), Receipt, headers={"idempotency-key": "job-1"})
+                await app.commands.send(Charge("c-1", mode), Receipt, headers={"idempotency-key": "job-1"})
             assert refused.value.code is ErrorCode.HANDLER_ERROR
             assert "charge" in refused.value.message, refused.value.message
             assert words in refused.value.message, refused.value.message
@@ -1107,13 +1107,13 @@ async def test_an_idempotent_event_runs_its_body_once_across_redeliveries(hub: F
 
     await app.start()
     try:
-        await app.publish(Stamp("j1"), key="j1")
+        await app.events.publish(Stamp("j1"), key="j1")
         await eventually(lambda: len(flaky) == 2, within=3.0)
         assert stamps == ["j1"], "the redelivery found the record: the body ran once"
         record = await store.external.find("stamp:j1")
         assert record is not None
         assert record.status is ExternalCallStatus.SUCCEEDED, "the record outlived the processor's rollback"
-        await app.publish(Stamp("j1", attempt=2), key="j1")
+        await app.events.publish(Stamp("j1", attempt=2), key="j1")
         await eventually(lambda: len(flaky) == 3, within=3.0)
         assert stamps == ["j1"], "another event with the same key: the body did not run again"
     finally:
@@ -1213,7 +1213,7 @@ async def test_an_idempotent_event_in_flight_is_retried_then_dead_lettered(hub: 
 
     await app.start()
     try:
-        await app.publish(Stamp("j1"), key="j1")
+        await app.events.publish(Stamp("j1"), key="j1")
         letters: list[Any] = []
         for _ in range(300):
             letters = await store.dead_letters.list("default", 10)
@@ -1468,9 +1468,9 @@ async def test_idempotent_event_handler_registration(hub: FakeHub) -> None:
     async def misplaced(event: Stamp) -> None: ...
 
     with pytest.raises(ValueError, match="processor"):
-        app.idempotent_event_handler(processor="Not A Name")(misplaced)
+        app.idempotent_event_handler(processing_group="Not A Name")(misplaced)
 
-    @app.idempotent_event_handler(processor="mail", replay=False, external_idempotent=True)
+    @app.idempotent_event_handler(processing_group="mail", replay=False, external_idempotent=True)
     async def stamp(event: Stamp) -> None: ...
 
     await app.start()

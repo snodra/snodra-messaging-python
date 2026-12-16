@@ -443,7 +443,9 @@ async def test_a_refusal_is_honoured_whatever_write_is_in_flight(hub: FakeHub) -
         await s.recv_register()
         await s.ack(ack("hub-1"))
         await eventually(lambda: app.hub_ids() == ["hub-1"])
-        flood = [asyncio.create_task(app.send(PlaceOrder(f"o-{n}", ["x" * 2000]), timeout=5.0)) for n in range(400)]
+        flood = [
+            asyncio.create_task(app.commands.send(PlaceOrder(f"o-{n}", ["x" * 2000]), timeout=5.0)) for n in range(400)
+        ]
         try:
             for _ in range(20):
                 await s.recv_request()  # the writer is busy writing the rest

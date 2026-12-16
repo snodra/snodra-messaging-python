@@ -30,7 +30,7 @@ from snodra._events import (
 )
 from snodra._eventstore import EventStore
 from snodra._external import Idempotency, IdempotencyKey, IdempotentAdapter, check_key_function
-from snodra._gather import Gathered, gather
+from snodra._gather import Gathered, GatherStream, gather, scatter_gather_stream
 from snodra._hubpb import hub_pb2
 from snodra._identity import Guard, IdentityResolver
 from snodra._ingress import ExternalEventIngress, IngressResult, check_source
@@ -72,11 +72,11 @@ U = TypeVar("U")
 class App:
     """One service instance: its handlers and its hub connections.
 
-    Handlers and sagas are registered before ``start`` (``command_handler``, ``query_handler``, ``stream_handler``,
-    ``subscription_handler``, ``saga``); ``start`` opens a connection per hub; ``shutdown`` leaves the hubs in order
-    (https://snodra.damoreira.com/docs/library-authors/protocol/, "Shutting down"). ``run`` does both around the
-    process's life, and ``async with app:`` around a block. ``codec`` reads and writes the payloads
-    (:class:`JsonCodec` by default).
+    Handlers and sagas are registered before ``start`` (``command_handler``, ``query_handler``,
+    ``streaming_query_handler``, ``subscription_query_handler``, ``saga``); ``start`` opens a connection per hub;
+    ``shutdown`` leaves the hubs in order (https://snodra.damoreira.com/docs/library-authors/protocol/, "Shutting
+    down"). ``run`` does both around the process's life, and ``async with app:`` around a block. ``codec`` reads and
+    writes the payloads (:class:`JsonCodec` by default).
 
     Building it checks the credential files of the settings (a token file, a client secret file, the CA files, the
     client certificate pair): one that cannot be used is a :class:`ConfigurationError`.
@@ -203,6 +203,10 @@ class App:
         self._sender.pool = self._pool
         self._sender.local = LocalCalls(self._registry, self._dispatcher, self._codec, settings)
         self._sender.local.pool = self._pool
+        self._commands = CommandBus(self)
+        self._queries = QueryBus(self)
+        self._event_bus = EventBus(self)
+        self._processor_control = ProcessorControl(self)
         self._started = False
         self._shutting_down = False
         self._stop = asyncio.Event()  # a signal, or shutdown: run() stops waiting
@@ -304,6 +308,28 @@ class App:
         return contracts_of(self._registry, self._events, sagas)
 
     @property
+    def commands(self) -> CommandBus:
+        """The command bus: :meth:`CommandBus.send`."""
+        return self._commands
+
+    @property
+    def queries(self) -> QueryBus:
+        """The query bus: :meth:`QueryBus.send`, :meth:`~QueryBus.scatter_gather`,
+        :meth:`~QueryBus.scatter_gather_stream`, :meth:`~QueryBus.stream` and :meth:`~QueryBus.subscribe`."""
+        return self._queries
+
+    @property
+    def events(self) -> EventBus:
+        """The event bus: :meth:`EventBus.publish`."""
+        return self._event_bus
+
+    @property
+    def processor_control(self) -> ProcessorControl:
+        """Pauses and resumes the event processors: :meth:`ProcessorControl.pause` and
+        :meth:`ProcessorControl.resume`."""
+        return self._processor_control
+
+    @property
     def dead_letters(self) -> DeadLetters:
         """The dead letters of the processors this instance runs (mode ``collection``): list, get, count, retry, retry
         all and discard, for the service's own admin endpoints. The hub's control actions run the same code. See
@@ -314,23 +340,6 @@ class App:
     def saga_failures(self) -> SagaFailures:
         """The parked saga events (``saga_failures``): list, retry, retry all and discard. See :class:`SagaFailures`."""
         return self._saga_failures
-
-    async def pause_processor(self, processor: str) -> None:
-        """Pauses ``processor`` on every instance: the pause is written to the message store (paused by ``local``),
-        then applied here; the other instances follow within a control poll. The subscription is kept and stops
-        delivering; the status reads paused. Idempotent.
-
-        Raises ``RuntimeError`` before :meth:`start` and after :meth:`shutdown`, and :class:`~snodra.NotRunHere` for
-        a processor this instance does not run. The store write is bounded at 5 seconds (``TimeoutError``); the app's
-        shutdown waits for a pause in flight or cancels it."""
-        processors = self._running_processors(processor, "pause_processor")
-        await self._admin_calls.run("pause_processor", lambda: processors.pause(processor))
-
-    async def resume_processor(self, processor: str) -> None:
-        """Resumes ``processor`` on every instance: the stored pause is cleared, then this instance delivers again
-        from where it stopped. Idempotent; refused as :meth:`pause_processor` is."""
-        processors = self._running_processors(processor, "resume_processor")
-        await self._admin_calls.run("resume_processor", lambda: processors.resume(processor))
 
     def _running_processors(self, processor: str, what: str) -> Processors:
         self._admin_calls.check(what)
@@ -459,18 +468,18 @@ class App:
         return register if fn is None else register(fn)
 
     @overload
-    def stream_handler(self, fn: S, /) -> S: ...
+    def streaming_query_handler(self, fn: S, /) -> S: ...
     @overload
-    def stream_handler(
+    def streaming_query_handler(
         self, fn: None = None, /, *, shared: bool = False, guard: Guard | None = None
     ) -> Callable[[S], S]: ...
-    def stream_handler(
+    def streaming_query_handler(
         self, fn: S | None = None, /, *, shared: bool = False, guard: Guard | None = None
     ) -> S | Callable[[S], S]:
-        """Registers a streaming query handler, bare (``@app.stream_handler``) or called
-        (``@app.stream_handler()``): an ``async def`` generator whose first parameter is annotated with a
+        """Registers a streaming query handler, bare (``@app.streaming_query_handler``) or called
+        (``@app.streaming_query_handler()``): an ``async def`` generator whose first parameter is annotated with a
         ``@message_type`` class, the query type it serves, and whose items are the stream's parts. A query of its type
-        is answered in mode ``STREAMING`` only (``App.stream``); a unary query of it is ``INVALID_REQUEST``.
+        is answered in mode ``STREAMING`` only (``App.queries.stream``); a unary query of it is ``INVALID_REQUEST``.
 
         ``shared=True`` registers its type as a shared query type (``Register.shared_query_types``), as
         :meth:`query_handler` does: many services may own it, and a stream goes to one live instance that owns it.
@@ -498,16 +507,16 @@ class App:
                 "without them every caller is anonymous"
             )
 
-    def subscription_handler(
+    def subscription_query_handler(
         self, *, update: type[U], shared: bool = False, guard: Guard | None = None
     ) -> Callable[[Callable[[Q], Awaitable[Any]]], Updates[Q, U]]:
         """Registers a subscription query handler and returns the :class:`Updates` that pushes its updates.
 
         The decorated ``async def`` takes the query (a ``@message_type`` class) and returns the subscription's *initial
-        result*; the type is served in mode ``SUBSCRIPTION`` only (``App.subscribe``), and a unary query of it is
-        ``INVALID_REQUEST`` unless its id is the hub's initial request ``<id>#0``. ``update`` is the class of the
-        updates the returned :class:`Updates` emits (``emit(match, update)``, ``complete(match)``,
-        ``fail(match, error)``, all on the app's event loop). ``shared=True`` registers it as a shared subscription type
+        result*; the type is served in mode ``SUBSCRIPTION`` only (``App.queries.subscribe``), and a unary query of it
+        is ``INVALID_REQUEST`` unless its id is the hub's initial request ``<id>#0``. ``update`` is the class of the
+        updates the returned :class:`Updates` emits (``emit(match, update)``, ``complete(match)``, ``fail(match,
+        error)``, all on the app's event loop). ``shared=True`` registers it as a shared subscription type
         (``Register.shared_query_types`` as well as ``Register.subscription_query_types``); ``guard`` is that of
         :meth:`command_handler`."""
         if not isinstance(update, type):
@@ -546,15 +555,15 @@ class App:
     def event_handler(self, fn: H, /) -> H: ...
     @overload
     def event_handler(
-        self, fn: None = None, /, *, processor: str = "default", replay: bool = True
+        self, fn: None = None, /, *, processing_group: str = "default", replay: bool = True
     ) -> Callable[[H], H]: ...
     def event_handler(
-        self, fn: H | None = None, /, *, processor: str = "default", replay: bool = True
+        self, fn: H | None = None, /, *, processing_group: str = "default", replay: bool = True
     ) -> H | Callable[[H], H]:
         """Registers an event handler, bare (``@app.event_handler``) or called (``@app.event_handler()``): an
         ``async def`` whose first parameter is annotated with a ``@message_type`` class, the event type it handles.
 
-        The handler runs in the ``default`` processor unless ``processor`` names another: its own subscription
+        The handler runs in the ``default`` processor unless ``processing_group`` names another: its own subscription
         ``<service>.<processor>``, its own stage-1 markers ``processor:<processor>:<eventId>`` and its own read of the
         events, so one event type handled in two processors reaches both and a failure in one does not affect the other.
         A name matches ``[a-z0-9][a-z0-9-]{0,47}`` (at most 48 characters); ``default`` is where handlers without one
@@ -573,7 +582,7 @@ class App:
         """
 
         def register(f: H) -> H:
-            self._events.add(f, processor=processor, replay=replay)
+            self._events.add(f, processor=processing_group, replay=replay)
             return f
 
         return register if fn is None else register(fn)
@@ -611,7 +620,7 @@ class App:
         *,
         key: IdempotencyKey | None = None,
         external_idempotent: bool = False,
-        processor: str = "default",
+        processing_group: str = "default",
         replay: bool = True,
     ) -> Callable[[H], H]: ...
     def idempotent_event_handler(
@@ -621,13 +630,13 @@ class App:
         *,
         key: IdempotencyKey | None = None,
         external_idempotent: bool = False,
-        processor: str = "default",
+        processing_group: str = "default",
         replay: bool = True,
     ) -> H | Callable[[H], H]:
         """Registers an idempotent event handler, bare (``@app.idempotent_event_handler``) or called
         (``@app.idempotent_event_handler(key=lambda event, info: f"stamp:{event.job_id}")``): an event handler (see
-        :meth:`event_handler` for ``processor`` and ``replay``) that is an adapter to an external system, so its body
-        runs once per key whatever the deliveries.
+        :meth:`event_handler` for ``processing_group`` and ``replay``) that is an adapter to an external system, so its
+        body runs once per key whatever the deliveries.
 
         The call is recorded in the message store's ``external_calls`` as for :meth:`idempotent_command_handler`, and
         a repeat of the key does not run the body: after a success it does nothing, after a permanent failure it raises
@@ -659,7 +668,9 @@ class App:
         idempotency = Idempotency(key=key, external_idempotent=external_idempotent)
 
         def register(f: H) -> H:
-            self._events.add(f, processor=processor, replay=replay, idempotency=idempotency, adapter=self._external)
+            self._events.add(
+                f, processor=processing_group, replay=replay, idempotency=idempotency, adapter=self._external
+            )
             return f
 
         return register if fn is None else register(fn)
@@ -667,47 +678,6 @@ class App:
     def _add_reset(self, fn: H, processor: str) -> H:
         self._events.add_reset(fn, processor=processor)
         return fn
-
-    async def publish(self, event: object, *, key: str | None = None) -> None:
-        """Builds the event and appends it to the service's outbox, in the caller's transaction.
-
-        The type is the event class's ``@message_type`` name, the id a fresh UUID, the key ``key``, the timestamp its
-        creation time, and the seven headers of
-        https://snodra.damoreira.com/docs/library-authors/messages/ (Event headers): ``type``, ``id``,
-        ``correlationId``, ``timestamp``, ``source``, ``userId`` and, when the work that publishes carries one,
-        ``traceparent``. The append joins the transaction bound to the current context
-        (``async with store.transaction():`` or an add-on's own transaction helper), so the event commits with the
-        service's writes or not at all; the relay in every instance publishes it to the event store afterwards, at
-        least once.
-
-        ``userId`` is the verified caller's subject for a command or a query, and the ``userId`` of the event being
-        handled inside an event handler; a token itself never crosses into an event. An event published while handling
-        another message carries that message's correlation id and trace context. Outside any handling the correlation
-        id is a fresh UUID, the ``userId`` is empty and there is no ``traceparent``.
-
-        Publishing needs the message store (``store=``) and the event store (``event_store=``): the first publish
-        fails naming the missing add-on, since a service that only handles commands cannot be told apart from one that
-        publishes at startup. Raises :class:`ConfigurationError` in that case, ``TypeError`` for an event that is not a
-        ``@message_type`` class and :class:`~snodra._store.InvalidMessage` for a payload no store may hold.
-        """
-        if in_saga_handler():
-            raise ConfigurationError(
-                "App.publish cannot be used inside a saga handler: use SagaContext.publish to record the event "
-                "in the saga's transaction"
-            )
-        if self._store is None:
-            raise ConfigurationError(PUBLISH_NEEDS_STORE)
-        if self._event_store is None:
-            raise ConfigurationError(PUBLISH_NEEDS_EVENT_STORE)
-        entry = outbox_entry(
-            event,
-            key=key,
-            seq=next(self._outbox_seq),
-            codec=self._codec,
-            telemetry=self._telemetry,
-            created_at_ms=self._clock(),
-        )
-        await self._store.outbox.append(entry)
 
     async def accept_external(
         self,
@@ -844,233 +814,6 @@ class App:
         """The external sources whose reader a ``BaseException`` that is not an ``Exception`` ended (logged at error):
         nothing reads them until the service starts again. Empty while every source reads."""
         return frozenset() if self._sources is None else self._sources.stopped
-
-    @overload
-    async def send(
-        self,
-        command: object,
-        result: None = None,
-        *,
-        routing_key: str | None = None,
-        timeout: float | None = None,  # noqa: ASYNC109 (the API takes a timeout)
-        priority: int | None = None,
-        headers: Mapping[str, str] | None = None,
-        retry: RetryPolicy | Literal[False] | None = None,
-    ) -> None: ...
-    @overload
-    async def send(
-        self,
-        command: object,
-        result: type[R],
-        *,
-        routing_key: str | None = None,
-        timeout: float | None = None,  # noqa: ASYNC109 (the API takes a timeout)
-        priority: int | None = None,
-        headers: Mapping[str, str] | None = None,
-        retry: RetryPolicy | Literal[False] | None = None,
-    ) -> R: ...
-    async def send(
-        self,
-        command: object,
-        result: type[R] | None = None,
-        *,
-        routing_key: str | None = None,
-        timeout: float | None = None,  # noqa: ASYNC109 (the API takes a timeout)
-        priority: int | None = None,
-        headers: Mapping[str, str] | None = None,
-        retry: RetryPolicy | Literal[False] | None = None,
-    ) -> R | None:
-        """Sends a command (an instance of a ``@message_type`` class) through a hub to the service that handles its
-        type, and returns the answer decoded as ``result`` (None without a ``result``: the answer is not read).
-
-        ``routing_key``: commands of a type with the same key go to the same instance. ``timeout`` (seconds) is sent
-        as ``Request.timeout_ms`` (else ``Settings.request_timeout``; without one, or with a ``timeout`` of 0 or less,
-        the hub applies its own), and bounds how long the call waits for a hub: without one,
-        ``Settings.request_timeout``, else 5 s. ``priority``: ``Request.priority`` (else ``Settings.priorities``, else
-        0). ``retry``: a :class:`RetryPolicy` (else ``Settings.retry``; ``False``: none). ``headers``: the
-        call's own request headers; the names the library sets itself (``authorization``, ``traceparent``,
-        ``tracestate``, ``correlationId``, ``correlation-id``, in any letter case) raise :class:`ReservedHeader` before
-        anything is sent. The request carries the ``correlationId`` of the request being handled (its id when it has
-        none, a new UUID outside any handling), its valid ``traceparent``, and its ``authorization`` unless
-        ``Settings.forward_jwt`` is off.
-
-        A command of a type this instance has a command handler for is answered in-process, without a hub (unless
-        ``Settings.always_route_through_hub``): through the handler's guard, with the headers and the caller a request
-        through the hub would carry, and the same errors; its routing key, priority, timeout and retry do not apply,
-        and a cancellation of the caller cancels the handler.
-
-        Raises :class:`NeverSent` when no hub took the request (the handler never ran: sending it again is safe),
-        :class:`OutcomeUnknown` when the hub stream broke after the request was written (the handler may have run),
-        :class:`HubError` for an error code from the hub or the handler (``TIMEOUT`` also when no answer came
-        within the hub's bound for the request plus 1 s), ``DecodeError`` when the answer is not a ``result``. A
-        cancellation of the caller (``asyncio.timeout``, a task group) stays ``asyncio.CancelledError``."""
-        if in_saga_handler():
-            raise ConfigurationError(
-                "App.send cannot be used inside a saga handler: use SagaContext.send to record the command in the "
-                "saga's transaction"
-            )
-        return await self._sender.call(  # type: ignore[return-value]
-            command,
-            result,
-            "command",
-            routing_key=routing_key,
-            timeout=timeout,
-            priority=priority,
-            headers=headers,
-            retry=retry,
-        )
-
-    async def query(
-        self,
-        query: object,
-        result: type[R],
-        *,
-        routing_key: str | None = None,
-        timeout: float | None = None,  # noqa: ASYNC109 (the API takes a timeout)
-        priority: int | None = None,
-        headers: Mapping[str, str] | None = None,
-        retry: RetryPolicy | Literal[False] | None = None,
-    ) -> R:
-        """Sends a point query through a hub to an instance that handles its type and returns the answer decoded as
-        ``result``; the options and the errors are those of :meth:`send` (the hub ignores the routing key of a
-        query). A retry policy also retries a query after an unknown outcome. A query of a type this instance has a
-        query handler for is answered in-process, as :meth:`send` answers a command."""
-        return await self._sender.call(  # type: ignore[return-value]
-            query,
-            result,
-            "query",
-            routing_key=routing_key,
-            timeout=timeout,
-            priority=priority,
-            headers=headers,
-            retry=retry,
-        )
-
-    async def gather(
-        self,
-        query: object,
-        result: type[R],
-        *,
-        max_results: int = 0,
-        timeout: float | None = None,  # noqa: ASYNC109 (the API takes a timeout)
-        priority: int | None = None,
-        headers: Mapping[str, str] | None = None,
-        retry: RetryPolicy | Literal[False] | None = None,
-    ) -> Gathered[R]:
-        """Sends a scatter-gather: the query goes to every live instance of every service that owns its type (a shared
-        type; on an exclusive type every instance of its owner), and every answer comes back as a :class:`Part`, in
-        arrival order, until the hub's end. Partial answers are answers: a gather where some targets failed or did
-        not answer in time succeeds, and :class:`Gathered` says what was missing.
-
-        ``max_results`` ends the gather after that many successful parts (0: no limit; the hub cancels the targets
-        still working). ``timeout`` is the deadline of the whole gather: the targets that have not answered by then
-        are counted in ``timed_out``. ``timeout``, ``priority``, ``headers`` and ``retry`` are those of :meth:`send`;
-        a retry sends a new gather, which collects its own parts. A gather always goes through a hub, also when this
-        instance handles the type.
-
-        A target's failure is a part with an ``error`` (:class:`HubError`), and so is an answer that does not decode as
-        ``result`` (:class:`DecodeError`). The gather itself fails with :class:`HubError` (``NO_HANDLER`` when the
-        type has no live target, ``INVALID_REQUEST`` for a command type or a subscription type, ``TIMEOUT`` when the
-        hub's end did not come within its bound for the gather plus 1 s), :class:`NeverSent` or
-        :class:`OutcomeUnknown` (the hub stream broke before the end: the parts received are dropped). A cancellation
-        of the caller stays ``asyncio.CancelledError``."""
-        return await gather(
-            self._sender,
-            query,
-            result,
-            max_results=max_results,
-            timeout=timeout,
-            priority=priority,
-            headers=headers,
-            retry=retry,
-        )
-
-    def stream(
-        self,
-        query: object,
-        item: type[R],
-        *,
-        initial_credit: int | None = None,
-        max_results: int = 0,
-        timeout: float | None = None,
-        priority: int | None = None,
-        headers: Mapping[str, str] | None = None,
-        retry: RetryPolicy | Literal[False] | None = None,
-    ) -> Stream[R]:
-        """A streaming query: ``async with app.stream(query, Item) as items: async for item in items`` reads the items a
-        streaming handler produces, one at a time. Nothing is sent until the block is entered; leaving it early (a
-        ``break``, an exception, a cancellation) cancels the stream on the hub.
-
-        ``initial_credit`` is the window: how many parts the handler may send ahead of the caller (None or 0: 64); the
-        library grants ``max(1, window // 2)`` more each time that many items were consumed. ``max_results`` ends the
-        stream after that many parts at the hub (0: until the handler completes). ``timeout`` is the stream's idle
-        timeout (``Request.timeout_ms``): the longest the hub waits for the next part, not a bound on the whole stream;
-        ``priority``, ``headers`` and ``retry`` are those of :meth:`send`, and a retry applies only before the first
-        part, sending the caller's idle timeout whole on every attempt. A stream always goes through a hub, also when
-        this instance handles the type.
-
-        The items are the handler's parts decoded as ``item`` (``DecodeError`` for one that does not). A stream the hub
-        ends with an error fails as :meth:`send` fails with that code; one that lost parts fails as :class:`LostParts`;
-        one whose hub stream broke after a part as :class:`OutcomeUnknown` (:class:`NeverSent` when no hub took the
-        request); one that waited for a frame longer than the hub's bound for the stream plus 1 s (twice the bound for
-        the first part, which the hub may hold in its queue) as :class:`HubError` (``TIMEOUT``), and the stream is
-        cancelled. A cancellation of the caller stays ``asyncio.CancelledError``."""
-        return stream(
-            self._sender,
-            query,
-            item,
-            initial_credit=initial_credit,
-            max_results=max_results,
-            timeout=timeout,
-            priority=priority,
-            headers=headers,
-            retry=retry,
-        )
-
-    def subscribe(
-        self,
-        query: object,
-        initial: type[IN],
-        update: type[U],
-        *,
-        initial_credit: int | None = None,
-        max_results: int = 0,
-        timeout: float | None = None,
-        priority: int | None = None,
-        headers: Mapping[str, str] | None = None,
-        retry: RetryPolicy | Literal[False] | None = None,
-    ) -> Subscription[IN, U]:
-        """A subscription query: ``async with app.subscribe(query, Initial, Update) as sub`` waits for the initial
-        result, kept as ``sub.initial``, and ``async for update in sub`` reads the updates the handler instance(s) push.
-        Nothing is sent until the block is entered; leaving it early (a ``break``, an exception, a cancellation) cancels
-        the subscription on the hub. A subscription always goes through a hub, also when this instance handles the type.
-
-        ``initial_credit`` is the window: how many parts (the initial result included) the hub may relay before the
-        caller consumed any (None or 0: 64); the library grants ``max(1, window // 2)`` more each time that many parts
-        were consumed, the initial result counting as one. ``max_results`` ends the subscription after that many updates
-        at the hub (0: until the handlers complete; the initial result does not count). ``timeout`` bounds the initial
-        result only (queue wait plus handler): a quiet subscription is never timed out. ``priority``, ``headers`` and
-        ``retry`` are those of :meth:`send`, and a retry applies only until the initial result, each attempt sending
-        what is left of the caller's budget.
-
-        The updates are the parts decoded as ``update`` (``DecodeError`` for one that does not). A subscription the hub
-        ends with an error fails as :meth:`send` fails with that code; one that lost parts fails as :class:`LostParts`;
-        one whose hub stream broke after its initial result fails as :class:`OutcomeUnknown` (:class:`NeverSent` when no
-        hub took the request); one whose initial result did not come within the hub's bound for the request plus 1 s
-        fails as :class:`HubError` (``TIMEOUT``) and is cancelled. A cancellation of the caller stays
-        ``asyncio.CancelledError``."""
-        return subscribe(
-            self._sender,
-            query,
-            initial,
-            update,
-            initial_credit=initial_credit,
-            max_results=max_results,
-            timeout=timeout,
-            priority=priority,
-            headers=headers,
-            retry=retry,
-        )
 
     def hub_ids(self) -> list[str]:
         """``RegisterAck.hub_id`` of every hub this instance holds a live stream to (its address when empty), one per
@@ -1223,7 +966,8 @@ class App:
         """Refuses event handlers without the stores they need, naming the missing add-on.
 
         A service that only publishes is not visible here (the app cannot know that it publishes): its first
-        :meth:`publish` fails naming the missing add-on. Commands, queries and subscription queries need neither store.
+        :meth:`EventBus.publish` fails naming the missing add-on. Commands, queries and subscription queries need
+        neither store.
         """
         processors = self._events.processors()
         definitions = self._sagas.definitions()
@@ -1539,6 +1283,349 @@ class App:
     def _connections(self) -> list[HubConnection]:
         """The hub connections (for tests)."""
         return list(self._pool.connections)
+
+
+class CommandBus:
+    """Sends commands: :meth:`send`. Get it as :attr:`App.commands`."""
+
+    def __init__(self, app: App) -> None:
+        self._app = app
+
+    @overload
+    async def send(
+        self,
+        command: object,
+        result: None = None,
+        *,
+        routing_key: str | None = None,
+        timeout: float | None = None,  # noqa: ASYNC109 (the API takes a timeout)
+        priority: int | None = None,
+        headers: Mapping[str, str] | None = None,
+        retry: RetryPolicy | Literal[False] | None = None,
+    ) -> None: ...
+    @overload
+    async def send(
+        self,
+        command: object,
+        result: type[R],
+        *,
+        routing_key: str | None = None,
+        timeout: float | None = None,  # noqa: ASYNC109 (the API takes a timeout)
+        priority: int | None = None,
+        headers: Mapping[str, str] | None = None,
+        retry: RetryPolicy | Literal[False] | None = None,
+    ) -> R: ...
+    async def send(
+        self,
+        command: object,
+        result: type[R] | None = None,
+        *,
+        routing_key: str | None = None,
+        timeout: float | None = None,  # noqa: ASYNC109 (the API takes a timeout)
+        priority: int | None = None,
+        headers: Mapping[str, str] | None = None,
+        retry: RetryPolicy | Literal[False] | None = None,
+    ) -> R | None:
+        """Sends a command (an instance of a ``@message_type`` class) through a hub to the service that handles its
+        type, and returns the answer decoded as ``result`` (None without a ``result``: the answer is not read).
+
+        ``routing_key``: commands of a type with the same key go to the same instance. ``timeout`` (seconds) is sent
+        as ``Request.timeout_ms`` (else ``Settings.request_timeout``; without one, or with a ``timeout`` of 0 or less,
+        the hub applies its own), and bounds how long the call waits for a hub: without one,
+        ``Settings.request_timeout``, else 5 s. ``priority``: ``Request.priority`` (else ``Settings.priorities``, else
+        0). ``retry``: a :class:`RetryPolicy` (else ``Settings.retry``; ``False``: none). ``headers``: the
+        call's own request headers; the names the library sets itself (``authorization``, ``traceparent``,
+        ``tracestate``, ``correlationId``, ``correlation-id``, in any letter case) raise :class:`ReservedHeader` before
+        anything is sent. The request carries the ``correlationId`` of the request being handled (its id when it has
+        none, a new UUID outside any handling), its valid ``traceparent``, and its ``authorization`` unless
+        ``Settings.forward_jwt`` is off.
+
+        A command of a type this instance has a command handler for is answered in-process, without a hub (unless
+        ``Settings.always_route_through_hub``): through the handler's guard, with the headers and the caller a request
+        through the hub would carry, and the same errors; its routing key, priority, timeout and retry do not apply,
+        and a cancellation of the caller cancels the handler.
+
+        Raises :class:`NeverSent` when no hub took the request (the handler never ran: sending it again is safe),
+        :class:`OutcomeUnknown` when the hub stream broke after the request was written (the handler may have run),
+        :class:`HubError` for an error code from the hub or the handler (``TIMEOUT`` also when no answer came
+        within the hub's bound for the request plus 1 s), ``DecodeError`` when the answer is not a ``result``. A
+        cancellation of the caller (``asyncio.timeout``, a task group) stays ``asyncio.CancelledError``."""
+        if in_saga_handler():
+            raise ConfigurationError(
+                "App.commands.send cannot be used inside a saga handler: use SagaContext.send to record the command in "
+                "the saga's transaction"
+            )
+        return await self._app._sender.call(  # type: ignore[return-value]
+            command,
+            result,
+            "command",
+            routing_key=routing_key,
+            timeout=timeout,
+            priority=priority,
+            headers=headers,
+            retry=retry,
+        )
+
+
+class QueryBus:
+    """Sends queries: a point query (:meth:`send`), a scatter-gather (:meth:`scatter_gather`,
+    :meth:`scatter_gather_stream`), a streaming query (:meth:`stream`) and a subscription query (:meth:`subscribe`).
+    Get it as :attr:`App.queries`."""
+
+    def __init__(self, app: App) -> None:
+        self._app = app
+
+    async def send(
+        self,
+        query: object,
+        result: type[R],
+        *,
+        routing_key: str | None = None,
+        timeout: float | None = None,  # noqa: ASYNC109 (the API takes a timeout)
+        priority: int | None = None,
+        headers: Mapping[str, str] | None = None,
+        retry: RetryPolicy | Literal[False] | None = None,
+    ) -> R:
+        """Sends a point query through a hub to an instance that handles its type and returns the answer decoded as
+        ``result``; the options and the errors are those of :meth:`CommandBus.send` (the hub ignores the routing key of
+        a query). A retry policy also retries a query after an unknown outcome. A query of a type this instance has a
+        query handler for is answered in-process, as :meth:`CommandBus.send` answers a command."""
+        return await self._app._sender.call(  # type: ignore[return-value]
+            query,
+            result,
+            "query",
+            routing_key=routing_key,
+            timeout=timeout,
+            priority=priority,
+            headers=headers,
+            retry=retry,
+        )
+
+    async def scatter_gather(
+        self,
+        query: object,
+        result: type[R],
+        *,
+        max_results: int = 0,
+        timeout: float | None = None,  # noqa: ASYNC109 (the API takes a timeout)
+        priority: int | None = None,
+        headers: Mapping[str, str] | None = None,
+        retry: RetryPolicy | Literal[False] | None = None,
+    ) -> Gathered[R]:
+        """Sends a scatter-gather: the query goes to every live instance of every service that owns its type (a shared
+        type; on an exclusive type every instance of its owner), and every answer comes back as a :class:`Part`, in
+        arrival order, until the hub's end. Partial answers are answers: a gather where some targets failed or did
+        not answer in time succeeds, and :class:`Gathered` says what was missing.
+
+        ``max_results`` ends the gather after that many successful parts (0: no limit; the hub cancels the targets
+        still working). ``timeout`` is the deadline of the whole gather: the targets that have not answered by then
+        are counted in ``timed_out``. ``timeout``, ``priority``, ``headers`` and ``retry`` are those of
+        :meth:`CommandBus.send`; a retry sends a new gather, which collects its own parts. A gather always goes through
+        a hub, also when this instance handles the type.
+
+        A target's failure is a part with an ``error`` (:class:`HubError`), and so is an answer that does not decode as
+        ``result`` (:class:`DecodeError`). The gather itself fails with :class:`HubError` (``NO_HANDLER`` when the
+        type has no live target, ``INVALID_REQUEST`` for a command type or a subscription type, ``TIMEOUT`` when the
+        hub's end did not come within its bound for the gather plus 1 s), :class:`NeverSent` or
+        :class:`OutcomeUnknown` (the hub stream broke before the end: the parts received are dropped). A cancellation
+        of the caller stays ``asyncio.CancelledError``."""
+        return await gather(
+            self._app._sender,
+            query,
+            result,
+            max_results=max_results,
+            timeout=timeout,
+            priority=priority,
+            headers=headers,
+            retry=retry,
+        )
+
+    def scatter_gather_stream(
+        self,
+        query: object,
+        result: type[R],
+        *,
+        max_results: int = 0,
+        timeout: float | None = None,
+        priority: int | None = None,
+        headers: Mapping[str, str] | None = None,
+        retry: RetryPolicy | Literal[False] | None = None,
+    ) -> GatherStream[R]:
+        """:meth:`scatter_gather` read as the parts arrive: ``async with app.queries.scatter_gather_stream(query,
+        Item) as parts: async for part in parts`` yields every target's :class:`Part` in arrival order until the hub's
+        end. Nothing is sent until the block is entered; the options are those of :meth:`scatter_gather`. A failure of
+        the whole gather is raised from the loop after the parts before it; the retry policy applies until the first
+        part arrives. See :class:`GatherStream`."""
+        return scatter_gather_stream(
+            self._app._sender,
+            query,
+            result,
+            max_results=max_results,
+            timeout=timeout,
+            priority=priority,
+            headers=headers,
+            retry=retry,
+        )
+
+    def stream(
+        self,
+        query: object,
+        item: type[R],
+        *,
+        initial_credit: int | None = None,
+        max_results: int = 0,
+        timeout: float | None = None,
+        priority: int | None = None,
+        headers: Mapping[str, str] | None = None,
+        retry: RetryPolicy | Literal[False] | None = None,
+    ) -> Stream[R]:
+        """A streaming query: ``async with app.queries.stream(query, Item) as items: async for item in items`` reads the
+        items a streaming handler produces, one at a time. Nothing is sent until the block is entered; leaving it early
+        (a ``break``, an exception, a cancellation) cancels the stream on the hub.
+
+        ``initial_credit`` is the window: how many parts the handler may send ahead of the caller (None or 0: 64); the
+        library grants ``max(1, window // 2)`` more each time that many items were consumed. ``max_results`` ends the
+        stream after that many parts at the hub (0: until the handler completes). ``timeout`` is the stream's idle
+        timeout (``Request.timeout_ms``): the longest the hub waits for the next part, not a bound on the whole stream;
+        ``priority``, ``headers`` and ``retry`` are those of :meth:`CommandBus.send`, and a retry applies only before
+        the first part, sending the caller's idle timeout whole on every attempt. A stream always goes through a hub,
+        also when this instance handles the type.
+
+        The items are the handler's parts decoded as ``item`` (``DecodeError`` for one that does not). A stream the hub
+        ends with an error fails as :meth:`CommandBus.send` fails with that code; one that lost parts fails as
+        :class:`LostParts`; one whose hub stream broke after a part as :class:`OutcomeUnknown` (:class:`NeverSent` when
+        no hub took the request); one that waited for a frame longer than the hub's bound for the stream plus 1 s (twice
+        the bound for the first part, which the hub may hold in its queue) as :class:`HubError` (``TIMEOUT``), and the
+        stream is cancelled. A cancellation of the caller stays ``asyncio.CancelledError``."""
+        return stream(
+            self._app._sender,
+            query,
+            item,
+            initial_credit=initial_credit,
+            max_results=max_results,
+            timeout=timeout,
+            priority=priority,
+            headers=headers,
+            retry=retry,
+        )
+
+    def subscribe(
+        self,
+        query: object,
+        initial: type[IN],
+        update: type[U],
+        *,
+        initial_credit: int | None = None,
+        max_results: int = 0,
+        timeout: float | None = None,
+        priority: int | None = None,
+        headers: Mapping[str, str] | None = None,
+        retry: RetryPolicy | Literal[False] | None = None,
+    ) -> Subscription[IN, U]:
+        """A subscription query: ``async with app.queries.subscribe(query, Initial, Update) as sub`` waits for the
+        initial result, kept as ``sub.initial``, and ``async for update in sub`` reads the updates the handler
+        instance(s) push. Nothing is sent until the block is entered; leaving it early (a ``break``, an exception, a
+        cancellation) cancels the subscription on the hub. A subscription always goes through a hub, also when this
+        instance handles the type.
+
+        ``initial_credit`` is the window: how many parts (the initial result included) the hub may relay before the
+        caller consumed any (None or 0: 64); the library grants ``max(1, window // 2)`` more each time that many parts
+        were consumed, the initial result counting as one. ``max_results`` ends the subscription after that many updates
+        at the hub (0: until the handlers complete; the initial result does not count). ``timeout`` bounds the initial
+        result only (queue wait plus handler): a quiet subscription is never timed out. ``priority``, ``headers`` and
+        ``retry`` are those of :meth:`CommandBus.send`, and a retry applies only until the initial result, each attempt
+        sending what is left of the caller's budget.
+
+        The updates are the parts decoded as ``update`` (``DecodeError`` for one that does not). A subscription the hub
+        ends with an error fails as :meth:`CommandBus.send` fails with that code; one that lost parts fails as
+        :class:`LostParts`; one whose hub stream broke after its initial result fails as :class:`OutcomeUnknown`
+        (:class:`NeverSent` when no hub took the request); one whose initial result did not come within the hub's bound
+        for the request plus 1 s fails as :class:`HubError` (``TIMEOUT``) and is cancelled. A cancellation of the caller
+        stays ``asyncio.CancelledError``."""
+        return subscribe(
+            self._app._sender,
+            query,
+            initial,
+            update,
+            initial_credit=initial_credit,
+            max_results=max_results,
+            timeout=timeout,
+            priority=priority,
+            headers=headers,
+            retry=retry,
+        )
+
+
+class EventBus:
+    """Publishes events through the outbox: :meth:`publish`. Get it as :attr:`App.events`."""
+
+    def __init__(self, app: App) -> None:
+        self._app = app
+
+    async def publish(self, event: object, *, key: str | None = None) -> None:
+        """Builds the event and appends it to the service's outbox, in the caller's transaction.
+
+        The type is the event class's ``@message_type`` name, the id a fresh UUID, the key ``key``, the timestamp its
+        creation time, and the seven headers of
+        https://snodra.damoreira.com/docs/library-authors/messages/ (Event headers): ``type``, ``id``,
+        ``correlationId``, ``timestamp``, ``source``, ``userId`` and, when the work that publishes carries one,
+        ``traceparent``. The append joins the transaction bound to the current context
+        (``async with store.transaction():`` or an add-on's own transaction helper), so the event commits with the
+        service's writes or not at all; the relay in every instance publishes it to the event store afterwards, at
+        least once.
+
+        ``userId`` is the verified caller's subject for a command or a query, and the ``userId`` of the event being
+        handled inside an event handler; a token itself never crosses into an event. An event published while handling
+        another message carries that message's correlation id and trace context. Outside any handling the correlation
+        id is a fresh UUID, the ``userId`` is empty and there is no ``traceparent``.
+
+        Publishing needs the message store (``store=``) and the event store (``event_store=``): the first publish
+        fails naming the missing add-on, since a service that only handles commands cannot be told apart from one that
+        publishes at startup. Raises :class:`ConfigurationError` in that case, ``TypeError`` for an event that is not a
+        ``@message_type`` class and :class:`~snodra._store.InvalidMessage` for a payload no store may hold.
+        """
+        if in_saga_handler():
+            raise ConfigurationError(
+                "App.events.publish cannot be used inside a saga handler: use SagaContext.publish to record the event "
+                "in the saga's transaction"
+            )
+        if self._app._store is None:
+            raise ConfigurationError(PUBLISH_NEEDS_STORE)
+        if self._app._event_store is None:
+            raise ConfigurationError(PUBLISH_NEEDS_EVENT_STORE)
+        entry = outbox_entry(
+            event,
+            key=key,
+            seq=next(self._app._outbox_seq),
+            codec=self._app._codec,
+            telemetry=self._app._telemetry,
+            created_at_ms=self._app._clock(),
+        )
+        await self._app._store.outbox.append(entry)
+
+
+class ProcessorControl:
+    """Pauses and resumes the service's event processors from code. Get it as :attr:`App.processor_control`."""
+
+    def __init__(self, app: App) -> None:
+        self._app = app
+
+    async def pause(self, processor: str) -> None:
+        """Pauses ``processor`` on every instance: the pause is written to the message store (paused by ``local``),
+        then applied here; the other instances follow within a control poll. The subscription is kept and stops
+        delivering; the status reads paused. Idempotent.
+
+        Raises ``RuntimeError`` before :meth:`App.start` and after :meth:`App.shutdown`, and :class:`~snodra.NotRunHere`
+        for a processor this instance does not run. The store write is bounded at 5 seconds (``TimeoutError``); the
+        app's shutdown waits for a pause in flight or cancels it."""
+        processors = self._app._running_processors(processor, "processor_control.pause")
+        await self._app._admin_calls.run("processor_control.pause", lambda: processors.pause(processor))
+
+    async def resume(self, processor: str) -> None:
+        """Resumes ``processor`` on every instance: the stored pause is cleared, then this instance delivers again
+        from where it stopped. Idempotent; refused as :meth:`pause` is."""
+        processors = self._app._running_processors(processor, "processor_control.resume")
+        await self._app._admin_calls.run("processor_control.resume", lambda: processors.resume(processor))
 
 
 def _settings_timings(settings: Settings) -> Timings:

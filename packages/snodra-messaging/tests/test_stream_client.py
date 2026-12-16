@@ -37,7 +37,7 @@ def _end(id: str, parts: int, *, code: int | None = None, message: str = "") -> 
 async def _collect(app: App, *, read: int | None = None, **options: object) -> list[Placed]:
     """The items of a stream of orders.ListOrders, read inside its block; stops after ``read`` items."""
     received: list[Placed] = []
-    async with app.stream(ListOrders("o-1"), Placed, **options) as items:  # type: ignore[arg-type]
+    async with app.queries.stream(ListOrders("o-1"), Placed, **options) as items:  # type: ignore[arg-type]
         async for item in items:
             received.append(item)
             if read is not None and len(received) >= read:
@@ -114,7 +114,7 @@ async def test_leaving_the_stream_block_early_cancels_and_leaks_nothing(hub: Fak
 
     # An exception in the body: the Cancel names the failure, and the exception reaches the caller.
     async def failing() -> None:
-        async with app.stream(ListOrders("o-1"), Placed, initial_credit=2) as items:
+        async with app.queries.stream(ListOrders("o-1"), Placed, initial_credit=2) as items:
             async for _ in items:
                 raise RuntimeError("the body broke")
 
@@ -131,7 +131,7 @@ async def test_leaving_the_stream_block_early_cancels_and_leaks_nothing(hub: Fak
     seen: list[Placed] = []
 
     async def waiting() -> None:
-        async with app.stream(ListOrders("o-1"), Placed, initial_credit=2) as items:
+        async with app.queries.stream(ListOrders("o-1"), Placed, initial_credit=2) as items:
             async for item in items:
                 seen.append(item)
 
@@ -147,7 +147,7 @@ async def test_leaving_the_stream_block_early_cancels_and_leaks_nothing(hub: Fak
     assert not app._sender.pending
 
     # Never entering the block sends no Request; iterating outside it, or entering it twice, is a RuntimeError.
-    never = app.stream(ListOrders("o-1"), Placed)
+    never = app.queries.stream(ListOrders("o-1"), Placed)
     await s.nothing(0.2, "request")
     with pytest.raises(RuntimeError, match="async with"):
         async for _ in never:  # pragma: no cover
@@ -172,7 +172,7 @@ async def _lost_after(app: App, *, delay: float = 0.0) -> tuple[list[Placed], st
     received: list[Placed] = []
 
     async def collect() -> None:
-        async with app.stream(ListOrders("o-1"), Placed) as items:
+        async with app.queries.stream(ListOrders("o-1"), Placed) as items:
             async for item in items:
                 received.append(item)
                 if delay:
@@ -353,12 +353,12 @@ async def test_a_stream_refuses_bad_options_before_anything_is_sent(hub: FakeHub
     app = new_app(hub)
     for bad in (-1, 2**32, True, 1.0, "4"):
         with pytest.raises((ValueError, TypeError), match="initial_credit"):
-            app.stream(ListOrders("o-1"), Placed, initial_credit=bad)  # type: ignore[arg-type]
+            app.queries.stream(ListOrders("o-1"), Placed, initial_credit=bad)  # type: ignore[arg-type]
     for bad in (-1, 2**32, True, 1.0, "2"):
         with pytest.raises((ValueError, TypeError), match="max_results"):
-            app.stream(ListOrders("o-1"), Placed, max_results=bad)  # type: ignore[arg-type]
+            app.queries.stream(ListOrders("o-1"), Placed, max_results=bad)  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="timeout"):  # the options of a call are checked here, before anything is sent
-        app.stream(ListOrders("o-1"), Placed, timeout=float("nan"))
+        app.queries.stream(ListOrders("o-1"), Placed, timeout=float("nan"))
     await app.start()
     s = await acknowledged(hub)
     await s.nothing(0.2, "request")

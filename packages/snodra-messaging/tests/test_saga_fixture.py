@@ -75,7 +75,7 @@ class PaymentSaga:
         ctx.associate_with("ref", self.ref)
         ctx.send(RequestCharge(event.order_id), routing_key=event.order_id)
         ctx.publish(OrderAccepted(event.order_id), key=event.order_id)
-        ctx.schedule(timedelta(minutes=15), "charge-timeout")
+        ctx.deadlines.schedule(timedelta(minutes=15), "charge-timeout")
 
     @saga_event("ref", end=True)
     async def settled(self, event: PaymentSettled, ctx: SagaContext) -> None:
@@ -122,14 +122,14 @@ class ReminderSaga:
 
     @saga_start("order_id")
     async def placed(self, event: OrderPlaced, ctx: SagaContext) -> None:
-        ctx.schedule(300, "poll")
+        ctx.deadlines.schedule(300, "poll")
 
     @saga_deadline("poll")
     async def poll(self, ctx: SagaContext) -> None:
         self.ticks += 1
         ctx.send(Tick(self.ticks))
         if self.ticks < 2:
-            ctx.schedule(300, "poll")
+            ctx.deadlines.schedule(300, "poll")
 
 
 BROKEN_CALLS: list[int] = []
@@ -145,7 +145,7 @@ class BrokenEventSaga:
 class BrokenDeadlineSaga:
     @saga_start("order_id")
     async def placed(self, event: OrderPlaced, ctx: SagaContext) -> None:
-        ctx.schedule(60, "boom")
+        ctx.deadlines.schedule(60, "boom")
 
     @saga_deadline("boom")
     async def boom(self, ctx: SagaContext) -> None:
@@ -219,11 +219,11 @@ async def test_a_deadline_that_keeps_rescheduling_itself_fails_the_step(monkeypa
     class ForeverSaga:
         @saga_start("order_id")
         async def placed(self, event: OrderPlaced, ctx: SagaContext) -> None:
-            ctx.schedule(1, "poll")
+            ctx.deadlines.schedule(1, "poll")
 
         @saga_deadline("poll")
         async def poll(self, ctx: SagaContext) -> None:
-            ctx.schedule(1, "poll")
+            ctx.deadlines.schedule(1, "poll")
 
     fixture = SagaFixture(ForeverSaga)
     await fixture.when_event(OrderPlaced("o-1"))
@@ -339,7 +339,7 @@ async def test_pristine_state_and_competing_deadlines_at_nondefault_time() -> No
         @saga_start("order_id")
         async def on(self, event: OrderPlaced, ctx: SagaContext) -> None:
             for delay, number in [(3, 3), (2, 2), (2, 1)]:
-                ctx.schedule(delay, "tick", Tick(number))
+                ctx.deadlines.schedule(delay, "tick", Tick(number))
 
         @saga_deadline("tick")
         async def tick(self, event: Tick, ctx: SagaContext) -> None:

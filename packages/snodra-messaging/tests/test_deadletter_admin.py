@@ -352,7 +352,7 @@ async def _started_app(hub: FakeHub, store: MemoryStore, handler: Callable[[Orde
     app = new_app(hub, store=store, event_store=MemoryEventStore(), outbox_enabled=False)
     app.event_handler(handler)
 
-    @app.event_handler(processor="mail")
+    @app.event_handler(processing_group="mail")
     async def mail(event: OrderPlaced) -> None:
         pass
 
@@ -540,7 +540,7 @@ async def test_a_call_is_refused_from_the_moment_the_shutdown_begins(hub: FakeHu
     with pytest.raises(RuntimeError, match="shut down"):
         await app.saga_failures.list()
     with pytest.raises(RuntimeError, match="shut down"):
-        await app.pause_processor("default")
+        await app.processor_control.pause("default")
     await stopping
 
 
@@ -677,7 +677,7 @@ async def test_two_instances_retrying_one_letter_apply_it_once(hub: FakeHub) -> 
         def bind(app: App) -> None:
             @app.event_handler
             async def on_placed(event: OrderPlaced) -> None:
-                await app.publish(OrderPlaced(order_id=f"again-{event.order_id}"))
+                await app.events.publish(OrderPlaced(order_id=f"again-{event.order_id}"))
                 await asyncio.sleep(0.02)
 
         bind(app)
@@ -722,7 +722,7 @@ async def test_a_cancelled_local_retry_rolls_back_and_records_no_failure(hub: Fa
     block = True
 
     async def on_placed(event: OrderPlaced) -> None:
-        await app.publish(OrderPlaced(order_id="side-effect"))
+        await app.events.publish(OrderPlaced(order_id="side-effect"))
         entered.set()
         if block:
             await asyncio.Event().wait()

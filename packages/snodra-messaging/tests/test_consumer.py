@@ -107,7 +107,7 @@ async def test_the_marker_and_the_handlers_writes_commit_together(hub: FakeHub) 
     @app.event_handler
     async def on_placed(event: OrderPlaced) -> None:
         published.append(event.order_id)
-        await app.publish(OrderShipped(order_id=event.order_id))
+        await app.events.publish(OrderShipped(order_id=event.order_id))
 
     sub = await _started(hub, app, events)
     sub.deliver(delivery())
@@ -134,7 +134,7 @@ async def test_a_failing_handler_rolls_back_the_marker_and_the_published_event(h
     async def on_placed(event: OrderPlaced) -> None:
         nonlocal calls
         calls += 1
-        await app.publish(OrderShipped(order_id=event.order_id))
+        await app.events.publish(OrderShipped(order_id=event.order_id))
         raise RuntimeError("the projection store is down")
 
     sub = await _started(hub, app, events)
@@ -556,7 +556,7 @@ async def test_one_event_type_in_two_processors_reaches_both(hub: FakeHub) -> No
     async def in_default(event: OrderPlaced) -> None:
         calls.append("default")
 
-    @app.event_handler(processor="mail")
+    @app.event_handler(processing_group="mail")
     async def in_mail(event: OrderPlaced) -> None:
         calls.append("mail")
 
@@ -575,7 +575,7 @@ async def test_a_handler_registered_in_a_named_processor_gets_its_own_subscripti
     events = ScriptedEventStore()
     app = new_app(hub, store=store, event_store=events, outbox_enabled=False, _timings=_fast_timings())
 
-    @app.event_handler(processor="mail")
+    @app.event_handler(processing_group="mail")
     async def on_placed(event: OrderPlaced) -> None:
         pass
 

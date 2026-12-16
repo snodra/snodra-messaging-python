@@ -100,7 +100,7 @@ async def _app(hub: Any, *, sagas: bool = True, clock: Any = None) -> tuple[App,
             raise RuntimeError("handler failed on purpose")
         handlers.seen.append(event.job_id)
 
-    @app.event_handler(processor="mail")
+    @app.event_handler(processing_group="mail")
     async def mail_hook(event: Hook) -> None:
         handlers.mail.append(event.job_id)
 
@@ -317,7 +317,7 @@ async def test_an_event_from_outside_has_no_caller_and_no_user(hub: Any) -> None
         seen["headers"] = dict(info.headers)
         seen["caller"] = current_caller()
         seen["outgoing"] = outgoing_headers(None, forward_jwt=True)  # what a command sent from here would carry
-        await app.publish(Printed(event.job_id), key=event.job_id)
+        await app.events.publish(Printed(event.job_id), key=event.job_id)
 
     await app.start()
     identity = {

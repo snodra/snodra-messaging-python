@@ -89,7 +89,7 @@ async def _running(app: App) -> None:
 
 async def _publish(app: App, *ids: str) -> None:
     for order_id in ids:
-        await app.publish(OrderPlaced(order_id=order_id), key=order_id)
+        await app.events.publish(OrderPlaced(order_id=order_id), key=order_id)
 
 
 async def _handle_until(seen: list[str], count: int) -> None:
@@ -924,7 +924,7 @@ async def test_a_named_processor_reset_leaves_the_default_processor_alone(hub: F
     async def in_default(event: OrderPlaced) -> None:
         seen.append("default")
 
-    @app.event_handler(processor="mail")
+    @app.event_handler(processing_group="mail")
     async def in_mail(event: OrderPlaced) -> None:
         seen.append("mail")
 

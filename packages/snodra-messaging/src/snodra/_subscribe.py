@@ -44,9 +44,9 @@ _UNEXPECTED = "unexpected answer to a subscription to {type}"
 class Subscription[I, U]:
     """The initial result and the updates of a subscription query, read inside ``async with``.
 
-    ``subscription = app.subscribe(query, Initial, Update)`` sends nothing; ``async with subscription as sub`` sends
-    the request and waits for the initial result, kept as ``sub.initial``, and ``async for update in sub`` yields the
-    updates as the hub relays them, under the credit this library grants (the initial result counts as consumed).
+    ``subscription = app.queries.subscribe(query, Initial, Update)`` sends nothing; ``async with subscription as sub``
+    sends the request and waits for the initial result, kept as ``sub.initial``, and ``async for update in sub`` yields
+    the updates as the hub relays them, under the credit this library grants (the initial result counts as consumed).
     Leaving the block cancels the subscription on the hub when it has not ended, whether the caller broke out of the
     loop, an exception left the block or its task was cancelled: nothing is left running here.
 
@@ -83,8 +83,8 @@ class Subscription[I, U]:
         """Sends the request and returns once the initial result arrived, kept as :attr:`initial`."""
         if self._state is not _State.NEW:
             raise RuntimeError(
-                f"a subscription to {self._type} is entered once: `async with app.subscribe(...)` is the one block "
-                "that sends it"
+                f"a subscription to {self._type} is entered once: `async with app.queries.subscribe(...)` is the one "
+                "block that sends it"
             )
         self._state = _State.OPEN
         try:
@@ -113,7 +113,8 @@ class Subscription[I, U]:
     def __aiter__(self) -> AsyncIterator[U]:
         if self._state is not _State.OPEN or self._items is None:
             raise RuntimeError(
-                f"the updates of {self._type} are read inside `async with app.subscribe(...) as sub`, with `async for`"
+                f"the updates of {self._type} are read inside `async with app.queries.subscribe(...) as sub`, with "
+                "`async for`"
             )
         return self._items
 

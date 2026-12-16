@@ -43,11 +43,11 @@ async def test_only_events_whose_transaction_committed_are_relayed(hub: FakeHub)
     events = RecordingEventStore()
     app = await start_app(hub, store=store, event_store=events, outbox_poll_interval=0.01)
     async with store.transaction():
-        await app.publish(OrderPlaced(order_id="committed"))
+        await app.events.publish(OrderPlaced(order_id="committed"))
 
     async def fail() -> None:
         async with store.transaction():
-            await app.publish(OrderPlaced(order_id="rolled-back"))
+            await app.events.publish(OrderPlaced(order_id="rolled-back"))
             raise RuntimeError("the handler failed")
 
     with pytest.raises(RuntimeError):
@@ -63,7 +63,7 @@ async def test_events_are_relayed_in_created_at_seq_order(hub: FakeHub) -> None:
     events = RecordingEventStore()
     app = await start_app(hub, store=store, event_store=events, outbox_poll_interval=0.01)
     for number in range(5):
-        await app.publish(OrderPlaced(order_id=f"o-{number}"), key="one-key")
+        await app.events.publish(OrderPlaced(order_id=f"o-{number}"), key="one-key")
     await eventually(lambda: len(events.events) == 5)
     assert _payloads(events) == [f"o-{number}" for number in range(5)]
     assert [event.key for event in events.events] == ["one-key"] * 5
@@ -74,8 +74,8 @@ async def test_one_relay_keeps_per_key_order_when_a_send_fails(hub: FakeHub) -> 
     events = RecordingEventStore()
     events.failures.append(Failed("the broker is down"))
     app = await start_app(hub, store=store, event_store=events, outbox_poll_interval=0.01)
-    await app.publish(OrderPlaced(order_id="first"), key="order-1")
-    await app.publish(OrderPlaced(order_id="second"), key="order-1")
+    await app.events.publish(OrderPlaced(order_id="first"), key="order-1")
+    await app.events.publish(OrderPlaced(order_id="second"), key="order-1")
     await eventually(lambda: len(events.events) == 2)
     assert _payloads(events) == ["first", "second"]
     assert events.attempts == 3
@@ -86,8 +86,8 @@ async def test_a_rejected_event_is_given_up_at_once_and_the_next_one_goes(hub: F
     events = RecordingEventStore()
     events.failures.append(Rejected("too large"))
     app = await start_app(hub, store=store, event_store=events, outbox_poll_interval=0.01)
-    await app.publish(OrderPlaced(order_id="rejected"))
-    await app.publish(OrderPlaced(order_id="accepted"))
+    await app.events.publish(OrderPlaced(order_id="rejected"))
+    await app.events.publish(OrderPlaced(order_id="accepted"))
     await eventually(lambda: len(events.events) == 1)
     await asyncio.sleep(0.05)
     assert _payloads(events) == ["accepted"]
@@ -100,7 +100,7 @@ async def test_a_failed_event_is_retried_until_it_is_sent(hub: FakeHub) -> None:
     events = RecordingEventStore()
     events.failures.extend([Failed("down"), Failed("still down")])
     app = await start_app(hub, store=store, event_store=events, outbox_poll_interval=0.01)
-    await app.publish(OrderPlaced(order_id="o-1"))
+    await app.events.publish(OrderPlaced(order_id="o-1"))
     await eventually(lambda: len(events.events) == 1)
     assert events.attempts == 3
 
@@ -116,7 +116,7 @@ async def test_an_event_failing_its_attempts_is_given_up(hub: FakeHub) -> None:
         outbox_poll_interval=0.01,
         outbox_max_attempts=1,
     )
-    await app.publish(OrderPlaced(order_id="o-1"))
+    await app.events.publish(OrderPlaced(order_id="o-1"))
     await asyncio.sleep(0.1)
     assert events.events == []
     assert await store.outbox.pending() == 0
@@ -129,7 +129,7 @@ async def test_a_committed_append_wakes_the_relay_before_the_poll(hub: FakeHub) 
     await asyncio.sleep(0.05)  # the relay polled an empty outbox and waits
     begin = time.monotonic()
     async with store.transaction():
-        await app.publish(OrderPlaced(order_id="woken"))
+        await app.events.publish(OrderPlaced(order_id="woken"))
     await asyncio.wait_for(events.published.wait(), 1.0)
     assert time.monotonic() - begin < 1.0
 
@@ -192,7 +192,7 @@ async def test_an_event_store_raising_a_cancelled_error_does_not_end_the_relay(h
     events = RecordingEventStore()
     events.failures.append(asyncio.CancelledError())
     app = await start_app(hub, store=store, event_store=events, outbox_poll_interval=0.01)
-    await app.publish(OrderPlaced(order_id="o-1"))
+    await app.events.publish(OrderPlaced(order_id="o-1"))
     await eventually(lambda: len(events.events) == 1)
     assert events.attempts == 2
     assert "snodra:outbox" in library_tasks()
@@ -228,7 +228,7 @@ async def test_a_blocking_outbox_store_does_not_delay_heartbeats(hub: FakeHub) -
     await app.ready(1.0)
     before = len(stream.heartbeats)
     begin = time.monotonic()
-    await app.publish(OrderPlaced(order_id="o-1"))
+    await app.events.publish(OrderPlaced(order_id="o-1"))
     await asyncio.wait_for(events.published.wait(), 2.0)
     end = time.monotonic()
     assert end - begin >= 0.35

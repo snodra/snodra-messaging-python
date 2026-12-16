@@ -87,14 +87,14 @@ def register_handlers(app: App, settings: Settings) -> Sends:
     async def on_shared_query(m: SharedQuery) -> SharedQueryAnswer:
         return SharedQueryAnswer(settings.service_name, instance)
 
-    @app.stream_handler
+    @app.streaming_query_handler
     async def on_stream(m: Stream) -> AsyncIterator[dict[str, int]]:
         for n in range(1, m.count + 1):
             if m.delay_ms > 0:
                 await asyncio.sleep(m.delay_ms / 1000)
             yield {"n": n}
 
-    @app.subscription_handler(update=WatchUpdate)
+    @app.subscription_query_handler(update=WatchUpdate)
     async def watch_updates(m: Watch) -> WatchInitial:
         return WatchInitial(m.topic, 0, instance)
 
@@ -151,7 +151,7 @@ def register_handlers(app: App, settings: Settings) -> Sends:
     async def on_relay(m: Relay) -> RelayAnswer:
         # As an application does: the library's exception propagates and the library answers it.
         target = Missing(m.payload) if m.target == "missing" else Probe(m.payload)
-        reply = await app.send(target, RawJson)
+        reply = await app.commands.send(target, RawJson)
         return RelayAnswer(reply.value)
 
     return sends
