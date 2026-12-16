@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from snodra import ConfigurationError, Invalid
+from snodra import ConfigurationError
 from snodra_kafka import DEFAULT_BOOTSTRAP, KafkaConfig, KafkaEventStore
 
 
@@ -58,11 +58,26 @@ def test_a_blank_variable_is_unset() -> None:
             "SNODRA_KAFKA_BOOTSTRAP_SERVERS",
             "SNODRA_KAFKA_SECURITY_PROTOCOL",
             "SNODRA_KAFKA_SASL_USERNAME",
+            "SNODRA_KAFKA_SASL_PASSWORD",
             "SNODRA_KAFKA_ADMIN_TIMEOUT_MS",
             "SNODRA_KAFKA_MAX_POLL_RECORDS",
         )
     }
     assert KafkaConfig.from_env(blank) == KafkaConfig.from_env({})
+
+
+def test_the_sasl_password_is_trimmed_from_the_environment_and_in_code() -> None:
+    env = {
+        "SNODRA_KAFKA_SECURITY_PROTOCOL": "SASL_PLAINTEXT",
+        "SNODRA_KAFKA_SASL_MECHANISM": "PLAIN",
+        "SNODRA_KAFKA_SASL_USERNAME": " orders ",
+        "SNODRA_KAFKA_SASL_PASSWORD": "  s3cret  ",
+    }
+    config = KafkaConfig.from_env(env)
+    assert (config.sasl_username, config.sasl_password) == ("orders", "s3cret")
+    assert config.producer_settings()["sasl_plain_password"] == "s3cret"
+    direct = KafkaConfig(sasl_mechanism="PLAIN", sasl_username="orders", sasl_password="  s3cret  ")
+    assert direct.sasl_password == "s3cret"
 
 
 def test_the_old_bootstrap_name_is_refused_naming_its_replacement() -> None:
@@ -88,8 +103,20 @@ def test_the_old_bootstrap_name_is_refused_naming_its_replacement() -> None:
     ],
 )
 def test_a_value_that_does_not_read_is_refused_naming_the_variable(env: dict[str, str], named: str) -> None:
-    with pytest.raises((ConfigurationError, Invalid), match=named):
+    with pytest.raises(ConfigurationError, match=named):
         KafkaConfig.from_env(env)
+
+
+@pytest.mark.parametrize("variable", ["SNODRA_KAFKA_ADMIN_TIMEOUT_MS", "SNODRA_KAFKA_STATUS_REFRESH_MS"])
+def test_a_zero_duration_in_its_unit_form_names_that_variable_and_its_raw_value(variable: str) -> None:
+    unit = variable.removesuffix("_MS")
+    with pytest.raises(ConfigurationError) as unit_error:
+        KafkaConfig.from_env({unit: "0s"})
+    assert f"{unit} must be positive, got 0s" in str(unit_error.value)
+    assert variable not in str(unit_error.value)
+    with pytest.raises(ConfigurationError) as ms_error:
+        KafkaConfig.from_env({variable: "0"})
+    assert f"{variable} must be positive, got 0" in str(ms_error.value)
 
 
 @pytest.mark.parametrize(
@@ -124,7 +151,7 @@ def test_a_value_that_does_not_read_is_refused_naming_the_variable(env: dict[str
     ],
 )
 def test_an_incomplete_pair_is_refused_naming_both(env: dict[str, str], set_: str, needed: str) -> None:
-    with pytest.raises(Invalid) as raised:
+    with pytest.raises(ConfigurationError) as raised:
         KafkaConfig.from_env(env)
     assert set_ in str(raised.value)
     assert needed in str(raised.value)
@@ -161,7 +188,7 @@ def test_a_mechanism_alone_and_a_ca_alone_are_complete() -> None:
 def test_a_subset_setting_and_its_client_option_both_set_are_refused_naming_both(
     subset: dict[str, str], option: str, variable: str
 ) -> None:
-    with pytest.raises(Invalid) as raised:
+    with pytest.raises(ConfigurationError) as raised:
         KafkaConfig(**subset, client_options={option: "x"})  # type: ignore[arg-type]
     assert variable in str(raised.value)
     assert option in str(raised.value)
@@ -173,9 +200,9 @@ def test_the_pass_through_alone_reaches_every_client_and_refuses_what_the_store_
     assert config.consumer_settings("c")["connections_max_idle_ms"] == 1000
     assert "SASL_SSL" not in repr(config)
     for fixed in ("bootstrap_servers", "enable_auto_commit", "acks", "group_id"):
-        with pytest.raises(Invalid, match=fixed):
+        with pytest.raises(ConfigurationError, match=fixed):
             KafkaConfig(client_options={fixed: "x"})
-    with pytest.raises(Invalid, match="no_such_option"):
+    with pytest.raises(ConfigurationError, match="no_such_option"):
         KafkaConfig(client_options={"no_such_option": 1})
 
 
@@ -211,7 +238,7 @@ def test_a_file_that_cannot_be_used_fails_the_store_naming_the_variable(tmp_path
             "SNODRA_KAFKA_SASL_PASSWORD_FILE",
         ),
     ):
-        with pytest.raises(Invalid, match=variable):
+        with pytest.raises(ConfigurationError, match=variable):
             KafkaEventStore(KafkaConfig.from_env(env))
 
 
@@ -221,9 +248,9 @@ def test_without_a_protocol_the_files_ask_for_tls_and_a_user_for_sasl(tmp_path: 
     assert KafkaConfig(tls_ca_file=ca).producer_settings()["security_protocol"] == "SSL"
     assert KafkaConfig(**sasl).producer_settings()["security_protocol"] == "SASL_PLAINTEXT"
     assert KafkaConfig(tls_ca_file=ca, **sasl).producer_settings()["security_protocol"] == "SASL_SSL"
-    with pytest.raises(Invalid, match="SNODRA_KAFKA_SECURITY_PROTOCOL"):
+    with pytest.raises(ConfigurationError, match="SNODRA_KAFKA_SECURITY_PROTOCOL"):
         KafkaConfig(security_protocol="PLAINTEXT", tls_ca_file=ca)
-    with pytest.raises(Invalid, match="SNODRA_KAFKA_SECURITY_PROTOCOL"):
+    with pytest.raises(ConfigurationError, match="SNODRA_KAFKA_SECURITY_PROTOCOL"):
         KafkaConfig(security_protocol="SSL", **sasl)
 
 
@@ -239,7 +266,7 @@ def test_a_client_certificate_is_loaded_into_the_ssl_context(tmp_path: Path) -> 
     assert settings["security_protocol"] == "SSL"
     assert isinstance(settings["ssl_context"], ssl.SSLContext)
     (tmp_path / "k.pem").write_bytes(make_ca("other").issue_client("x").key_pem)
-    with pytest.raises(Invalid, match="SNODRA_KAFKA_TLS_CLIENT_CERT_FILE"):
+    with pytest.raises(ConfigurationError, match="SNODRA_KAFKA_TLS_CLIENT_CERT_FILE"):
         KafkaEventStore(
             KafkaConfig(tls_client_cert_file=str(tmp_path / "c.pem"), tls_client_key_file=str(tmp_path / "k.pem"))
         )

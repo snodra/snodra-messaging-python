@@ -6,6 +6,7 @@ import pytest
 from aiokafka.coordinator.assignors.range import RangePartitionAssignor
 from snodra import (
     Capability,
+    ConfigurationError,
     EventHeaders,
     Failed,
     Invalid,
@@ -155,7 +156,7 @@ def test_the_configuration_defaults_and_comes_from_the_environment(monkeypatch: 
     ],
 )
 def test_an_invalid_configuration_is_refused(kwargs: dict[str, object]) -> None:
-    with pytest.raises(Invalid):
+    with pytest.raises(ConfigurationError):
         KafkaConfig(**kwargs)  # type: ignore[arg-type]
 
 

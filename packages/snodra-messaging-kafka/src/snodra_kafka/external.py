@@ -29,7 +29,7 @@ from types import MappingProxyType
 from typing import Any, Final, Literal
 
 from aiokafka import AIOKafkaConsumer
-from snodra import EventStoreSubscription, Failed, Invalid, SubscriptionSpec
+from snodra import ConfigurationError, EventStoreSubscription, Failed, Invalid, SubscriptionSpec
 
 from snodra_kafka.kafka import _CLIENT_ID_LIMIT, KafkaConfig, KafkaSubscription, _valid_topic_name
 
@@ -78,8 +78,8 @@ class ExternalSourceConfig:
     - ``consumer_options``, extra options of the Kafka consumer (``aiokafka.AIOKafkaConsumer`` keyword arguments), for
       a partner's cluster that needs TLS or SASL: ``security_protocol``, ``ssl_context``, ``sasl_mechanism``,
       ``sasl_plain_username``, ``sasl_plain_password`` and the like. An option the source sets itself
-      (:data:`FIXED_OPTIONS`) or one the consumer does not take is :class:`snodra.Invalid`, naming it. The ``repr``
-      shows the options' names, never their values.
+      (:data:`FIXED_OPTIONS`) or one the consumer does not take is :class:`snodra.ConfigurationError`, naming it. The
+      ``repr`` shows the options' names, never their values.
     """
 
     topic: str
@@ -91,34 +91,36 @@ class ExternalSourceConfig:
 
     def __post_init__(self) -> None:
         if not self.topic.strip():
-            raise Invalid("the topic of an external Kafka source must not be blank")
+            raise ConfigurationError("the topic of an external Kafka source must not be blank")
         if not _valid_topic_name(self.topic):
-            raise Invalid(f"the topic {self.topic!r} of an external Kafka source cannot exist")
+            raise ConfigurationError(f"the topic {self.topic!r} of an external Kafka source cannot exist")
         if self.group_id is not None and not self.group_id.strip():
-            raise Invalid("the group id of an external Kafka source must not be blank (None takes the default)")
+            raise ConfigurationError(
+                "the group id of an external Kafka source must not be blank (None takes the default)"
+            )
         if self.bootstrap_servers is not None and not self.bootstrap_servers.strip():
-            raise Invalid(
+            raise ConfigurationError(
                 "the bootstrap servers of an external Kafka source must not be blank (None takes the default)"
             )
         if self.auto_offset_reset not in _OFFSET_RESETS:
-            raise Invalid(
+            raise ConfigurationError(
                 "the auto_offset_reset of an external Kafka source is earliest or latest, "
                 f"not {self.auto_offset_reset!r}"
             )
         if isinstance(self.metadata_max_age_ms, bool) or self.metadata_max_age_ms < 1:
-            raise Invalid(
+            raise ConfigurationError(
                 "the metadata_max_age_ms of an external Kafka source must be at least 1, "
                 f"got {self.metadata_max_age_ms}"
             )
         for key in self.consumer_options:
             if key in FIXED_OPTIONS:
-                raise Invalid(
+                raise ConfigurationError(
                     f"the consumer option {key!r} of the external Kafka source on {self.topic!r} cannot be set: the "
                     "source sets it (servers, group, offset reset and metadata refresh are the source's settings, the "
                     f"timeouts and poll bounds the KafkaConfig's). Fixed: {', '.join(sorted(FIXED_OPTIONS))}"
                 )
             if key not in _CONSUMER_PARAMETERS:
-                raise Invalid(
+                raise ConfigurationError(
                     f"the consumer option {key!r} of the external Kafka source on {self.topic!r} is not an option of "
                     "the Kafka consumer (aiokafka.AIOKafkaConsumer)"
                 )

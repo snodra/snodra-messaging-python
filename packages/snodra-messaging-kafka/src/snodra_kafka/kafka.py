@@ -79,6 +79,7 @@ from aiokafka.structs import ConsumerRecord, TopicPartition
 from snodra import (
     Assigned,
     Capability,
+    ConfigurationError,
     Delivery,
     Earliest,
     EventHeaders,
@@ -253,7 +254,8 @@ class KafkaConfig:
     admin client, each given to the clients that take it. An option no client takes, one the store sets itself, or one
     a subset setting covers (``ssl_context`` for the TLS files, ``sasl_plain_username`` for the user, ...) is refused,
     naming both. ``client_id``, ``request_timeout_ms`` and ``session_timeout_ms`` are this library's own options. A
-    printed config shows no password and no option value. Every refusal is :class:`~snodra.Invalid`.
+    printed config shows no password and no option value. Every refusal of the configuration (from :meth:`from_env`
+    or the constructor) is :class:`~snodra.ConfigurationError`, a ``ValueError``, naming its variable or field.
     """
 
     bootstrap_servers: str = DEFAULT_BOOTSTRAP
@@ -275,48 +277,55 @@ class KafkaConfig:
 
     def __post_init__(self) -> None:
         if not self.bootstrap_servers.strip():
-            raise Invalid("the Kafka bootstrap servers are empty")
+            raise ConfigurationError("the Kafka bootstrap servers are empty")
         if not self.client_id.strip():
-            raise Invalid("the Kafka client id is empty")
+            raise ConfigurationError("the Kafka client id is empty")
         if len(self.client_id.encode()) > _CLIENT_ID_LIMIT:
-            raise Invalid(f"the Kafka client id is longer than {_CLIENT_ID_LIMIT} bytes")
+            raise ConfigurationError(f"the Kafka client id is longer than {_CLIENT_ID_LIMIT} bytes")
         if self.request_timeout_ms < 1:
-            raise Invalid(f"the Kafka request timeout must be at least 1 ms, got {self.request_timeout_ms}")
+            raise ConfigurationError(f"the Kafka request timeout must be at least 1 ms, got {self.request_timeout_ms}")
         if self.session_timeout_ms < 1:
-            raise Invalid(f"the Kafka session timeout must be at least 1 ms, got {self.session_timeout_ms}")
+            raise ConfigurationError(f"the Kafka session timeout must be at least 1 ms, got {self.session_timeout_ms}")
         if self.request_timeout_ms <= self.session_timeout_ms:
-            raise Invalid(
+            raise ConfigurationError(
                 f"the Kafka request timeout ({self.request_timeout_ms} ms) must be longer than the "
                 f"session timeout ({self.session_timeout_ms} ms)"
             )
         heartbeat = min(HEARTBEAT_INTERVAL_MS, max(1, self.session_timeout_ms // 3))
         if heartbeat >= self.session_timeout_ms:
-            raise Invalid(
+            raise ConfigurationError(
                 f"the Kafka heartbeat interval ({heartbeat} ms) must be shorter than the session timeout "
                 f"({self.session_timeout_ms} ms)"
             )
         if self.max_poll_records < 1:
-            raise Invalid(
+            raise ConfigurationError(
                 f"the Kafka max poll records ({_MAX_POLL_RECORDS}) must be at least 1, got {self.max_poll_records}"
             )
         if self.status_refresh <= 0:
-            raise Invalid(f"the Kafka status refresh ({_STATUS_REFRESH}) must be positive, got {self.status_refresh}")
+            raise ConfigurationError(
+                f"the Kafka status refresh ({_STATUS_REFRESH}) must be positive, got {self.status_refresh}"
+            )
         if self.admin_timeout <= 0:
-            raise Invalid(f"the Kafka admin timeout ({_ADMIN_TIMEOUT}) must be positive, got {self.admin_timeout}")
+            raise ConfigurationError(
+                f"the Kafka admin timeout ({_ADMIN_TIMEOUT}) must be positive, got {self.admin_timeout}"
+            )
         for name, _ in _SUBSET_FIELDS:
             value = getattr(self, name)
-            if value is not None and not value.strip():
-                object.__setattr__(self, name, None)
-            elif value is not None and name != "sasl_password":
-                object.__setattr__(self, name, value.strip())
+            if value is not None:
+                value = value.strip()
+                object.__setattr__(self, name, value or None)
         if self.security_protocol is not None:
             object.__setattr__(self, "security_protocol", self.security_protocol.upper())
             if self.security_protocol not in SECURITY_PROTOCOLS:
-                raise Invalid(f"{_PROTOCOL} is {self.security_protocol!r}: one of {', '.join(SECURITY_PROTOCOLS)}")
+                raise ConfigurationError(
+                    f"{_PROTOCOL} is {self.security_protocol!r}: one of {', '.join(SECURITY_PROTOCOLS)}"
+                )
         if self.sasl_mechanism is not None:
             object.__setattr__(self, "sasl_mechanism", self.sasl_mechanism.upper())
             if self.sasl_mechanism not in SASL_MECHANISMS:
-                raise Invalid(f"{_MECHANISM} is {self.sasl_mechanism!r}: one of {', '.join(SASL_MECHANISMS)}")
+                raise ConfigurationError(
+                    f"{_MECHANISM} is {self.sasl_mechanism!r}: one of {', '.join(SASL_MECHANISMS)}"
+                )
         self._check_pairs()
         object.__setattr__(self, "client_options", MappingProxyType(dict(self.client_options)))
         self._check_client_options()
@@ -326,20 +335,20 @@ class KafkaConfig:
         user = self.sasl_username is not None
         password = self.sasl_password is not None or self.sasl_password_file is not None
         if user and not password:
-            raise Invalid(
+            raise ConfigurationError(
                 f"{_USERNAME} is set but neither {_PASSWORD} nor {_PASSWORD_FILE} is: a SASL user needs its password"
             )
         if password and not user:
             which = _PASSWORD_FILE if self.sasl_password is None else _PASSWORD
-            raise Invalid(f"{which} is set but {_USERNAME} is not: a SASL password needs its user")
+            raise ConfigurationError(f"{which} is set but {_USERNAME} is not: a SASL password needs its user")
         if user and self.sasl_mechanism is None:
-            raise Invalid(
+            raise ConfigurationError(
                 f"{_USERNAME} is set but {_MECHANISM} is not: name the mechanism ({', '.join(SASL_MECHANISMS)})"
             )
         if self.tls_client_cert_file is not None and self.tls_client_key_file is None:
-            raise Invalid(f"{_CERT} is set but {_KEY} is not: a client certificate needs its key")
+            raise ConfigurationError(f"{_CERT} is set but {_KEY} is not: a client certificate needs its key")
         if self.tls_client_key_file is not None and self.tls_client_cert_file is None:
-            raise Invalid(f"{_KEY} is set but {_CERT} is not: a client key needs its certificate")
+            raise ConfigurationError(f"{_KEY} is set but {_CERT} is not: a client key needs its certificate")
 
     def _check_client_options(self) -> None:
         fixed = set(self._fixed_settings())
@@ -347,14 +356,14 @@ class KafkaConfig:
         clashes: list[str] = []
         for key in self.client_options:
             if key in fixed or key in ("group_id", "loop"):
-                raise Invalid(f"the Kafka client option {key!r} cannot be set: the store sets it")
+                raise ConfigurationError(f"the Kafka client option {key!r} cannot be set: the store sets it")
             if key not in every:
-                raise Invalid(f"the Kafka client option {key!r} is not an option of any aiokafka client")
+                raise ConfigurationError(f"the Kafka client option {key!r} is not an option of any aiokafka client")
             for name, variable in _SUBSET_FIELDS:
                 if getattr(self, name) is not None and key in _CLIENT_KEYS[name]:
                     clashes.append(f"{variable} and the client option {key} are both set")
         if clashes:
-            raise Invalid("; ".join(dict.fromkeys(clashes)) + ": set each client setting once")
+            raise ConfigurationError("; ".join(dict.fromkeys(clashes)) + ": set each client setting once")
 
     def _check_protocol(self) -> None:
         protocol = self.security_protocol
@@ -362,9 +371,9 @@ class KafkaConfig:
             return
         tls_files = self.tls_ca_file is not None or self.tls_client_cert_file is not None
         if tls_files and protocol not in ("SSL", "SASL_SSL"):
-            raise Invalid(f"{_PROTOCOL}={protocol} has no TLS, but {_CA} or {_CERT} is set")
+            raise ConfigurationError(f"{_PROTOCOL}={protocol} has no TLS, but {_CA} or {_CERT} is set")
         if self.sasl_username is not None and not protocol.startswith("SASL_"):
-            raise Invalid(f"{_PROTOCOL}={protocol} has no SASL, but {_USERNAME} is set")
+            raise ConfigurationError(f"{_PROTOCOL}={protocol} has no SASL, but {_USERNAME} is set")
 
     def __repr__(self) -> str:
         shown = []
@@ -385,21 +394,22 @@ class KafkaConfig:
         ``SNODRA_KAFKA_SASL_*`` and ``SNODRA_KAFKA_TLS_*``, ``SNODRA_KAFKA_ADMIN_TIMEOUT_MS``,
         ``SNODRA_KAFKA_STATUS_REFRESH_MS`` (both also in their unit form) and ``SNODRA_KAFKA_MAX_POLL_RECORDS``.
         ``overrides`` (fields, ``client_options`` included) win over the environment. A blank variable is unset; the old
-        ``SNODRA_KAFKA_BOOTSTRAP`` is refused naming its replacement; a value that does not read fails naming its
-        variable."""
+        ``SNODRA_KAFKA_BOOTSTRAP`` is refused naming its replacement; a value that does not read fails with
+        :class:`~snodra.ConfigurationError` naming its variable, as do the constructor's own checks."""
         environ = os.environ if environ is None else environ
         env.refuse_old_names(environ, _OLD_VARIABLES)
         values: dict[str, Any] = {}
         if (v := env.value(environ, BOOTSTRAP_VARIABLE)) is not None:
             values["bootstrap_servers"] = v
         for name, variable in _SUBSET_FIELDS:
-            text = env.value(environ, variable) if name != "sasl_password" else environ.get(variable, "") or None
-            if text is not None and text.strip():
+            text = env.value(environ, variable)
+            if text is not None:
                 values[name] = text
-        if (d := env.duration(environ, _ADMIN_TIMEOUT)) is not None:
-            values["admin_timeout"] = d
-        if (d := env.duration(environ, _STATUS_REFRESH)) is not None:
-            values["status_refresh"] = d
+        for name, variable in (("admin_timeout", _ADMIN_TIMEOUT), ("status_refresh", _STATUS_REFRESH)):
+            if (d := env.read_duration(environ, variable)) is not None:
+                if d.seconds <= 0:
+                    raise ConfigurationError(f"{d.variable} must be positive, got {d.text}")
+                values[name] = d.seconds
         if (n := env.integer(environ, _MAX_POLL_RECORDS, minimum=1)) is not None:
             values["max_poll_records"] = n
         return cls(**(values | overrides))
@@ -423,7 +433,8 @@ class KafkaConfig:
 
     def security_settings(self) -> dict[str, Any]:
         """The aiokafka arguments of the security subset: the files are read here (the password file trimmed, the PEM
-        files into one ``ssl_context``), so one that cannot be used is :class:`~snodra.Invalid` naming its variable."""
+        files into one ``ssl_context``), so one that cannot be used is :class:`~snodra.ConfigurationError` naming its
+        variable."""
         out: dict[str, Any] = {}
         protocol = self._protocol()
         if protocol is not None:
@@ -445,22 +456,22 @@ class KafkaConfig:
             with open(path, encoding="utf-8") as handle:
                 content = handle.read().strip()
         except (OSError, UnicodeDecodeError) as error:
-            raise Invalid(f"{_PASSWORD_FILE} {path} cannot be read: {type(error).__name__}") from None
+            raise ConfigurationError(f"{_PASSWORD_FILE} {path} cannot be read: {type(error).__name__}") from None
         if not content:
-            raise Invalid(f"{_PASSWORD_FILE} {path} is empty: it must hold the password")
+            raise ConfigurationError(f"{_PASSWORD_FILE} {path} is empty: it must hold the password")
         return content
 
     def _ssl_context(self) -> ssl.SSLContext:
         try:
             context: ssl.SSLContext = create_ssl_context(cafile=self.tls_ca_file)
         except (OSError, ssl.SSLError) as error:
-            raise Invalid(f"{_CA} {self.tls_ca_file} cannot be used as a CA: {error}") from None
+            raise ConfigurationError(f"{_CA} {self.tls_ca_file} cannot be used as a CA: {error}") from None
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         if self.tls_client_cert_file is not None:
             try:
                 context.load_cert_chain(self.tls_client_cert_file, self.tls_client_key_file)
             except (OSError, ssl.SSLError) as error:
-                raise Invalid(
+                raise ConfigurationError(
                     f"{_CERT} {self.tls_client_cert_file} and {_KEY} {self.tls_client_key_file} are not a certificate "
                     f"and its key: {error}"
                 ) from None
@@ -803,11 +814,16 @@ class KafkaSubscription(ConsumerRebalanceListener):  # type: ignore[misc]  # aio
         if consumer is None:
             return
         try:
-            await consumer.commit({TopicPartition(self._source, partition): next_offset})
+            async with asyncio.timeout(self._config.admin_timeout):
+                await consumer.commit({TopicPartition(self._source, partition): next_offset})
         except IllegalStateError:
             return  # revoked meanwhile: the record comes again to the segment's next holder
         except asyncio.CancelledError:
             raise
+        except TimeoutError as error:
+            raise Failed(
+                f"kafka: the acknowledgement was not committed within {self._config.admin_timeout:g} s"
+            ) from error
         except CommitFailedError as error:
             raise Failed(f"kafka: the group refused the acknowledgement: {error}") from error
         except Exception as error:
@@ -1072,9 +1088,13 @@ class KafkaSubscription(ConsumerRebalanceListener):  # type: ignore[misc]  # aio
             return
         topic_partitions = _topic_partitions(self._source, partitions)
         try:
-            ends = await consumer.end_offsets(topic_partitions)
+            async with asyncio.timeout(self._config.admin_timeout):
+                ends = await consumer.end_offsets(topic_partitions)
         except asyncio.CancelledError:
             raise
+        except TimeoutError:
+            self._error = f"kafka: the end offsets were not read within {self._config.admin_timeout:g} s"
+            return
         except Exception as error:
             self._error = f"kafka: the end offsets were not read: {error}"
             return
@@ -1082,9 +1102,13 @@ class KafkaSubscription(ConsumerRebalanceListener):  # type: ignore[misc]  # aio
             self._ends[topic_partition.partition] = offset
         for topic_partition in topic_partitions:
             try:
-                committed = await consumer.committed(topic_partition)
+                async with asyncio.timeout(self._config.admin_timeout):
+                    committed = await consumer.committed(topic_partition)
             except asyncio.CancelledError:
                 raise
+            except TimeoutError:
+                self._error = f"kafka: the committed offsets were not read within {self._config.admin_timeout:g} s"
+                continue
             except Exception as error:
                 self._error = f"kafka: the committed offsets were not read: {error}"
                 continue

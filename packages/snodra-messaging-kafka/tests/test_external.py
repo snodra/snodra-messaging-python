@@ -24,6 +24,7 @@ from fakehub import FakeHub
 from snodra import (
     App,
     Assigned,
+    ConfigurationError,
     ExternalRecord,
     ExternalSourceProvider,
     Invalid,
@@ -92,13 +93,13 @@ def test_a_source_needs_a_name_a_service_and_a_topic_kafka_can_have() -> None:
         KafkaExternalSource(" ", "orders-service", config)
     with pytest.raises(Invalid, match="service"):
         KafkaExternalSource("printer", "", config)
-    with pytest.raises(Invalid, match="topic"):
+    with pytest.raises(ConfigurationError, match="topic"):
         ExternalSourceConfig(topic=" ")
-    with pytest.raises(Invalid, match="topic"):
+    with pytest.raises(ConfigurationError, match="topic"):
         ExternalSourceConfig(topic="no spaces allowed")
-    with pytest.raises(Invalid, match="group"):
+    with pytest.raises(ConfigurationError, match="group"):
         ExternalSourceConfig(topic="partner.printer", group_id=" ")
-    with pytest.raises(Invalid, match="bootstrap"):
+    with pytest.raises(ConfigurationError, match="bootstrap"):
         ExternalSourceConfig(topic="partner.printer", bootstrap_servers=" ")
 
 
@@ -118,7 +119,7 @@ def test_a_new_group_starts_at_the_earliest_offset_unless_the_source_says_latest
     assert settings["auto_offset_reset"] == "latest"
     assert settings["enable_auto_commit"] is False, "the offset is committed by the acknowledgement only"
     assert kafka.consumer_settings("c")["auto_offset_reset"] == "earliest", "the processors' own start is unchanged"
-    with pytest.raises(Invalid, match="earliest or latest"):
+    with pytest.raises(ConfigurationError, match="earliest or latest"):
         ExternalSourceConfig(topic="partner.printer", auto_offset_reset="none")  # type: ignore[arg-type]
 
 
@@ -132,7 +133,7 @@ def test_the_metadata_refresh_is_a_setting_of_the_source() -> None:
         KafkaExternalSource("printer", "orders-service", quick, kafka=kafka).consumer_settings()["metadata_max_age_ms"]
         == 1_000
     )
-    with pytest.raises(Invalid, match="metadata_max_age_ms"):
+    with pytest.raises(ConfigurationError, match="metadata_max_age_ms"):
         ExternalSourceConfig(topic="partner.printer", metadata_max_age_ms=0)
 
 
@@ -152,9 +153,9 @@ def test_a_consumer_option_the_source_sets_itself_is_refused_naming_it() -> None
         "max_poll_records",
     ):
         assert key in FIXED_OPTIONS
-        with pytest.raises(Invalid, match=f"'{key}'.*cannot be set"):
+        with pytest.raises(ConfigurationError, match=f"'{key}'.*cannot be set"):
             ExternalSourceConfig(topic="partner.printer", consumer_options={key: "x"})
-    with pytest.raises(Invalid, match=r"'no_such_option'.*not an option"):
+    with pytest.raises(ConfigurationError, match=r"'no_such_option'.*not an option"):
         ExternalSourceConfig(topic="partner.printer", consumer_options={"no_such_option": 1})
 
 
