@@ -85,11 +85,12 @@ def test_split_sql_keeps_quoted_semicolons_and_drops_comments() -> None:
     assert len(split_sql("INSERT INTO t VALUES ('-- x; y'); SELECT 1;")) == 2
 
 
-def test_the_driver_is_read_from_the_url() -> None:
-    assert SqlConfig(url="postgres://u@h/db").resolved_driver == "postgres"
-    assert SqlConfig(url="postgresql://u@h/db").resolved_driver == "postgres"
-    assert SqlConfig(url="mysql://u@h/db").resolved_driver == "mysql"
-    assert SqlConfig(url="postgres://u@h/db", driver="mysql").resolved_driver == "mysql"
+def test_the_dialect_is_read_from_the_url() -> None:
+    assert SqlConfig(url="postgres://u@h/db").resolved_dialect == "postgresql"
+    assert SqlConfig(url="postgresql://u@h/db").resolved_dialect == "postgresql"
+    assert SqlConfig(url="mysql://u@h/db").resolved_dialect == "mysql"
+    assert SqlConfig(url="postgres://u@h/db", dialect="mysql").resolved_dialect == "mysql"
+    assert SqlStore(SqlConfig(url="postgresql://u@h/db")).name == "postgres", "the store name is unchanged"
 
 
 def test_a_config_needs_a_url_a_pool_of_two_and_a_known_driver() -> None:
@@ -97,8 +98,9 @@ def test_a_config_needs_a_url_a_pool_of_two_and_a_known_driver() -> None:
         SqlConfig(url="")
     with pytest.raises(ValueError, match="pool of at least 2"):
         SqlConfig(url="postgres://u@h/db", max_size=1)
-    with pytest.raises(ValueError, match="unknown driver"):
-        SqlConfig(url="postgres://u@h/db", driver="sqlite")
+    for dialect in ("sqlite", "postgres"):
+        with pytest.raises(ValueError, match="SNODRA_STORE_SQL_DIALECT"):
+            SqlConfig(url="postgres://u@h/db", dialect=dialect)
     with pytest.raises(ValueError, match="cannot tell the database"):
         SqlConfig(url="sqlite:///tmp/db")
     with pytest.raises(ValueError, match="positive outbox_retention"):
@@ -107,12 +109,12 @@ def test_a_config_needs_a_url_a_pool_of_two_and_a_known_driver() -> None:
 
 def test_from_env_reads_the_variables(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SNODRA_STORE_SQL_URL", "mysql://u:p@h:3306/db")
-    monkeypatch.setenv("SNODRA_STORE_SQL_DRIVER", "mysql")
+    monkeypatch.setenv("SNODRA_STORE_SQL_DIALECT", "mysql")
     monkeypatch.setenv("SNODRA_STORE_SQL_NOTIFY", "false")
     monkeypatch.setenv("SNODRA_STORE_SQL_PURGE_INTERVAL_MS", "0")
     config = SqlConfig.from_env()
     assert config.url == "mysql://u:p@h:3306/db"
-    assert config.resolved_driver == "mysql"
+    assert config.resolved_dialect == "mysql"
     assert not config.notify
     assert config.purge_interval == -1.0
 
@@ -235,12 +237,12 @@ async def test_a_partial_mysql_schema_is_completed_by_a_retry(
 
 _RETENTION_VARIABLES = (
     ("SNODRA_OUTBOX_RETENTION_MS", "outbox_retention"),
-    ("SNODRA_IDEMPOTENCY_RETENTION_MS", "processed_retention"),
-    ("SNODRA_EXTERNAL_CALLS_RETENTION_MS", "external_call_retention"),
-    ("SNODRA_SAGAS_ENDED_RETENTION_MS", "saga_ended_retention"),
-    ("SNODRA_SAGAS_DISPATCH_RETENTION_MS", "saga_dispatch_retention"),
-    ("SNODRA_SAGAS_FAILED_RETENTION_MS", "failed_retention"),
-    ("SNODRA_DEADLINES_RETENTION_MS", "deadline_retention"),
+    ("SNODRA_IDEMPOTENCY_RETENTION_MS", "idempotency_retention"),
+    ("SNODRA_EXTERNAL_CALLS_RETENTION_MS", "external_calls_retention"),
+    ("SNODRA_SAGAS_ENDED_RETENTION_MS", "sagas_ended_retention"),
+    ("SNODRA_SAGAS_DISPATCH_RETENTION_MS", "sagas_dispatch_retention"),
+    ("SNODRA_SAGAS_FAILED_RETENTION_MS", "sagas_failed_retention"),
+    ("SNODRA_DEADLINES_RETENTION_MS", "deadlines_retention"),
 )
 
 
@@ -252,6 +254,13 @@ def test_the_retention_variables_are_read(monkeypatch: pytest.MonkeyPatch, varia
     assert getattr(SqlConfig.from_env(), name) == default
     monkeypatch.setenv(variable, "90500")
     assert getattr(SqlConfig.from_env(), name) == 90.5
+    monkeypatch.setenv(variable, " ")
+    monkeypatch.setenv(variable.removesuffix("_MS"), "2d")
+    assert getattr(SqlConfig.from_env(), name) == 2 * 86400.0
+    monkeypatch.setenv(variable, "1000")
+    with pytest.raises(ValueError, match=f"{variable} and {variable.removesuffix('_MS')} are both set"):
+        SqlConfig.from_env()
+    monkeypatch.delenv(variable.removesuffix("_MS"))
     for bad in ("0", "-1", "1.5", "a week"):
         monkeypatch.setenv(variable, bad)
         with pytest.raises(ValueError, match=variable):
@@ -268,7 +277,10 @@ def test_every_retention_must_be_positive(variable: str, name: str) -> None:
 @pytest.mark.parametrize(
     ("variable", "value"),
     [
-        ("SNODRA_STORE_SQL_DRIVER", "sqlite"),
+        ("SNODRA_STORE_SQL_DIALECT", "sqlite"),
+        ("SNODRA_STORE_SQL_DIALECT", "postgres"),
+        ("SNODRA_STORE_SQL_PURGE_INTERVAL_MS", "-5"),
+        ("SNODRA_STORE_SQL_PURGE_INTERVAL", "1.5s"),
         ("SNODRA_STORE_SQL_NOTIFY", "maybe"),
         ("SNODRA_STORE_SQL_NOTIFY", "off-ish"),
         ("SNODRA_STORE_SQL_PURGE_INTERVAL_MS", "soon"),
@@ -284,14 +296,26 @@ def test_from_env_refuses_what_it_cannot_read(monkeypatch: pytest.MonkeyPatch, v
 
 def test_from_env_reads_the_flags_and_the_purge(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SNODRA_STORE_SQL_URL", "postgres://u@h/db")
-    for text, notify in (("yes", True), ("TRUE", True), ("1", True), ("no", False), ("0", False), ("off", False)):
+    for text, notify in (("yes", True), ("TRUE", True), ("1", True), ("no", False), ("0", False), ("OFF", False)):
         monkeypatch.setenv("SNODRA_STORE_SQL_NOTIFY", text)
         assert SqlConfig.from_env().notify is notify
-    for text, purge in (("0", -1.0), ("-5", -1.0), ("1500", 1.5)):
+    monkeypatch.setenv("SNODRA_STORE_SQL_NOTIFY", " ")
+    assert SqlConfig.from_env().notify is True, "blank is unset: the default applies"
+    for text, purge in (("0", -1.0), ("1500", 1.5)):
         monkeypatch.setenv("SNODRA_STORE_SQL_PURGE_INTERVAL_MS", text)
         assert SqlConfig.from_env().purge_interval == purge
-    monkeypatch.setenv("SNODRA_STORE_SQL_DRIVER", "postgresql")
-    assert SqlConfig.from_env().resolved_driver == "postgres"
+    monkeypatch.delenv("SNODRA_STORE_SQL_PURGE_INTERVAL_MS")
+    monkeypatch.setenv("SNODRA_STORE_SQL_PURGE_INTERVAL", "2m")
+    assert SqlConfig.from_env().purge_interval == 120.0
+    monkeypatch.setenv("SNODRA_STORE_SQL_DIALECT", "PostgreSQL")
+    assert SqlConfig.from_env().resolved_dialect == "postgresql"
+
+
+def test_the_old_driver_variable_is_refused_naming_the_dialect(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SNODRA_STORE_SQL_URL", "postgres://u@h/db")
+    monkeypatch.setenv("SNODRA_STORE_SQL_DRIVER", "postgres")
+    with pytest.raises(ValueError, match="SNODRA_STORE_SQL_DRIVER is no longer read, use SNODRA_STORE_SQL_DIALECT"):
+        SqlConfig.from_env()
 
 
 # (connection string, the secret it carries or None, what a printed config shows of it)
@@ -316,9 +340,9 @@ _URL_SHAPES = (
 
 @pytest.mark.parametrize(("url", "secret", "shown"), _URL_SHAPES)
 def test_a_config_never_shows_what_the_url_could_hide(url: str, secret: str | None, shown: str) -> None:
-    config = SqlConfig(url=url, driver="postgres")
+    config = SqlConfig(url=url, dialect="postgresql")
     for text in (repr(config), str(config), f"{config}", f"{config!r}"):
         assert f"url={shown!r}" in text
-        assert "driver='postgres'" in text
+        assert "dialect='postgresql'" in text
         if secret is not None:
             assert secret not in text

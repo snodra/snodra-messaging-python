@@ -13,8 +13,8 @@ open.
 from snodra import StoreLifecycle
 
 from snodra_sql.sql import (
-    DRIVER_MYSQL,
-    DRIVER_POSTGRES,
+    DIALECT_MYSQL,
+    DIALECT_POSTGRESQL,
     NAME_MYSQL,
     NAME_POSTGRES,
     SCHEMA_VERSION,
@@ -24,8 +24,8 @@ from snodra_sql.sql import (
 )
 
 __all__ = [
-    "DRIVER_MYSQL",
-    "DRIVER_POSTGRES",
+    "DIALECT_MYSQL",
+    "DIALECT_POSTGRESQL",
     "NAME_MYSQL",
     "NAME_POSTGRES",
     "SCHEMA_VERSION",

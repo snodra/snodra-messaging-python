@@ -57,6 +57,7 @@ from snodra import (
     RESET_KIND,
     AppendListener,
     Association,
+    ConfigurationError,
     Conflict,
     ControlOperation,
     DeadLetter,
@@ -92,14 +93,16 @@ from snodra import (
     bind_transaction,
     check_outbox_payload,
     current_transaction,
+    env,
     now_ms,
     unbind_transaction,
 )
 
 log = logging.getLogger(__name__)
 
-DRIVER_POSTGRES: Final = "postgres"
-DRIVER_MYSQL: Final = "mysql"
+DIALECT_POSTGRESQL: Final = "postgresql"
+DIALECT_MYSQL: Final = "mysql"
+DIALECT_VARIABLE: Final = "SNODRA_STORE_SQL_DIALECT"
 NAME_POSTGRES: Final = "postgres"
 NAME_MYSQL: Final = "mysql"
 
@@ -137,12 +140,12 @@ DEFAULT_MIN_SIZE: Final = 1
 DEFAULT_MAX_SIZE: Final = 10
 DEFAULT_PURGE_INTERVAL: Final = 60.0
 DEFAULT_OUTBOX_RETENTION: Final = 7 * 24 * 3600.0
-DEFAULT_PROCESSED_RETENTION: Final = 30 * 24 * 3600.0
-DEFAULT_EXTERNAL_CALL_RETENTION: Final = 30 * 24 * 3600.0
-DEFAULT_SAGA_ENDED_RETENTION: Final = 30 * 24 * 3600.0
-DEFAULT_SAGA_DISPATCH_RETENTION: Final = 7 * 24 * 3600.0
-DEFAULT_DEADLINE_RETENTION: Final = 7 * 24 * 3600.0
-DEFAULT_FAILED_RETENTION: Final = 30 * 24 * 3600.0
+DEFAULT_IDEMPOTENCY_RETENTION: Final = 30 * 24 * 3600.0
+DEFAULT_EXTERNAL_CALLS_RETENTION: Final = 30 * 24 * 3600.0
+DEFAULT_SAGAS_ENDED_RETENTION: Final = 30 * 24 * 3600.0
+DEFAULT_SAGAS_DISPATCH_RETENTION: Final = 7 * 24 * 3600.0
+DEFAULT_DEADLINES_RETENTION: Final = 7 * 24 * 3600.0
+DEFAULT_SAGAS_FAILED_RETENTION: Final = 30 * 24 * 3600.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,35 +153,36 @@ class SqlConfig:
     """How the store reaches its database and how long it keeps what the retentions let go.
 
     ``url`` is required and names the database: ``postgres://`` or ``postgresql://`` for PostgreSQL,
-    ``mysql://`` for MySQL. ``driver`` is read from the scheme when empty. Pool sizes are in
-    connections (at least two: a write that commits on its own inside the service's transaction takes
-    a second one, so an idempotent event handler in flight holds two). Retentions and the purge interval
-    are in seconds; a negative purge interval turns the background purge off.
+    ``mysql://`` for MySQL. ``dialect`` (``postgresql`` or ``mysql``, ``SNODRA_STORE_SQL_DIALECT``) is read from the
+    scheme when None. Pool sizes are in connections (at least two: a write that commits on its own inside the service's
+    transaction takes a second one, so an idempotent event handler in flight holds two). ``notify`` (true by default):
+    PostgreSQL ``LISTEN``/``NOTIFY`` wakes the relays; off, they poll. Retentions and the purge interval are in
+    seconds; a negative purge interval turns the background purge off.
     """
 
     url: str = field(repr=False)
-    driver: str | None = None
+    dialect: str | None = None
     min_size: int = DEFAULT_MIN_SIZE
     max_size: int = DEFAULT_MAX_SIZE
     notify: bool = True
     purge_interval: float = DEFAULT_PURGE_INTERVAL
     outbox_retention: float = DEFAULT_OUTBOX_RETENTION
-    processed_retention: float = DEFAULT_PROCESSED_RETENTION
-    external_call_retention: float = DEFAULT_EXTERNAL_CALL_RETENTION
-    saga_ended_retention: float = DEFAULT_SAGA_ENDED_RETENTION
-    saga_dispatch_retention: float = DEFAULT_SAGA_DISPATCH_RETENTION
-    deadline_retention: float = DEFAULT_DEADLINE_RETENTION
-    failed_retention: float = DEFAULT_FAILED_RETENTION
+    idempotency_retention: float = DEFAULT_IDEMPOTENCY_RETENTION
+    external_calls_retention: float = DEFAULT_EXTERNAL_CALLS_RETENTION
+    sagas_ended_retention: float = DEFAULT_SAGAS_ENDED_RETENTION
+    sagas_dispatch_retention: float = DEFAULT_SAGAS_DISPATCH_RETENTION
+    deadlines_retention: float = DEFAULT_DEADLINES_RETENTION
+    sagas_failed_retention: float = DEFAULT_SAGAS_FAILED_RETENTION
 
     def __post_init__(self) -> None:
         url = self.url.strip()
         if not url:
             raise ValueError("the SQL message store needs a database URL (SqlConfig.url, SNODRA_STORE_SQL_URL)")
-        driver = self.driver or _driver_from_url(url)
-        if driver not in (DRIVER_POSTGRES, DRIVER_MYSQL):
+        dialect = self.dialect.strip().lower() if self.dialect is not None else _dialect_from_url(url)
+        if dialect not in (DIALECT_POSTGRESQL, DIALECT_MYSQL):
             raise ValueError(
-                f"the SQL message store has an unknown driver {driver!r}; it supports {DRIVER_POSTGRES!r} and "
-                f"{DRIVER_MYSQL!r} (SNODRA_STORE_SQL_DRIVER)"
+                f"the SQL message store has an unknown dialect {dialect!r} ({DIALECT_VARIABLE}): "
+                f"{DIALECT_POSTGRESQL} or {DIALECT_MYSQL}"
             )
         if self.max_size < 2:
             raise ValueError(
@@ -188,27 +192,19 @@ class SqlConfig:
             )
         if self.min_size < 0 or self.min_size > self.max_size:
             raise ValueError("the SQL message store needs a min_size between 0 and max_size")
-        for name in (
-            "outbox_retention",
-            "processed_retention",
-            "external_call_retention",
-            "saga_ended_retention",
-            "saga_dispatch_retention",
-            "deadline_retention",
-            "failed_retention",
-        ):
+        for name, variable in _RETENTION_VARIABLES:
             value = getattr(self, name)
             if not math.isfinite(value) or value <= 0:
-                raise ValueError(f"the SQL message store needs a finite, positive {name}, has {value!r}")
+                raise ValueError(f"the SQL message store needs a finite, positive {name} ({variable}), has {value!r}")
         object.__setattr__(self, "url", url)
-        object.__setattr__(self, "driver", driver)
+        object.__setattr__(self, "dialect", dialect)
         if self.purge_interval == 0:
             object.__setattr__(self, "purge_interval", DEFAULT_PURGE_INTERVAL)
 
     @property
-    def resolved_driver(self) -> str:
-        """The driver the store runs on, read from the URL when the config names none."""
-        return self.driver or _driver_from_url(self.url)
+    def resolved_dialect(self) -> str:
+        """The dialect the store speaks, read from the URL when the config names none."""
+        return self.dialect or _dialect_from_url(self.url)
 
     def __repr__(self) -> str:
         # The connection string may carry a password anywhere in it: only its scheme is shown.
@@ -219,61 +215,47 @@ class SqlConfig:
 
     @classmethod
     def from_env(cls) -> SqlConfig:
-        """The config from the environment: ``SNODRA_STORE_SQL_URL`` (required), ``SNODRA_STORE_SQL_DRIVER``
-        (``postgres``, ``postgresql`` or ``mysql``), ``SNODRA_STORE_SQL_NOTIFY`` (true or false, default true),
-        ``SNODRA_STORE_SQL_PURGE_INTERVAL_MS`` (milliseconds, default 60000; 0 or negative turns the purge off) and the
-        retentions in milliseconds, each a positive integer: ``SNODRA_OUTBOX_RETENTION_MS``,
+        """The config from the shared variables of the environment
+        (https://snodra.damoreira.com/docs/library-authors/configuration/#sql-and-mongodb-add-ons):
+        ``SNODRA_STORE_SQL_URL`` (required), ``SNODRA_STORE_SQL_DIALECT`` (``postgresql`` or ``mysql``; by default the
+        URL's), ``SNODRA_STORE_SQL_NOTIFY`` (a boolean, default true), ``SNODRA_STORE_SQL_PURGE_INTERVAL_MS`` (default
+        60000; 0 turns the purge off) and the positive retentions ``SNODRA_OUTBOX_RETENTION_MS``,
         ``SNODRA_IDEMPOTENCY_RETENTION_MS``, ``SNODRA_EXTERNAL_CALLS_RETENTION_MS``,
         ``SNODRA_SAGAS_ENDED_RETENTION_MS``, ``SNODRA_SAGAS_DISPATCH_RETENTION_MS``,
-        ``SNODRA_SAGAS_FAILED_RETENTION_MS`` and ``SNODRA_DEADLINES_RETENTION_MS``. A blank variable keeps the default;
-        a value that does not read raises ``ValueError`` naming the variable."""
-        driver = os.environ.get("SNODRA_STORE_SQL_DRIVER", "").strip().lower() or None
-        if driver == "postgresql":
-            driver = DRIVER_POSTGRES
-        if driver is not None and driver not in (DRIVER_POSTGRES, DRIVER_MYSQL):
-            raise ValueError(f"SNODRA_STORE_SQL_DRIVER must be postgres, postgresql or mysql, got {driver!r}")
-        notify = True
-        text = os.environ.get("SNODRA_STORE_SQL_NOTIFY", "").strip().lower()
-        if text:
-            if text not in _TRUE | _FALSE:
-                raise ValueError(f"SNODRA_STORE_SQL_NOTIFY must be true or false, got {text!r}")
-            notify = text in _TRUE
-        purge = DEFAULT_PURGE_INTERVAL
-        text = os.environ.get("SNODRA_STORE_SQL_PURGE_INTERVAL_MS", "").strip()
-        if text:
-            if not re.fullmatch(r"[+-]?[0-9]+", text):
-                raise ValueError(
-                    f"SNODRA_STORE_SQL_PURGE_INTERVAL_MS must be a whole number of milliseconds, got {text!r}"
-                )
-            milliseconds = int(text)
-            purge = -1.0 if milliseconds <= 0 else milliseconds / 1000.0
+        ``SNODRA_SAGAS_FAILED_RETENTION_MS`` and ``SNODRA_DEADLINES_RETENTION_MS``. Each duration also takes its unit
+        form (``SNODRA_OUTBOX_RETENTION=7d``), never both. A blank variable is unset; the old
+        ``SNODRA_STORE_SQL_DRIVER`` is refused naming ``SNODRA_STORE_SQL_DIALECT``; a value that does not read raises
+        ``ValueError`` (:class:`snodra.ConfigurationError`) naming the variable."""
+        environ = os.environ
+        env.refuse_old_names(environ, (env.Rename("SNODRA_STORE_SQL_DRIVER", DIALECT_VARIABLE),))
+        dialect = env.value(environ, DIALECT_VARIABLE)
+        if dialect is not None and dialect.lower() not in (DIALECT_POSTGRESQL, DIALECT_MYSQL):
+            raise ConfigurationError(f"{DIALECT_VARIABLE} is {dialect!r}: {DIALECT_POSTGRESQL} or {DIALECT_MYSQL}")
+        notify = env.flag(environ, "SNODRA_STORE_SQL_NOTIFY")
+        purge = env.duration(environ, "SNODRA_STORE_SQL_PURGE_INTERVAL_MS")
         retentions: dict[str, Any] = {}
         for name, variable in _RETENTION_VARIABLES:
-            text = os.environ.get(variable, "").strip()
-            if text:
-                if not re.fullmatch(r"[0-9]+", text) or int(text) < 1:
-                    raise ValueError(f"{variable} must be a positive number of milliseconds, got {text!r}")
-                retentions[name] = int(text) / 1000
+            if (d := env.duration(environ, variable)) is not None:
+                if d <= 0:
+                    raise ConfigurationError(f"{variable} must be positive, got 0")
+                retentions[name] = d
         return cls(
-            url=os.environ.get("SNODRA_STORE_SQL_URL", "").strip(),
-            driver=driver,
-            notify=notify,
-            purge_interval=purge,
+            url=env.value(environ, "SNODRA_STORE_SQL_URL") or "",
+            dialect=None if dialect is None else dialect.lower(),
+            notify=True if notify is None else notify,
+            purge_interval=DEFAULT_PURGE_INTERVAL if purge is None else (-1.0 if purge == 0 else purge),
             **retentions,
         )
 
 
-_TRUE: Final = frozenset({"true", "1", "yes", "on"})
-_FALSE: Final = frozenset({"false", "0", "no", "off"})
-
 _RETENTION_VARIABLES: Final = (
     ("outbox_retention", "SNODRA_OUTBOX_RETENTION_MS"),
-    ("processed_retention", "SNODRA_IDEMPOTENCY_RETENTION_MS"),
-    ("external_call_retention", "SNODRA_EXTERNAL_CALLS_RETENTION_MS"),
-    ("saga_ended_retention", "SNODRA_SAGAS_ENDED_RETENTION_MS"),
-    ("saga_dispatch_retention", "SNODRA_SAGAS_DISPATCH_RETENTION_MS"),
-    ("failed_retention", "SNODRA_SAGAS_FAILED_RETENTION_MS"),
-    ("deadline_retention", "SNODRA_DEADLINES_RETENTION_MS"),
+    ("idempotency_retention", "SNODRA_IDEMPOTENCY_RETENTION_MS"),
+    ("external_calls_retention", "SNODRA_EXTERNAL_CALLS_RETENTION_MS"),
+    ("sagas_ended_retention", "SNODRA_SAGAS_ENDED_RETENTION_MS"),
+    ("sagas_dispatch_retention", "SNODRA_SAGAS_DISPATCH_RETENTION_MS"),
+    ("sagas_failed_retention", "SNODRA_SAGAS_FAILED_RETENTION_MS"),
+    ("deadlines_retention", "SNODRA_DEADLINES_RETENTION_MS"),
 )
 """The retention fields of :class:`SqlConfig` and the variables :meth:`SqlConfig.from_env` reads them from."""
 
@@ -290,15 +272,15 @@ def _redacted_url(url: str) -> str:
 _SCHEME: Final = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*)://")
 
 
-def _driver_from_url(url: str) -> str:
+def _dialect_from_url(url: str) -> str:
     scheme = urlsplit(url).scheme.lower()
     if scheme in ("postgres", "postgresql"):
-        return DRIVER_POSTGRES
+        return DIALECT_POSTGRESQL
     if scheme == "mysql":
-        return DRIVER_MYSQL
+        return DIALECT_MYSQL
     raise ValueError(
-        f"the SQL message store cannot tell the database from the URL's scheme ({scheme or 'none'}); set driver to "
-        f"{DRIVER_POSTGRES!r} or {DRIVER_MYSQL!r} (SNODRA_STORE_SQL_DRIVER)"
+        f"the SQL message store cannot tell the database from the URL's scheme ({scheme or 'none'}); set dialect to "
+        f"{DIALECT_POSTGRESQL!r} or {DIALECT_MYSQL!r} ({DIALECT_VARIABLE})"
     )
 
 
@@ -391,9 +373,9 @@ class SqlStore:
 
     def __init__(self, config: SqlConfig | None = None, *, clock: Callable[[], int] | None = None) -> None:
         self._config = SqlConfig.from_env() if config is None else config
-        self._driver = self._config.resolved_driver
+        self._driver = self._config.resolved_dialect
         self._dsn = self._config.url
-        self._mysql = _MySQLTarget.parse(self._dsn) if self._driver == DRIVER_MYSQL else None
+        self._mysql = _MySQLTarget.parse(self._dsn) if self._driver == DIALECT_MYSQL else None
         self._clock: Callable[[], int] = now_ms if clock is None else clock
         self._pool: Any = None
         self._open_lock = asyncio.Lock()
@@ -421,7 +403,7 @@ class SqlStore:
     @property
     def name(self) -> str:
         """The add-on's name: ``postgres`` or ``mysql``."""
-        return self._driver
+        return NAME_POSTGRES if self._driver == DIALECT_POSTGRESQL else NAME_MYSQL
 
     @property
     def config(self) -> SqlConfig:
@@ -445,9 +427,9 @@ class SqlStore:
             if self._pool is not None:
                 return
             if self._closed:
-                raise MessageStoreFailed(f"the SQL message store ({self._driver}) is closed")
+                raise MessageStoreFailed(f"the SQL message store ({self.name}) is closed")
             try:
-                if self._driver == DRIVER_POSTGRES:
+                if self._driver == DIALECT_POSTGRESQL:
                     self._pool = await asyncpg.create_pool(
                         dsn=self._dsn,
                         min_size=self._config.min_size,
@@ -475,7 +457,7 @@ class SqlStore:
             pool, self._pool = self._pool, None
         if pool is not None:
             with contextlib.suppress(Exception):
-                if self._driver == DRIVER_POSTGRES:
+                if self._driver == DIALECT_POSTGRESQL:
                     await pool.close()
                 else:
                     pool.close()
@@ -508,7 +490,7 @@ class SqlStore:
         conn = await self._pool.acquire()
         native: Any = None
         try:
-            if self._driver == DRIVER_POSTGRES:
+            if self._driver == DIALECT_POSTGRESQL:
                 native = conn.transaction(isolation="read_committed")
                 await native.start()
             else:
@@ -531,7 +513,7 @@ class SqlStore:
             return
         inner.ended = True
         try:
-            if self._driver == DRIVER_POSTGRES:
+            if self._driver == DIALECT_POSTGRESQL:
                 await inner.native.commit()
             else:
                 await inner.conn.commit()
@@ -547,7 +529,7 @@ class SqlStore:
             return
         inner.ended = True
         try:
-            if self._driver == DRIVER_POSTGRES:
+            if self._driver == DIALECT_POSTGRESQL:
                 await inner.native.rollback()
             else:
                 await inner.conn.rollback()
@@ -609,7 +591,7 @@ class SqlStore:
         inner = chosen.inner
         if not isinstance(inner, _SqlTx) or inner.store is not self:
             raise MessageStoreFailed(
-                f"the SQL message store ({self._driver}) was given another message store's transaction"
+                f"the SQL message store ({self.name}) was given another message store's transaction"
             )
         return None if inner.ended else inner
 
@@ -630,7 +612,7 @@ class SqlStore:
 
     def _bind(self, query: str) -> str:
         """Turns the ``?`` placeholders into the driver's own: ``$n`` for asyncpg, ``%s`` for asyncmy."""
-        if self._driver == DRIVER_POSTGRES:
+        if self._driver == DIALECT_POSTGRESQL:
             pieces = query.split("?")
             if len(pieces) == 1:
                 return query
@@ -645,7 +627,7 @@ class SqlStore:
         """Runs a statement and returns the rows it changed (0 for a statement that changes none)."""
         bound = self._bind(query)
         try:
-            if self._driver == DRIVER_POSTGRES:
+            if self._driver == DIALECT_POSTGRESQL:
                 status = await conn.execute(bound, *args) if args else await conn.execute(bound)
                 return _affected(status)
             async with conn.cursor() as cursor:
@@ -664,7 +646,7 @@ class SqlStore:
     async def _fetchall(self, conn: Any, query: str, args: Sequence[Any] = ()) -> list[dict[str, Any]]:
         bound = self._bind(query)
         try:
-            if self._driver == DRIVER_POSTGRES:
+            if self._driver == DIALECT_POSTGRESQL:
                 rows = await conn.fetch(bound, *args) if args else await conn.fetch(bound)
                 return [dict(row) for row in rows]
             async with conn.cursor(asyncmy.cursors.DictCursor) as cursor:
@@ -688,10 +670,10 @@ class SqlStore:
         return next(iter(row.values()))
 
     def _json_type(self) -> str:
-        return "jsonb" if self._driver == DRIVER_POSTGRES else "JSON"
+        return "jsonb" if self._driver == DIALECT_POSTGRESQL else "JSON"
 
     def _text_type(self) -> str:
-        return "TEXT" if self._driver == DRIVER_POSTGRES else "CHAR"
+        return "TEXT" if self._driver == DIALECT_POSTGRESQL else "CHAR"
 
     # ---- lifecycle ----------------------------------------------------------------------------
 
@@ -716,7 +698,7 @@ class SqlStore:
         await self._verify_server()
         version = await self._schema_version()
         if version < SCHEMA_VERSION:
-            path = SCHEMA_POSTGRES_PATH if self._driver == DRIVER_POSTGRES else SCHEMA_MYSQL_PATH
+            path = SCHEMA_POSTGRES_PATH if self._driver == DIALECT_POSTGRESQL else SCHEMA_MYSQL_PATH
             raise MessageStoreFailed(
                 f"the SQL message store's schema is at version {version}, it needs {SCHEMA_VERSION} or later: apply "
                 f"{path} (and the versions after it), or call init_schema()"
@@ -742,14 +724,14 @@ class SqlStore:
         now = self._now()
         steps: tuple[tuple[str, str, str, int], ...] = (
             ("snodra_outbox", "id", "sent_at < ?", now - _ms(self._config.outbox_retention)),
-            ("snodra_processed_events", "id_hash", "processed_at < ?", now - _ms(self._config.processed_retention)),
-            ("snodra_external_calls", "id_hash", "updated_at < ?", now - _ms(self._config.external_call_retention)),
-            ("snodra_sagas", "id", "ended = TRUE AND ended_at < ?", now - _ms(self._config.saga_ended_retention)),
-            ("snodra_saga_dispatch", "id", "dispatched_at < ?", now - _ms(self._config.saga_dispatch_retention)),
-            ("snodra_saga_dispatch", "id", "failed_at < ?", now - _ms(self._config.failed_retention)),
+            ("snodra_processed_events", "id_hash", "processed_at < ?", now - _ms(self._config.idempotency_retention)),
+            ("snodra_external_calls", "id_hash", "updated_at < ?", now - _ms(self._config.external_calls_retention)),
+            ("snodra_sagas", "id", "ended = TRUE AND ended_at < ?", now - _ms(self._config.sagas_ended_retention)),
+            ("snodra_saga_dispatch", "id", "dispatched_at < ?", now - _ms(self._config.sagas_dispatch_retention)),
+            ("snodra_saga_dispatch", "id", "failed_at < ?", now - _ms(self._config.sagas_failed_retention)),
             ("snodra_saga_dispatch_leases", "saga_id", "lease_until < ?", now),
-            ("snodra_deadlines", "id", "finished_at < ?", now - _ms(self._config.deadline_retention)),
-            ("snodra_saga_failures", "id_hash", "last_failed_at < ?", now - _ms(self._config.failed_retention)),
+            ("snodra_deadlines", "id", "finished_at < ?", now - _ms(self._config.deadlines_retention)),
+            ("snodra_saga_failures", "id_hash", "last_failed_at < ?", now - _ms(self._config.sagas_failed_retention)),
             ("snodra_dead_letters", "id", "expire_at <= ?", now),
         )
         total = 0
@@ -758,7 +740,7 @@ class SqlStore:
         return total
 
     async def _purge_table(self, table: str, key: str, condition: str, bound: int) -> int:
-        if self._driver == DRIVER_POSTGRES:
+        if self._driver == DIALECT_POSTGRESQL:
             query = (
                 f"DELETE FROM {table} WHERE {key} IN (SELECT {key} FROM {table} WHERE {condition} LIMIT {PURGE_BATCH})"
             )
@@ -778,7 +760,7 @@ class SqlStore:
                 "the SQL message store needs a connection pool of at least 2: a write that commits on its own inside "
                 "the service's transaction takes a second connection"
             )
-        if self._driver == DRIVER_POSTGRES:
+        if self._driver == DIALECT_POSTGRESQL:
             async with self._read() as conn:
                 row = await self._fetchone(
                     conn,
@@ -800,7 +782,7 @@ class SqlStore:
             return await self._schema_version_on(conn)
 
     async def _schema_version_on(self, conn: Any) -> int:
-        cast = "BIGINT" if self._driver == DRIVER_POSTGRES else "SIGNED"
+        cast = "BIGINT" if self._driver == DIALECT_POSTGRESQL else "SIGNED"
         try:
             value = await self._fetchval(conn, f"SELECT CAST(MAX(version) AS {cast}) AS v FROM snodra_schema")
         except Exception as error:
@@ -821,7 +803,7 @@ class SqlStore:
                 if await self._schema_version_on(conn) >= SCHEMA_VERSION:
                     return
                 try:
-                    if self._driver == DRIVER_POSTGRES:
+                    if self._driver == DIALECT_POSTGRESQL:
                         native = conn.transaction()
                         await native.start()
                         try:
@@ -849,7 +831,7 @@ class SqlStore:
 
     async def _connect_raw(self) -> Any:
         try:
-            if self._driver == DRIVER_POSTGRES:
+            if self._driver == DIALECT_POSTGRESQL:
                 return await asyncpg.connect(dsn=self._dsn)
             assert self._mysql is not None
             conn = await asyncmy.connect(**self._mysql.kwargs(), autocommit=True)
@@ -865,7 +847,7 @@ class SqlStore:
             f"the SQL message store timed out after {SCHEMA_LOCK_WAIT:g} s waiting for another instance to apply the "
             "schema"
         )
-        if self._driver == DRIVER_MYSQL:
+        if self._driver == DIALECT_MYSQL:
             got = await self._fetchval(conn, "SELECT GET_LOCK(?, ?) AS got", (SCHEMA_LOCK_MYSQL, int(SCHEMA_LOCK_WAIT)))
             if got != 1:
                 raise timed_out
@@ -880,7 +862,7 @@ class SqlStore:
 
     async def _release_schema_lock(self, conn: Any) -> None:
         with contextlib.suppress(Exception):
-            if self._driver == DRIVER_MYSQL:
+            if self._driver == DIALECT_MYSQL:
                 await self._fetchval(conn, "SELECT RELEASE_LOCK(?) AS released", (SCHEMA_LOCK_MYSQL,))
             else:
                 await self._fetchval(conn, "SELECT pg_advisory_unlock(?) AS released", (SCHEMA_LOCK_POSTGRES,))
@@ -893,12 +875,12 @@ class SqlStore:
     def _time(self, milliseconds: int) -> datetime:
         """A time as the driver's column takes it: aware UTC on PostgreSQL, naive UTC on MySQL."""
         moment = _datetime_from_ms(milliseconds)
-        return moment if self._driver == DRIVER_POSTGRES else moment.replace(tzinfo=None)
+        return moment if self._driver == DIALECT_POSTGRESQL else moment.replace(tzinfo=None)
 
     def on_append(self, wake: Callable[[], None]) -> AppendListener:
         """Registers ``wake`` for every append that commits. On PostgreSQL with notifications on the store listens
         on ``snodra_outbox``; on MySQL, and with notifications off, it registers nothing and the relay polls."""
-        if wake is None or self._driver != DRIVER_POSTGRES or not self._config.notify or self._closed:
+        if wake is None or self._driver != DIALECT_POSTGRESQL or not self._config.notify or self._closed:
             return AppendListener(lambda: None)
         try:
             asyncio.get_running_loop()
@@ -1020,7 +1002,7 @@ class _SqlOutbox:
                     entry.attempts,
                 ),
             )
-            if store._driver == DRIVER_POSTGRES and store._config.notify:
+            if store._driver == DIALECT_POSTGRESQL and store._config.notify:
                 # In the same transaction: delivered at the commit, dropped by a rollback.
                 await store._fetchval(conn, "SELECT pg_notify('snodra_outbox', '') AS sent")
 
@@ -1140,7 +1122,7 @@ class _SqlProcessed:
                 "(id_hash, id, type, processed_at, processor, source, segment, position, position_num) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
             )
-            if store._driver == DRIVER_POSTGRES:
+            if store._driver == DIALECT_POSTGRESQL:
                 query += " ON CONFLICT (id_hash) DO NOTHING"
             try:
                 affected = await store._exec(
@@ -1159,7 +1141,7 @@ class _SqlProcessed:
                     ),
                 )
             except Exception as error:
-                if store._driver == DRIVER_MYSQL and _duplicate(error):
+                if store._driver == DIALECT_MYSQL and _duplicate(error):
                     return False
                 raise
             return affected == 1
@@ -1253,7 +1235,7 @@ class _SqlDeadLetters:
             "error_type, error_message, blocked_by, attempts, parked_at, last_attempt_at, expire_at, replay) "
             f"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS {store._json_type()}), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
         )
-        if store._driver == DRIVER_POSTGRES:
+        if store._driver == DIALECT_POSTGRESQL:
             query += " ON CONFLICT (id) DO NOTHING"
         async with store._own() as conn:
             # An expired letter of the same id no longer exists: its id is free again.
@@ -1292,7 +1274,7 @@ class _SqlDeadLetters:
                     ),
                 )
             except Conflict as error:
-                if store._driver == DRIVER_MYSQL and _duplicate(error):
+                if store._driver == DIALECT_MYSQL and _duplicate(error):
                     return Parked.ALREADY
                 raise
         return Parked.NEW if affected == 1 else Parked.ALREADY
@@ -1533,7 +1515,7 @@ class _SqlControl:
             "INSERT INTO snodra_processor_control (processor, paused, replay) "
             f"VALUES (?, FALSE, CAST(? AS {store._json_type()}))"
         )
-        if store._driver == DRIVER_POSTGRES:
+        if store._driver == DIALECT_POSTGRESQL:
             query += " ON CONFLICT (processor) DO NOTHING"
         else:
             query += " ON DUPLICATE KEY UPDATE processor = processor"
@@ -1970,7 +1952,7 @@ class _SqlSagas:
         store = self._store
         async with store._scoped(tx) as conn:
             if saga.start_key is not None and not saga.ended:
-                if store._driver == DRIVER_POSTGRES:
+                if store._driver == DIALECT_POSTGRESQL:
                     got = await store._fetchval(
                         conn,
                         "SELECT pg_try_advisory_xact_lock(?, hashtext(?)) AS got",
@@ -2002,7 +1984,7 @@ class _SqlSagas:
                     ),
                 )
             finally:
-                if saga.start_key is not None and not saga.ended and store._driver == DRIVER_MYSQL:
+                if saga.start_key is not None and not saga.ended and store._driver == DIALECT_MYSQL:
                     with contextlib.suppress(Exception):
                         await store._exec(conn, "SET SESSION innodb_lock_wait_timeout = ?", (int(previous_timeout),))
             await self._insert_associations(conn, saga)
@@ -2277,7 +2259,7 @@ class _SqlDispatch:
         store = self._store
         try:
             async with store._own() as conn:
-                if store._driver == DRIVER_POSTGRES:
+                if store._driver == DIALECT_POSTGRESQL:
                     affected = await store._exec(
                         conn,
                         "INSERT INTO snodra_saga_dispatch_leases (saga_id, owner, lease_until) "
@@ -2302,7 +2284,7 @@ class _SqlDispatch:
                 )
                 return True
         except Conflict as error:
-            if _duplicate(error) or store._driver == DRIVER_MYSQL:
+            if _duplicate(error) or store._driver == DIALECT_MYSQL:
                 return False
             raise
 
@@ -2554,7 +2536,7 @@ class _SqlFailures:
             "last_failed_at = ?"
         )
         async with store._scoped(tx) as conn:
-            if store._driver == DRIVER_POSTGRES:
+            if store._driver == DIALECT_POSTGRESQL:
                 await store._exec(conn, f"{insert} ON CONFLICT (id_hash) DO UPDATE SET {update}", values + values[1:])
             else:
                 sets = (
@@ -2710,7 +2692,7 @@ class _MySQLTarget:
 
 
 def _schema_file(driver: str) -> tuple[str, str]:
-    path = SCHEMA_POSTGRES_PATH if driver == DRIVER_POSTGRES else SCHEMA_MYSQL_PATH
+    path = SCHEMA_POSTGRES_PATH if driver == DIALECT_POSTGRESQL else SCHEMA_MYSQL_PATH
     return path, files("snodra_sql").joinpath(path).read_text(encoding="utf-8")
 
 
@@ -3008,8 +2990,9 @@ def _version_numbers(version: str) -> tuple[int, int, int]:
 
 
 __all__ = [
-    "DRIVER_MYSQL",
-    "DRIVER_POSTGRES",
+    "DIALECT_MYSQL",
+    "DIALECT_POSTGRESQL",
+    "DIALECT_VARIABLE",
     "NAME_MYSQL",
     "NAME_POSTGRES",
     "SCHEMA_VERSION",

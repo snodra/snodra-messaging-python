@@ -18,7 +18,7 @@ from snodra import EventHeaders, OutboxEntry, OutgoingEvent, SagaCommandFailed, 
 from snodra_kafka import KafkaConfig, KafkaEventStore
 from snodra_mongo import MongoConfig, MongoStore
 from snodra_rabbitmq import RabbitMQConfig, RabbitMQEventStore
-from snodra_sql import DRIVER_MYSQL, DRIVER_POSTGRES, SqlConfig, SqlStore
+from snodra_sql import DIALECT_MYSQL, DIALECT_POSTGRESQL, SqlConfig, SqlStore
 
 from store_interop.ledger import Ledger
 from store_interop.messages import (
@@ -731,10 +731,10 @@ def _build_stores(settings: Settings, family: Family) -> tuple[snodra.MessageSto
         store: snodra.MessageStore = snodra.MemoryStore()
     elif family.message_store == "postgres":
         database = settings.sql_database
-        store = SqlStore(SqlConfig(url=settings.postgres_url, driver=DRIVER_POSTGRES))
+        store = SqlStore(SqlConfig(url=settings.postgres_url, dialect=DIALECT_POSTGRESQL))
     elif family.message_store == "mysql":
         database = settings.sql_database
-        store = SqlStore(SqlConfig(url=settings.mysql_url, driver=DRIVER_MYSQL))
+        store = SqlStore(SqlConfig(url=settings.mysql_url, dialect=DIALECT_MYSQL))
     elif family.message_store == "mongo":
         database = settings.mongo_database
         store = MongoStore(MongoConfig(url=settings.mongo_uri, database=database))

@@ -51,9 +51,14 @@ async def serve(events: snodra.EventStore) -> None:
 
 ### Settings
 
-`SqlConfig.from_env()` reads `SNODRA_STORE_SQL_URL` (required), `SNODRA_STORE_SQL_DRIVER`, `SNODRA_STORE_SQL_NOTIFY`
-and `SNODRA_STORE_SQL_PURGE_INTERVAL_MS`. The URL names the database: `postgres://` or `postgresql://` for PostgreSQL,
-`mysql://` for MySQL. The driver is read from the scheme when the variable is empty.
+`SqlConfig.from_env()` reads `SNODRA_STORE_SQL_URL` (required), `SNODRA_STORE_SQL_DIALECT` (`postgresql` or `mysql`),
+`SNODRA_STORE_SQL_NOTIFY` (default true), `SNODRA_STORE_SQL_PURGE_INTERVAL_MS` (1 min; `0` turns the purge off) and the
+core's retentions (`SNODRA_OUTBOX_RETENTION_MS`, `SNODRA_IDEMPOTENCY_RETENTION_MS`, ...), each duration also in its
+unit form (`SNODRA_OUTBOX_RETENTION=7d`). The URL names the database: `postgres://` or `postgresql://` for PostgreSQL,
+`mysql://` for MySQL; the dialect is read from the scheme when the variable is unset. The old `SNODRA_STORE_SQL_DRIVER`
+is refused, naming `SNODRA_STORE_SQL_DIALECT`. In code the fields are `dialect`, `notify`, `purge_interval` and the
+retentions `outbox_retention`, `idempotency_retention`, `external_calls_retention`, `sagas_ended_retention`,
+`sagas_dispatch_retention`, `sagas_failed_retention` and `deadlines_retention`, in seconds.
 
 The store implements every message-store port: the outbox, the processed-event markers, the dead letters, the
 processor control state, the external-call records and the saga records. The level-3 and level-4 store checks pass on
