@@ -56,16 +56,16 @@ class InMemory:
 
     def __init__(
         self,
-        service: str = "test",
+        service_name: str = "test",
         *,
         register: Callable[[App], None] | None = None,
         **settings: Any,
     ) -> None:
-        self._settings = Settings(service=service, **(settings | {"hub_enabled": False}))
+        self._settings = Settings(service_name=service_name, **(settings | {"hub_enabled": False}))
         self._store = MemoryStore()
         self._events = MemoryEventStore()
         self._codec = JsonCodec()
-        self._service = service
+        self._service = service_name
         self._started = False
         self.app = App(self._settings, store=self._store, event_store=self._events)
         if register is not None:

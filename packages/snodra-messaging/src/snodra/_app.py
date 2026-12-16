@@ -122,21 +122,21 @@ class App:
             _tls.check_ca(settings.tls)
         self._credentials = _credentials.build(
             settings.credentials,
-            service=settings.service,
+            service=settings.service_name,
             timings=self._timings,
             on_token_fetched=self._telemetry.token_fetched,
         )
         certificates = None
         if settings.client_certificate is not None:
-            certificates = _tls.Certificates(settings.client_certificate, settings.service)
+            certificates = _tls.Certificates(settings.client_certificate, settings.service_name)
         self._certificates = certificates
         if self._credentials is not None and settings.tls is None and settings.hub_enabled:
             log.warning(
                 "The hub %s of %s goes to %s without TLS: it travels unencrypted "
-                "(configure tls, SNODRA_SERVER_TLS=true)",
+                "(configure tls, SNODRA_SERVER_TLS_ENABLED=true)",
                 self._credentials.kind,
-                settings.service,
-                ", ".join(hub_targets(settings.hubs)),
+                settings.service_name,
+                ", ".join(hub_targets(settings.hub_address)),
             )
         self._codec: Codec = JsonCodec() if codec is None else codec
         self._sagas = SagaModel(self._codec)
@@ -155,7 +155,7 @@ class App:
         self._dispatcher = Dispatcher(
             self._registry,
             self._codec,
-            settings.max_concurrent,
+            settings.max_concurrent_handlers,
             self._timings,
             identity=self._identity,
             stream_credit_timeout=settings.stream_credit_timeout,
@@ -255,7 +255,7 @@ class App:
     @property
     def instance_id(self) -> str:
         """The instance id this app registers (``Register.instance_id``)."""
-        return self._settings.instance
+        return self._settings.instance_id
 
     @property
     def rejection(self) -> Rejection | None:
@@ -789,9 +789,9 @@ class App:
         acknowledgement is logged and the reading goes on (a later one covers it, and a record that comes again is a
         no-op by its markers). The translator gets a fresh record on every attempt. An exception from
         the translator or a handler retries the record every ``event_handler_backoff`` seconds, up to
-        ``consumer_max_attempts`` invocations in all (``SNODRA_CONSUMER_MAX_ATTEMPTS``); then it is logged at error
-        (never its payload) and skipped. A :class:`DecodeError` skips it at once. Nothing is ever dead-lettered and the
-        source never stops for a record. A failed subscription is closed and joined again after a backoff (1 s
+        ``consumer_max_attempts`` invocations in all (``SNODRA_EVENTS_CONSUMER_MAX_ATTEMPTS``); then it is logged at
+        error (never its payload) and skipped. A :class:`DecodeError` skips it at once. Nothing is ever dead-lettered
+        and the source never stops for a record. A failed subscription is closed and joined again after a backoff (1 s
         doubling to 30 s). A reader ended by a ``BaseException`` that is not an ``Exception`` stays stopped and is
         listed in :attr:`stopped_sources`.
 
@@ -884,10 +884,10 @@ class App:
         type, and returns the answer decoded as ``result`` (None without a ``result``: the answer is not read).
 
         ``routing_key``: commands of a type with the same key go to the same instance. ``timeout`` (seconds) is sent
-        as ``Request.timeout_ms`` (else ``Settings.default_timeout``; without one, or with a ``timeout`` of 0 or less,
+        as ``Request.timeout_ms`` (else ``Settings.request_timeout``; without one, or with a ``timeout`` of 0 or less,
         the hub applies its own), and bounds how long the call waits for a hub: without one,
-        ``Settings.default_timeout``, else 5 s. ``priority``: ``Request.priority`` (else ``Settings.priorities``, else
-        0). ``retry``: a :class:`RetryPolicy` (else ``Settings.default_retry``; ``False``: none). ``headers``: the
+        ``Settings.request_timeout``, else 5 s. ``priority``: ``Request.priority`` (else ``Settings.priorities``, else
+        0). ``retry``: a :class:`RetryPolicy` (else ``Settings.retry``; ``False``: none). ``headers``: the
         call's own request headers; the names the library sets itself (``authorization``, ``traceparent``,
         ``tracestate``, ``correlationId``, ``correlation-id``, in any letter case) raise :class:`ReservedHeader` before
         anything is sent. The request carries the ``correlationId`` of the request being handled (its id when it has
@@ -1251,7 +1251,7 @@ class App:
         if not self._events.processors() and not self._sagas.definitions():
             return None
         return Processors(
-            service=self._settings.subscription_prefix or self._settings.service,
+            service=self._settings.subscription_prefix or self._settings.service_name,
             store=self._store,
             events=self._event_store,
             registry=self._events,
@@ -1338,7 +1338,7 @@ class App:
                 self._event_store,
                 OutboxSettings(
                     source=self._settings.events_source,
-                    service=self._settings.service,
+                    service=self._settings.service_name,
                     poll_interval=self._settings.outbox_poll_interval,
                     batch_size=self._settings.outbox_batch_size,
                     max_attempts=self._settings.outbox_max_attempts,
@@ -1548,15 +1548,15 @@ def _settings_timings(settings: Settings) -> Timings:
     return replace(
         DEFAULT_TIMINGS,
         status_interval=settings.status_interval,
-        saga_stage_max_attempts=settings.saga_max_attempts,
-        saga_dispatch_poll=settings.saga_relay_poll_interval,
-        saga_dispatch_lease=settings.saga_relay_lease,
-        saga_dispatch_max_attempts=settings.saga_relay_max_attempts,
-        saga_notice_max_attempts=settings.saga_relay_max_attempts,
-        saga_dispatch_initial_backoff=settings.saga_relay_initial_backoff,
-        saga_dispatch_max_backoff=settings.saga_relay_max_backoff,
-        saga_dispatch_send_timeout=settings.saga_relay_send_timeout,
-        deadline_poll=settings.deadline_poll_interval,
-        deadline_lease=settings.deadline_lease,
-        external_call_lease=settings.external_call_lease,
+        saga_stage_max_attempts=settings.sagas_max_attempts,
+        saga_dispatch_poll=settings.sagas_relay_poll_interval,
+        saga_dispatch_lease=settings.sagas_relay_lease,
+        saga_dispatch_max_attempts=settings.sagas_relay_max_attempts,
+        saga_notice_max_attempts=settings.sagas_relay_max_attempts,
+        saga_dispatch_initial_backoff=settings.sagas_relay_initial_backoff,
+        saga_dispatch_max_backoff=settings.sagas_relay_max_backoff,
+        saga_dispatch_send_timeout=settings.sagas_relay_send_timeout,
+        deadline_poll=settings.deadlines_poll_interval,
+        deadline_lease=settings.deadlines_lease,
+        external_call_lease=settings.external_calls_lease,
     )

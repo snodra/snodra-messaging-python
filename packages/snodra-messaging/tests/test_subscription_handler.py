@@ -302,7 +302,7 @@ async def test_fail_ends_with_the_error(hub: FakeHub) -> None:
 
 
 async def test_a_subscription_takes_no_permit(hub: FakeHub) -> None:
-    app = new_app(hub, max_concurrent=1)
+    app = new_app(hub, max_concurrent_handlers=1)
     _watch(app)
 
     @app.command_handler

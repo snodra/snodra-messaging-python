@@ -87,7 +87,7 @@ async def test_stream_parts_are_numbered_under_the_credit(hub: FakeHub) -> None:
 async def test_a_stream_stops_on_cancel(hub: FakeHub) -> None:
     stopped = asyncio.Event()
     release = asyncio.Event()
-    app = new_app(hub, max_concurrent=1)
+    app = new_app(hub, max_concurrent_handlers=1)
 
     @app.stream_handler
     async def stream_orders(q: ListOrders) -> AsyncIterator[Placed]:
@@ -152,7 +152,7 @@ async def test_a_stream_handlers_failure_ends_the_stream(hub: FakeHub) -> None:
 
 async def test_a_stream_holds_its_permit_until_it_ends(hub: FakeHub) -> None:
     release = asyncio.Event()
-    app = new_app(hub, max_concurrent=1)
+    app = new_app(hub, max_concurrent_handlers=1)
 
     @app.stream_handler
     async def stream_orders(q: ListOrders) -> AsyncIterator[Placed]:

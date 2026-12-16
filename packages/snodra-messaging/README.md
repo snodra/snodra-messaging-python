@@ -107,8 +107,8 @@ class Note:
 
 async def test_a_note_reaches_the_other_service() -> None:
     async with InProcessHub() as hub:
-        service = App(Settings(service="audit", hubs=(hub.address,)))
-        caller = App(Settings(service="api", hubs=(hub.address,)))
+        service = App(Settings(service_name="audit", hub_address=(hub.address,)))
+        caller = App(Settings(service_name="api", hub_address=(hub.address,)))
 
         @service.query_handler
         async def echo(note: Note) -> Note:

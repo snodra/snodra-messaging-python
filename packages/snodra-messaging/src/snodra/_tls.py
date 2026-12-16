@@ -37,14 +37,14 @@ SERVICE_SAN_PREFIX: Final = "snodra://service/"
 """The URI SAN that names the service of a client certificate, as the hub reads it."""
 
 _SERVICE_NAME: Final = re.compile(r"[A-Za-z0-9._-]{1,128}")
-_CERT: Final = "client_certificate.cert_file (SNODRA_SERVER_TLS_CLIENT_CERT)"
-_KEY: Final = "client_certificate.key_file (SNODRA_SERVER_TLS_CLIENT_KEY)"
+_CERT: Final = "client_certificate.cert_file (SNODRA_SERVER_TLS_CLIENT_CERT_FILE)"
+_KEY: Final = "client_certificate.key_file (SNODRA_SERVER_TLS_CLIENT_KEY_FILE)"
 
 
 @dataclass(frozen=True)
 class TLSConfig:
-    """TLS to every hub (``SNODRA_SERVER_TLS``): a hub with TLS on accepts nothing else. ``ca_file``
-    (``SNODRA_SERVER_TLS_CA``) is a PEM file of the CA certificates that sign the hubs' certificates, read again at
+    """TLS to every hub (``SNODRA_SERVER_TLS_ENABLED``): a hub with TLS on accepts nothing else. ``ca_file``
+    (``SNODRA_SERVER_TLS_CA_FILE``) is a PEM file of the CA certificates that sign the hubs' certificates, read again at
     every connect (None: grpcio's bundled roots); ``server_name`` (``SNODRA_SERVER_TLS_SERVER_NAME``) is the name the
     hubs' certificates must carry (None: the host of each hub address)."""
 
@@ -54,12 +54,13 @@ class TLSConfig:
 
 @dataclass(frozen=True)
 class ClientCertificate:
-    """The client certificate the instance presents to every hub (mutual TLS; ``SNODRA_SERVER_TLS_CLIENT_CERT``,
-    ``SNODRA_SERVER_TLS_CLIENT_KEY``): the PEM chain, leaf first, and its private key. It implies TLS. The leaf must
-    carry exactly one URI SAN ``snodra://service/<name>`` naming the service: the pair is checked when the app is built
-    (:class:`ConfigurationError`). The files are read at every connect and every 3 s: a renewed, valid pair is rolled
-    over to before the presented certificate ends, after a random delay of at most a tenth of its remaining validity
-    (at most 30 s), one hub at a time; a pair that cannot be used keeps the one presented."""
+    """The client certificate the instance presents to every hub (mutual TLS;
+    ``SNODRA_SERVER_TLS_CLIENT_CERT_FILE``, ``SNODRA_SERVER_TLS_CLIENT_KEY_FILE``): the PEM chain, leaf first, and its
+    private key. It implies TLS. The leaf must carry exactly one URI SAN ``snodra://service/<name>`` naming the service:
+    the pair is checked when the app is built (:class:`ConfigurationError`). The files are read at every connect and
+    every 3 s: a renewed, valid pair is rolled over to before the presented certificate ends, after a random delay of
+    at most a tenth of its remaining validity (at most 30 s), one hub at a time; a pair that cannot be used keeps the
+    one presented."""
 
     cert_file: str
     key_file: str
@@ -187,8 +188,8 @@ def check_ca(tls: TLSConfig) -> None:
             raise ValueError("no certificate")
     except (OSError, ValueError) as e:
         raise ConfigurationError(
-            f"the hubs' CA file (TLSConfig.ca_file, SNODRA_SERVER_TLS_CA) {tls.ca_file} cannot be used: it must hold "
-            f"PEM certificates ({type(e).__name__})"
+            f"the hubs' CA file (TLSConfig.ca_file, SNODRA_SERVER_TLS_CA_FILE) {tls.ca_file} cannot be used: it must "
+            f"hold PEM certificates ({type(e).__name__})"
         ) from None
 
 

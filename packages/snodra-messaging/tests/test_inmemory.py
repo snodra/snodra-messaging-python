@@ -163,7 +163,7 @@ async def test_output_order_is_append_order_even_with_one_timestamp(monkeypatch:
 @pytest.mark.parametrize("exceptional", [False, True])
 async def test_hubless_lifecycle(exceptional: bool) -> None:
     before = asyncio.all_tasks()
-    memory = InMemory(hubs=("dns:///invalid.example:7000",))
+    memory = InMemory(hub_address=("dns:///invalid.example:7000",))
 
     async def run() -> None:
         async with memory:
@@ -208,7 +208,7 @@ async def test_always_route_through_hub_needs_a_hub() -> None:
 
 @pytest.mark.parametrize("shared", [False, True])
 async def test_hubless_point_calls_use_own_handlers(shared: bool) -> None:
-    memory = InMemory(default_timeout=0.05)
+    memory = InMemory(request_timeout=0.05)
 
     @memory.app.command_handler
     async def note(cmd: AuditNote) -> AuditDone:

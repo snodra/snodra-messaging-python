@@ -57,8 +57,8 @@ class Watch:
     topic: str
 
 
-def _app(hub: InProcessHub, service: str = "orders", instance: str = "i-1", **settings: Any) -> App:
-    return new_app([], hubs=(hub.address,), service=service, instance=instance, **settings)
+def _app(hub: InProcessHub, service_name: str = "orders", instance_id: str = "i-1", **settings: Any) -> App:
+    return new_app([], hub_address=(hub.address,), service_name=service_name, instance_id=instance_id, **settings)
 
 
 async def _raw(channel: grpc.aio.Channel, instance: str = "raw-1") -> Client:
@@ -83,7 +83,7 @@ def _request(id: str, **fields: object) -> hub_pb2.ClientMessage:
 
 async def test_two_services_exchange_a_command_through_the_hub() -> None:
     async with InProcessHub() as hub:
-        owner, caller = _app(hub, instance="o-1"), _app(hub, "client", "c-1")
+        owner, caller = _app(hub, instance_id="o-1"), _app(hub, "client", "c-1")
 
         @owner.command_handler
         async def place(command: PlaceOrder) -> Placed:
@@ -113,7 +113,7 @@ async def test_a_type_nobody_serves_is_no_handler() -> None:
 
 async def test_a_scatter_gather_collects_every_instance() -> None:
     async with InProcessHub() as hub:
-        a, b = _app(hub, instance="o-1"), _app(hub, instance="o-2")
+        a, b = _app(hub, instance_id="o-1"), _app(hub, instance_id="o-2")
 
         async def get(query: GetOrder) -> Placed:
             return Placed(query.order_id, 7)
@@ -134,7 +134,7 @@ async def test_a_scatter_gather_collects_every_instance() -> None:
 
 async def test_a_streaming_query_yields_every_item() -> None:
     async with InProcessHub() as hub:
-        owner = _app(hub, instance="o-1")
+        owner = _app(hub, instance_id="o-1")
 
         @owner.stream_handler
         async def items(q: ListOrders) -> AsyncIterator[Placed]:
@@ -151,7 +151,7 @@ async def test_a_streaming_query_yields_every_item() -> None:
 
 async def test_a_subscription_receives_its_updates() -> None:
     async with InProcessHub() as hub:
-        owner = _app(hub, instance="o-1")
+        owner = _app(hub, instance_id="o-1")
 
         @owner.subscription_handler(update=WatchUpdate)
         async def updates(q: WatchOrders) -> WatchInitial:
@@ -193,7 +193,7 @@ async def test_a_processor_control_reaches_its_instance() -> None:
 
 async def test_the_versions_the_headers_name_choose_the_live_contract() -> None:
     async with InProcessHub() as hub:
-        owner = _app(hub, instance="o-1")
+        owner = _app(hub, instance_id="o-1")
         seen: list[dict[str, str]] = []
 
         @owner.command_handler
@@ -228,7 +228,7 @@ async def test_the_versions_the_headers_name_choose_the_live_contract() -> None:
 
 async def test_every_mode_routes_by_the_contract_its_headers_name() -> None:
     async with InProcessHub() as hub:
-        owner = _app(hub, instance="o-1")
+        owner = _app(hub, instance_id="o-1")
 
         @owner.query_handler
         async def ask(query: Ask) -> Answer:
@@ -272,8 +272,8 @@ async def test_every_mode_routes_by_the_contract_its_headers_name() -> None:
 
 async def test_two_hubs_of_an_instance_and_a_type_one_service_owns() -> None:
     async with InProcessHub() as first, InProcessHub() as second:
-        owner = _app(first, instance="o-1")
-        caller = new_app([], hubs=(first.address, second.address), service="client", instance="c-1")
+        owner = _app(first, instance_id="o-1")
+        caller = new_app([], hub_address=(first.address, second.address), service_name="client", instance_id="c-1")
 
         @owner.query_handler
         async def get(query: GetOrder) -> Placed:
@@ -316,7 +316,7 @@ async def test_two_hubs_of_an_instance_and_a_type_one_service_owns() -> None:
 
 async def test_a_multi_part_request_of_a_command_is_refused_and_a_unary_one_is_forwarded() -> None:
     async with InProcessHub() as hub:
-        owner = _app(hub, instance="o-1")
+        owner = _app(hub, instance_id="o-1")
         called: list[str] = []
 
         @owner.command_handler
@@ -350,7 +350,7 @@ async def _frame(client: Client, kind: str, within: float = 5.0) -> hub_pb2.Serv
 
 async def test_a_duplicate_id_is_refused_and_the_earlier_request_stays() -> None:
     async with InProcessHub() as hub:
-        owner = _app(hub, instance="o-1")
+        owner = _app(hub, instance_id="o-1")
         held = asyncio.Event()
 
         @owner.query_handler
@@ -388,7 +388,7 @@ async def test_a_duplicate_id_is_refused_and_the_earlier_request_stays() -> None
 
 async def test_a_subscription_update_target_id_is_not_pending() -> None:
     async with InProcessHub() as hub:
-        owner = _app(hub, instance="o-1")
+        owner = _app(hub, instance_id="o-1")
         held = asyncio.Event()
 
         @owner.subscription_handler(update=WatchUpdate)
@@ -427,7 +427,7 @@ async def test_a_subscription_update_target_id_is_not_pending() -> None:
 
 async def test_a_registered_command_type_is_refused_in_a_multi_part_mode_and_forwarded_unary() -> None:
     async with InProcessHub() as hub:
-        owner = _app(hub, instance="o-1")
+        owner = _app(hub, instance_id="o-1")
 
         @owner.command_handler
         async def place(command: PlaceOrder) -> Placed:
@@ -468,7 +468,7 @@ async def test_a_newer_stream_replaces_the_older_one_and_heartbeats_are_echoed()
 
 async def test_a_subscription_ends_at_max_results() -> None:
     async with InProcessHub() as hub:
-        owner = _app(hub, instance="o-1")
+        owner = _app(hub, instance_id="o-1")
 
         @owner.subscription_handler(update=WatchUpdate)
         async def updates(q: WatchOrders) -> WatchInitial:
@@ -499,7 +499,7 @@ async def test_a_subscription_ends_at_max_results() -> None:
 
 async def test_a_subscription_buffer_overflow_ends_it_with_resource_exhausted() -> None:
     async with InProcessHub() as hub:
-        owner = _app(hub, instance="o-1")
+        owner = _app(hub, instance_id="o-1")
 
         @owner.subscription_handler(update=WatchUpdate)
         async def updates(q: WatchOrders) -> WatchInitial:
@@ -531,7 +531,7 @@ async def test_a_subscription_buffer_overflow_ends_it_with_resource_exhausted() 
 
 async def test_a_sender_that_leaves_ends_its_stream_and_the_handler_stops() -> None:
     async with InProcessHub() as hub:
-        owner = _app(hub, instance="o-1")
+        owner = _app(hub, instance_id="o-1")
         stopped = asyncio.Event()
 
         @owner.stream_handler

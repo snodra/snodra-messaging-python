@@ -131,7 +131,7 @@ async def test_a_certificate_for_another_service_is_refused_at_start(tls_hub: Fa
     _write_key(mixed, stranger)
     with pytest.raises(ConfigurationError, match="does not match"):
         new_app(tls_hub, tls=tls, client_certificate=mixed)
-    with pytest.raises(ConfigurationError, match="SNODRA_SERVER_TLS_CLIENT_CERT"):
+    with pytest.raises(ConfigurationError, match="SNODRA_SERVER_TLS_CLIENT_CERT_FILE"):
         new_app(tls_hub, tls=tls, client_certificate=ClientCertificate(str(tmp_path / "none.pem"), mixed.key_file))
 
 

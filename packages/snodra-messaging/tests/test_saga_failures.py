@@ -134,7 +134,7 @@ async def _app(
         outbox_enabled=False,
         consumer_enabled=False,
         telemetry=telemetry,
-        instance=instance,
+        instance_id=instance,
         _timings=_timings(),
         _clock=lambda: now[0],
     )

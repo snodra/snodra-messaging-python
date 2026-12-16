@@ -672,7 +672,7 @@ async def test_two_instances_retrying_one_letter_apply_it_once(hub: FakeHub) -> 
     store = MemoryStore()
     apps: list[App] = []
     for instance in ("i-1", "i-2"):
-        app = new_app(hub, store=store, event_store=MemoryEventStore(), outbox_enabled=False, instance=instance)
+        app = new_app(hub, store=store, event_store=MemoryEventStore(), outbox_enabled=False, instance_id=instance)
 
         def bind(app: App) -> None:
             @app.event_handler

@@ -102,9 +102,9 @@ class Probe:
         self.store = ObservedStore(self._inner, family.name, self.ledger)
         self.app = snodra.App(
             snodra.Settings(
-                service=SERVICE,
-                instance=instance_name(settings.language, family.name),
-                hubs=(settings.hub,),
+                service_name=SERVICE,
+                instance_id=instance_name(settings.language, family.name),
+                hub_address=(settings.hub,),
                 events_source=source_name(settings.run, family.name),
                 outbox_poll_interval=0.1,
                 status_interval=settings.status_interval,

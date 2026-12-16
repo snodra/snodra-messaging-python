@@ -93,10 +93,10 @@ async def test_a_change_of_the_acknowledged_hubs_reports_at_once(hub: FakeHub, h
 
 def test_the_settings_status_interval_reaches_the_pool(hub: FakeHub) -> None:
     """``Settings.status_interval`` is the pool's report period; the ``_timings`` hook still wins when given."""
-    app = App(Settings(service="orders-service", hubs=(hub.address,), status_interval=0.75))
+    app = App(Settings(service_name="orders-service", hub_address=(hub.address,), status_interval=0.75))
     assert app._pool._timings.status_interval == 0.75
     hooked = App(
-        Settings(service="orders-service", hubs=(hub.address,), status_interval=0.75),
+        Settings(service_name="orders-service", hub_address=(hub.address,), status_interval=0.75),
         _timings=replace(SCALED, status_interval=7.0),
     )
     assert hooked._pool._timings.status_interval == 7.0

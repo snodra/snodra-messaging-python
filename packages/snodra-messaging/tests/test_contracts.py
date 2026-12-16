@@ -759,8 +759,8 @@ async def test_a_reconnect_carries_the_contracts_again(hub: FakeHub) -> None:
 
 
 async def test_a_second_stream_of_the_same_contracts_is_not_a_conflict(hub: FakeHub) -> None:
-    first = _app(hub, instance="i-1")
-    second = _app(hub, instance="i-2")
+    first = _app(hub, instance_id="i-1")
+    second = _app(hub, instance_id="i-2")
     for app in (first, second):
         _register(app)
         _events(app)
@@ -789,7 +789,7 @@ async def test_a_vanished_address_registers_no_contracts_and_a_revived_one_regis
         store=MemoryStore(),
         event_store=MemoryEventStore(),
         outbox_enabled=False,
-        hubs=(f"dns:///hubs.test:{port}",),
+        hub_address=(f"dns:///hubs.test:{port}",),
         _timings=replace(SCALED, dns_refresh=0.05, dns_drain_limit=5.0),
     )
     _register(app)
@@ -836,7 +836,7 @@ async def test_failed_precondition_is_a_refusal_with_at_most_one_register_in_a_s
     class ClashTwo:
         a: str
 
-    holder = _app(hub, instance="i-1")
+    holder = _app(hub, instance_id="i-1")
 
     @holder.command_handler
     async def one(command: ClashOne) -> None: ...
@@ -847,7 +847,7 @@ async def test_failed_precondition_is_a_refusal_with_at_most_one_register_in_a_s
     await held.ack(ack("hub-1"))
     await holder.ready(2.0)
 
-    rival = new_app(hub, instance="i-2", reconnect_backoff=(0.5, 5.0))
+    rival = new_app(hub, instance_id="i-2", reconnect_backoff=(0.5, 5.0))
 
     @rival.command_handler
     async def two(command: ClashTwo) -> None: ...
@@ -879,7 +879,7 @@ async def test_a_new_version_of_a_changed_type_is_not_a_conflict(hub: FakeHub) -
     class GrowTwo:
         a: str
 
-    old, new = _app(hub, instance="i-1"), _app(hub, instance="i-2")
+    old, new = _app(hub, instance_id="i-1"), _app(hub, instance_id="i-2")
 
     @old.command_handler
     async def one(command: GrowOne) -> None: ...

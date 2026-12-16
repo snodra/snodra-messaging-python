@@ -13,7 +13,7 @@ from snodra._registry import Registry
 
 def _app() -> App:
     """An app that is never started: registration needs no hub."""
-    return App(Settings(service="orders-service", hubs=("127.0.0.1:1",)), _timings=SCALED)
+    return App(Settings(service_name="orders-service", hub_address=("127.0.0.1:1",)), _timings=SCALED)
 
 
 async def test_register_lists_the_handled_types(hub: FakeHub) -> None:

@@ -100,7 +100,7 @@ class ClientCredentials:
     authenticated with HTTP Basic (``client_id``, ``SNODRA_SERVER_OAUTH2_CLIENT_ID``, by default the service name,
     which the hub requires as the token's ``azp``; ``client_secret``, ``SNODRA_SERVER_OAUTH2_CLIENT_SECRET``, or
     ``client_secret_file``, ``SNODRA_SERVER_OAUTH2_CLIENT_SECRET_FILE``, read at every fetch and winning over the
-    secret). ``ca_file`` (``SNODRA_SERVER_OAUTH2_CA``) adds PEM CA certificates to the system's for an ``https://``
+    secret). ``ca_file`` (``SNODRA_SERVER_OAUTH2_CA_FILE``) adds PEM CA certificates to the system's for an ``https://``
     endpoint. The fetch follows no redirect and takes at most 10 s; the proxy environment variables apply. Shown
     without the secret."""
 
@@ -633,7 +633,7 @@ class ClientCredentialsSource:
                 ssl.create_default_context().load_verify_locations(cafile=grant.ca_file)
             except (OSError, ssl.SSLError, ValueError) as e:
                 raise ConfigurationError(
-                    f"the token endpoint's CA file (ClientCredentials.ca_file, SNODRA_SERVER_OAUTH2_CA) "
+                    f"the token endpoint's CA file (ClientCredentials.ca_file, SNODRA_SERVER_OAUTH2_CA_FILE) "
                     f"{grant.ca_file} cannot be used: {type(e).__name__}"
                 ) from None
 

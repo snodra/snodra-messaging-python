@@ -54,7 +54,7 @@ class Projection:
 def build(settings: snodra.Settings | None = None, projection: Projection | None = None) -> snodra.App:
     """The orders service, on the in-memory stores, and the projection it fills."""
     if settings is None:
-        settings = snodra.Settings.from_env(service="orders-service")
+        settings = snodra.Settings.from_env(service_name="orders-service")
     if projection is None:
         projection = Projection()
     app = snodra.App(settings, store=snodra.MemoryStore(), event_store=snodra.MemoryEventStore())

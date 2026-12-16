@@ -45,7 +45,7 @@ from conformance_service.send import Sends
 def register_handlers(app: App, settings: Settings) -> Sends:
     """Registers every type of the contract the service handles so far; the asynchronous sends, to close at
     shutdown."""
-    instance = settings.instance
+    instance = settings.instance_id
     sends = Sends(app)
 
     def echo(payload: object) -> EchoAnswer:
@@ -85,7 +85,7 @@ def register_handlers(app: App, settings: Settings) -> Sends:
 
     @app.query_handler(shared=True)  # other services may own it too
     async def on_shared_query(m: SharedQuery) -> SharedQueryAnswer:
-        return SharedQueryAnswer(settings.service, instance)
+        return SharedQueryAnswer(settings.service_name, instance)
 
     @app.stream_handler
     async def on_stream(m: Stream) -> AsyncIterator[dict[str, int]]:
@@ -131,12 +131,12 @@ def register_handlers(app: App, settings: Settings) -> Sends:
     async def on_view(m: View) -> ViewAnswer:
         rejection = app.rejection
         return ViewAnswer(
-            service=settings.service,
+            service=settings.service_name,
             instance_id=instance,
             hub_ids=app.hub_ids(),
             last_rejection=None if rejection is None else f"{rejection.code}: {rejection.message}",
             subscriptions_served=app.subscriptions_served,
-            retry=settings.default_retry is not None,
+            retry=settings.retry is not None,
         )
 
     @app.command_handler

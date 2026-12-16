@@ -56,7 +56,7 @@ def _after(s: FakeStream, t: float) -> int:
 
 
 async def test_every_stream_opens_with_register_then_heartbeat(hub: FakeHub) -> None:
-    await start_app(hub, max_concurrent=8, tags={"zone": "a"})
+    await start_app(hub, max_concurrent_handlers=8, tags={"zone": "a"})
     s = await hub.next_stream()
     first = (await s.recv()).register
     assert (first.service_name, first.instance_id, first.initial_permits, first.load_factor) == (
@@ -399,7 +399,7 @@ async def test_hub_ids_names_every_acknowledged_hub_sorted(hub: FakeHub, hub2: F
 
 
 async def test_one_connection_per_address(hub: FakeHub) -> None:
-    app = await start_app(hub, hubs=(hub.address, f"static://{hub.address}"))
+    app = await start_app(hub, hub_address=(hub.address, f"static://{hub.address}"))
     assert len(app._connections()) == 1
     await _opened(hub)
     await hub.no_stream_within(0.1)

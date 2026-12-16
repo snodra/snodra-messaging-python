@@ -161,7 +161,7 @@ async def test_without_a_jwks_no_token_is_an_identity(hub: FakeHub) -> None:
 
 
 async def test_a_guard_without_a_jwks_is_a_startup_error() -> None:
-    app = App(Settings(service="orders-service"))
+    app = App(Settings(service_name="orders-service"))
 
     with pytest.raises(ConfigurationError) as raised:
 

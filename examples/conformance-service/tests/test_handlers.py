@@ -30,7 +30,7 @@ async def hub() -> AsyncIterator[FakeHub]:
 @pytest.fixture
 async def service(hub: FakeHub) -> AsyncIterator[App]:
     settings = Settings(
-        service="conformance-python", instance="i-1", hubs=(hub.address,), reconnect_backoff=(0.05, 0.2)
+        service_name="conformance-python", instance_id="i-1", hub_address=(hub.address,), reconnect_backoff=(0.05, 0.2)
     )
     app = App(settings, _timings=SCALED)
     register_handlers(app, settings)

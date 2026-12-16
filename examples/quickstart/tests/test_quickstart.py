@@ -10,8 +10,8 @@ async def test_the_quickstart_serves(hub: FakeHub, jwks: Jwks) -> None:
     import snodra
 
     settings = snodra.Settings(
-        service="orders-service",
-        hubs=(hub.address,),
+        service_name="orders-service",
+        hub_address=(hub.address,),
         jwks_url=jwks.url,
         issuer=ISSUER,
     )

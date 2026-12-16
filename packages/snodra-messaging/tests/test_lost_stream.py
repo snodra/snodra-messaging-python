@@ -77,7 +77,7 @@ async def _read_subscription(app: App) -> list[WatchUpdate]:
 
 async def test_a_lost_stream_ends_what_arrived_on_it(hub: FakeHub) -> None:
     stopped = asyncio.Event()
-    app = new_app(hub, max_concurrent=1)  # the streaming handler holds the instance's only handler slot
+    app = new_app(hub, max_concurrent_handlers=1)  # the streaming handler holds the instance's only handler slot
 
     @app.stream_handler
     async def stream_orders(q: ListOrders) -> AsyncIterator[Placed]:

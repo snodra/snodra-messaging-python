@@ -38,7 +38,7 @@ from snodra_kafka import KafkaConfig, KafkaEventStore
 
 
 async def serve(store: snodra.MessageStore) -> None:
-    settings = snodra.Settings.from_env(service="orders-service")
+    settings = snodra.Settings.from_env(service_name="orders-service")
     events = KafkaEventStore(KafkaConfig.from_env())
     try:
         # The message store keeps the outbox, the processed-event markers and the dead letters;

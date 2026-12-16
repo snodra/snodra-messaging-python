@@ -148,7 +148,7 @@ class Sender:
         """Whether the app runs with a hub; without one a command must be answered by a local handler."""
         if self.pool is not None:
             return not self.pool.hubless
-        return self._settings.hub_enabled and bool(self._settings.hubs)
+        return self._settings.hub_enabled and bool(self._settings.hub_address)
 
     @property
     def default_credit(self) -> int:
@@ -178,7 +178,7 @@ class Sender:
         if self.local is not None and self.local.handler("command", type_) is not None:
             return send_timeout
         t = self._timings
-        chosen = self._settings.default_timeout
+        chosen = self._settings.request_timeout
         wait = call_deadline(chosen, default=t.default_deadline)
         acks: list[hub_pb2.RegisterAck | None] = [None] if self.pool is None else list(self.pool.live_acks())
         hub_bound = max(
@@ -338,10 +338,10 @@ class Sender:
         return RequestVersions(type_version(message), response_version(response))
 
     def _chosen(self, timeout: float | None) -> float | None:
-        """The call's timeout: ``timeout``, else ``default_timeout``. 0 (or less) is none, also over the default: the
+        """The call's timeout: ``timeout``, else ``request_timeout``. 0 (or less) is none, also over the default: the
         hub decides."""
         if timeout is None:
-            return self._settings.default_timeout
+            return self._settings.request_timeout
         if isinstance(timeout, bool) or not isinstance(timeout, int | float):
             raise TypeError(f"timeout must be a number of seconds or None, got {timeout!r}")
         if not math.isfinite(timeout):
@@ -350,7 +350,7 @@ class Sender:
 
     def _policy(self, retry: RetryPolicy | Literal[False] | None) -> RetryPolicy | None:
         if retry is None:
-            return self._settings.default_retry
+            return self._settings.retry
         if retry is False:
             return None
         if not isinstance(retry, RetryPolicy):
@@ -431,7 +431,7 @@ class Sender:
         loop = asyncio.get_running_loop()
         # Without a chosen timeout (also a call's explicit 0) the configured default still bounds the wait for a hub.
         wait = (
-            chosen if chosen is not None else call_deadline(self._settings.default_timeout, default=t.default_deadline)
+            chosen if chosen is not None else call_deadline(self._settings.request_timeout, default=t.default_deadline)
         )
         deadline = loop.time() + wait
         request = hub_pb2.Request()

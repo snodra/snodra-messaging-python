@@ -78,7 +78,7 @@ def test_returned_permits_count_as_held_again() -> None:
 
 
 async def test_one_permit_comes_back_at_once(hub: FakeHub) -> None:
-    await _serving(hub, max_concurrent=1)
+    await _serving(hub, max_concurrent_handlers=1)
     s = await acknowledged(hub)
     gaps: list[float] = []
     for i in range(10):
@@ -91,7 +91,7 @@ async def test_one_permit_comes_back_at_once(hub: FakeHub) -> None:
 
 
 async def test_permits_are_batched_for_50ms(hub: FakeHub) -> None:
-    await _serving(hub, max_concurrent=64)
+    await _serving(hub, max_concurrent_handlers=64)
     s = await acknowledged(hub)
     await s.send(_place("r-1"))
     assert (await s.recv_reply()).request_id == "r-1"
@@ -102,7 +102,7 @@ async def test_permits_are_batched_for_50ms(hub: FakeHub) -> None:
 
 async def test_sixteen_pending_grants_go_at_once(hub: FakeHub) -> None:
     gate = asyncio.Event()
-    await _serving(hub, gate, max_concurrent=64)
+    await _serving(hub, gate, max_concurrent_handlers=64)
     s = await acknowledged(hub)
     for i in range(16):
         await s.send(_place(f"r-{i}"))
@@ -120,7 +120,7 @@ async def test_sixteen_pending_grants_go_at_once(hub: FakeHub) -> None:
 
 
 async def test_permits_go_back_on_the_arrival_stream(hub: FakeHub, hub2: FakeHub) -> None:
-    await _serving([hub, hub2], max_concurrent=1)
+    await _serving([hub, hub2], max_concurrent_handlers=1)
     s1 = await acknowledged(hub, "hub-1")
     s2 = await acknowledged(hub2, "hub-2")
     await s2.send(_place("r-1"))
@@ -132,7 +132,7 @@ async def test_permits_go_back_on_the_arrival_stream(hub: FakeHub, hub2: FakeHub
 async def test_handlers_never_exceed_the_capacity(hub: FakeHub) -> None:
     gate = asyncio.Event()
     running = most = 0
-    app = new_app(hub, max_concurrent=2)
+    app = new_app(hub, max_concurrent_handlers=2)
 
     @app.command_handler
     async def place_order(cmd: PlaceOrder) -> None:
@@ -158,7 +158,7 @@ async def test_handlers_never_exceed_the_capacity(hub: FakeHub) -> None:
 
 
 async def test_a_permit_comes_back_after_every_failure(hub: FakeHub) -> None:
-    await _serving(hub, max_concurrent=1)
+    await _serving(hub, max_concurrent_handlers=1)
     s = await acknowledged(hub)
     unknown = hub_pb2.Request(id="r-1", kind=hub_pb2.COMMAND, type="orders.Unknown", payload=b"{}")
     for frame, code in (
@@ -172,7 +172,7 @@ async def test_a_permit_comes_back_after_every_failure(hub: FakeHub) -> None:
 
 
 async def test_early_requests_count_against_the_permits(hub: FakeHub) -> None:
-    await _serving(hub, max_concurrent=2)  # low-water mark min(16, 1) = 1
+    await _serving(hub, max_concurrent_handlers=2)  # low-water mark min(16, 1) = 1
     s = await hub.next_stream()
     await s.recv_register()
     await s.send(_place("r-1"))
@@ -183,7 +183,7 @@ async def test_early_requests_count_against_the_permits(hub: FakeHub) -> None:
 
 async def test_a_request_without_a_local_permit_waits_for_one(hub: FakeHub) -> None:
     gate = asyncio.Event()
-    await _serving(hub, gate, max_concurrent=1)
+    await _serving(hub, gate, max_concurrent_handlers=1)
     s = await acknowledged(hub)
     await s.send(_place("r-1"))
     await s.send(_place("r-2"))  # forwarded without a permit

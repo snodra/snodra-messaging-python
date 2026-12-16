@@ -18,16 +18,16 @@ def settings_from_env(environ: Mapping[str, str]) -> Settings:
         value = environ.get(name, "").strip()
         return value or None
 
-    values: dict[str, Any] = {"service": get("CONFORMANCE_SERVICE_NAME") or ""}
+    values: dict[str, Any] = {"service_name": get("CONFORMANCE_SERVICE_NAME") or ""}
     if (instance := get("CONFORMANCE_INSTANCE_ID")) is not None:
-        values["instance"] = instance
+        values["instance_id"] = instance
     if (hubs := get("CONFORMANCE_HUBS")) is not None:
-        values["hubs"] = tuple(h.strip() for h in hubs.split(",") if h.strip())
+        values["hub_address"] = tuple(h.strip() for h in hubs.split(",") if h.strip())
     capacity = get("CONFORMANCE_CAPACITY")
-    values["max_concurrent"] = DEFAULT_CAPACITY if capacity is None else int(capacity)
+    values["max_concurrent_handlers"] = DEFAULT_CAPACITY if capacity is None else int(capacity)
     if (subscriptions := get("CONFORMANCE_MAX_SUBSCRIPTIONS")) is not None:
         values["max_subscriptions"] = _positive("CONFORMANCE_MAX_SUBSCRIPTIONS", subscriptions)
-    values["default_retry"] = _retry(get)
+    values["retry"] = _retry(get)
     if (credit := get("CONFORMANCE_STREAM_CREDIT_TIMEOUT_MS")) is not None:
         values["stream_credit_timeout"] = _positive_ms("CONFORMANCE_STREAM_CREDIT_TIMEOUT_MS", credit) / 1000
     # Every call goes through the hub, also one of the service's own types: the runner sees what is sent.
@@ -49,7 +49,7 @@ def _credentials(get: Callable[[str], str | None], values: dict[str, Any]) -> No
     if (url := get("CONFORMANCE_OAUTH2_TOKEN_URL")) is not None:
         values["credentials"] = ClientCredentials(
             url,
-            get("CONFORMANCE_OAUTH2_CLIENT_ID") or values["service"],
+            get("CONFORMANCE_OAUTH2_CLIENT_ID") or values["service_name"],
             client_secret=get("CONFORMANCE_OAUTH2_CLIENT_SECRET"),
         )
     ca, name = get("CONFORMANCE_TLS_CA"), get("CONFORMANCE_TLS_SERVER_NAME")

@@ -54,7 +54,7 @@ class Stock:
 
 def build(settings: snodra.Settings | None = None) -> snodra.App:
     if settings is None:
-        settings = snodra.Settings.from_env(service="orders-service")
+        settings = snodra.Settings.from_env(service_name="orders-service")
     app = snodra.App(settings)
 
     # snippet:handler begin

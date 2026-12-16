@@ -42,7 +42,7 @@ from snodra_mongo import MongoConfig, MongoStore
 async def serve(events: snodra.EventStore) -> None:
     store = MongoStore(MongoConfig.from_env())
     try:
-        settings = snodra.Settings.from_env(service="orders-service")
+        settings = snodra.Settings.from_env(service_name="orders-service")
         # The event store reads what the relay publishes; the message store holds the outbox and markers.
         app = snodra.App(settings, store=store, event_store=events)
         await app.run()

@@ -21,7 +21,7 @@ def _target(id: str, sku: str) -> hub_pb2.ServerMessage:
 async def test_a_cancelled_target_sends_nothing(hub: FakeHub) -> None:
     started = asyncio.Event()
     cancelled = asyncio.Event()
-    app = new_app(hub, max_concurrent=1)
+    app = new_app(hub, max_concurrent_handlers=1)
 
     @app.query_handler(shared=True)
     async def get_stock(q: GetStock) -> Stock:

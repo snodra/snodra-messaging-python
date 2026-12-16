@@ -180,7 +180,7 @@ def _without_permits(register: hub_pb2.Register) -> hub_pb2.Register:
 
 
 async def test_one_stream_per_hub_id(hub: FakeHub, hub2: FakeHub, hub3: FakeHub) -> None:
-    app = await start_app([hub, hub2, hub3], max_concurrent=5)
+    app = await start_app([hub, hub2, hub3], max_concurrent_handlers=5)
     first = await hub.next_stream()
     r1 = await first.recv_register()
     second = await hub2.next_stream()
@@ -221,7 +221,7 @@ async def test_one_stream_per_hub_id(hub: FakeHub, hub2: FakeHub, hub3: FakeHub)
 
 
 async def test_permits_are_split_and_topped_up(hub: FakeHub, hub2: FakeHub) -> None:
-    await start_app([hub, hub2], max_concurrent=5)
+    await start_app([hub, hub2], max_concurrent_handlers=5)
     s1 = await hub.next_stream()
     r1 = await s1.recv_register()
     s2 = await hub2.next_stream()
@@ -245,7 +245,7 @@ async def test_permits_are_split_and_topped_up(hub: FakeHub, hub2: FakeHub) -> N
 
 async def test_a_failed_first_attempt_shrinks_n(hub: FakeHub, hub2: FakeHub) -> None:
     await hub2.down()  # the second address refuses TCP at the start
-    await start_app([hub, hub2], max_concurrent=5)
+    await start_app([hub, hub2], max_concurrent_handlers=5)
     s = await hub.next_stream()
     register = await s.recv_register()
     assert register.initial_permits == 3  # the other address is still on its first attempt
@@ -257,7 +257,7 @@ async def test_a_failed_first_attempt_shrinks_n(hub: FakeHub, hub2: FakeHub) -> 
 async def test_a_first_attempt_that_never_acked_shrinks_n(hub: FakeHub, hub2: FakeHub) -> None:
     """The second hub accepts the stream and never acknowledges it: the attempt that ended without the ack counts as
     gone too, and the survivor is raised to the instance's whole capacity."""
-    await start_app([hub, hub2], max_concurrent=5)
+    await start_app([hub, hub2], max_concurrent_handlers=5)
     s1 = await hub.next_stream()
     assert (await s1.recv_register()).initial_permits == 3
     s2 = await hub2.next_stream()
@@ -327,7 +327,7 @@ async def test_a_rolled_hub_stays_in_the_split(tls_hub: FakeHub, tls_hub2: FakeH
         [tls_hub, tls_hub2],
         tls=TLSConfig(str(ca_file), "hub.test"),
         client_certificate=files,
-        max_concurrent=5,
+        max_concurrent_handlers=5,
         _timings=replace(SCALED, cert_check_interval=0.05, roll_delay_max=0.0),
     )
     await app.start()
@@ -613,7 +613,7 @@ async def test_dns_targets(hub: FakeHub, monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", resolve)
     app = await start_app(
         [hub],
-        hubs=(f"dns:///hubs.test:{port}",),
+        hub_address=(f"dns:///hubs.test:{port}",),
         _timings=replace(SCALED, dns_refresh=0.05, dns_drain_limit=1.0),
     )
     await eventually(lambda: bool(calls))
@@ -652,7 +652,7 @@ async def test_a_drained_stream_withdraws_its_types_before_its_ack(
     _resolver(monkeypatch, answer)
     app = new_app(
         [hub],
-        hubs=(f"dns:///hubs.test:{port}",),
+        hub_address=(f"dns:///hubs.test:{port}",),
         _timings=replace(SCALED, dns_refresh=0.05, dns_drain_limit=1.0),
     )
 
@@ -682,7 +682,7 @@ async def test_a_draining_address_is_connected_again_once_its_connection_stopped
     monkeypatch.setattr("fakehub._EOF_GRACE", 0.5)
     app = await start_app(
         [hub],
-        hubs=(f"dns:///hubs.test:{port}",),
+        hub_address=(f"dns:///hubs.test:{port}",),
         _timings=replace(SCALED, dns_refresh=0.05, dns_drain_limit=1.0, close_wait=2.0),
     )
     first = await hub.next_stream()
@@ -704,7 +704,7 @@ async def test_a_draining_address_is_connected_again_once_its_connection_stopped
 def test_a_parked_address_that_leaves_the_dns_answer_is_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
     """A parked duplicate whose address the DNS answer no longer names is dropped when the hub it was parked behind
     goes, not connected again; an address the answer still names is."""
-    app = App(Settings(service="orders-service", hubs=("dns:///hubs.test:7000",)), _timings=SCALED)
+    app = App(Settings(service_name="orders-service", hub_address=("dns:///hubs.test:7000",)), _timings=SCALED)
     pool = app._pool
     added: list[list[str]] = []
     monkeypatch.setattr(pool, "_add", lambda addresses: added.append(list(addresses)))

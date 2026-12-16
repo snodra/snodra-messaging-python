@@ -549,7 +549,7 @@ async def test_retry_after_no_handler_with_a_fresh_id_and_the_remaining_budget(h
 
 
 async def test_retry_without_a_caller_timeout_never_sends_zero(hub: FakeHub) -> None:
-    app = await start_app(hub, default_retry=RetryPolicy(3, 0.02))
+    app = await start_app(hub, retry=RetryPolicy(3, 0.02))
     s = await acknowledged(hub)  # default_timeout_ms 5000
     call = asyncio.create_task(app.send(PLACE))
     r1 = await s.recv_request()
@@ -578,7 +578,7 @@ async def test_retry_without_a_caller_timeout_never_sends_zero(hub: FakeHub) -> 
 
 
 async def test_a_command_is_never_retried_after_an_unknown_outcome(hub: FakeHub) -> None:
-    app = await start_app(hub, default_retry=RetryPolicy(3, 0.02))
+    app = await start_app(hub, retry=RetryPolicy(3, 0.02))
     s = await acknowledged(hub)
     for code in (ErrorCode.TIMEOUT, ErrorCode.HANDLER_DISCONNECTED):
         call = asyncio.create_task(app.send(PLACE, timeout=2.0))
@@ -632,7 +632,7 @@ async def test_no_retry_with_less_than_the_minimum_left(hub: FakeHub) -> None:
 
 
 async def test_a_zero_timeout_lets_the_hub_decide_over_the_default(hub: FakeHub) -> None:
-    app = await start_app(hub, default_timeout=5.0)
+    app = await start_app(hub, request_timeout=5.0)
     s = await acknowledged(hub)
     for timeout in (0, -1.0):
         call = asyncio.create_task(app.send(PLACE, timeout=timeout))
@@ -643,7 +643,7 @@ async def test_a_zero_timeout_lets_the_hub_decide_over_the_default(hub: FakeHub)
 
 
 async def test_a_zero_timeout_still_waits_the_default_for_a_hub(hub: FakeHub) -> None:
-    app = await start_app(hub, default_timeout=0.3, _timings=PATIENT)
+    app = await start_app(hub, request_timeout=0.3, _timings=PATIENT)
     s = await hub.next_stream()
     await s.recv_register()
     started = time.monotonic()
@@ -653,7 +653,7 @@ async def test_a_zero_timeout_still_waits_the_default_for_a_hub(hub: FakeHub) ->
 
 
 async def test_the_per_call_timeout_wins_over_the_default(hub: FakeHub) -> None:
-    app = await start_app(hub, default_timeout=5.0)
+    app = await start_app(hub, request_timeout=5.0)
     s = await acknowledged(hub)
     for timeout, sent in ((1.2, 1200), (None, 5000)):
         call = asyncio.create_task(app.send(PLACE, timeout=timeout))

@@ -64,10 +64,10 @@ def new_app(
     test ends."""
     targets = [hubs] if isinstance(hubs, FakeHub) else list(hubs)
     values: dict[str, Any] = {
-        "service": "orders-service",
-        "instance": "i-1",
+        "service_name": "orders-service",
+        "instance_id": "i-1",
         "reconnect_backoff": (0.05, 0.2),
-        "hubs": tuple(h.address for h in targets),
+        "hub_address": tuple(h.address for h in targets),
     }
     app = App(
         Settings(**(values | settings)),

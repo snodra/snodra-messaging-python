@@ -192,11 +192,14 @@ async def test_ready_after_the_ack_returns_at_once(hub: FakeHub) -> None:
 
 
 async def test_instance_id_and_no_rejection_at_first(hub: FakeHub) -> None:
-    app = new_app(hub, instance="i-42")
+    app = new_app(hub, instance_id="i-42")
     assert app.instance_id == "i-42"
     assert app.rejection is None
     assert app.hub_ids() == []
-    assert App(Settings(service="orders-service")).instance_id != App(Settings(service="orders-service")).instance_id
+    assert (
+        App(Settings(service_name="orders-service")).instance_id
+        != App(Settings(service_name="orders-service")).instance_id
+    )
 
 
 async def test_a_stream_closed_during_shutdown_is_not_reopened(hub: FakeHub) -> None:
@@ -626,7 +629,7 @@ class HublessChargeSaga:
 
 def test_always_route_through_hub_needs_the_hub() -> None:
     with pytest.raises(ConfigurationError) as raised:
-        Settings(service="orders-service", hub_enabled=False, always_route_through_hub=True)
+        Settings(service_name="orders-service", hub_enabled=False, always_route_through_hub=True)
     text = str(raised.value)
     for name in (
         "hub_enabled",
@@ -644,9 +647,9 @@ def test_always_route_through_hub_needs_the_hub() -> None:
             }
         )
     # Either setting alone is accepted, and a service without a hub needs no address.
-    assert Settings(service="orders-service", hub_enabled=False).hub_enabled is False
-    assert Settings(service="orders-service", hub_enabled=False, hubs=()).hubs == ()
-    assert Settings(service="orders-service", always_route_through_hub=True).hub_enabled is True
+    assert Settings(service_name="orders-service", hub_enabled=False).hub_enabled is False
+    assert Settings(service_name="orders-service", hub_enabled=False, hub_address=()).hub_address == ()
+    assert Settings(service_name="orders-service", always_route_through_hub=True).hub_enabled is True
 
 
 def test_the_hub_switch_is_read_from_the_environment() -> None:
@@ -657,7 +660,7 @@ def test_the_hub_switch_is_read_from_the_environment() -> None:
 
 async def test_a_service_without_a_hub_answers_its_own_types_in_process() -> None:
     """D-29: with the hub off, own commands, point queries and shared queries run here; nothing else does."""
-    app = App(Settings(service="orders-service", instance="i-1", hub_enabled=False, hubs=()))
+    app = App(Settings(service_name="orders-service", instance_id="i-1", hub_enabled=False, hub_address=()))
     seen: list[str] = []
 
     @app.command_handler

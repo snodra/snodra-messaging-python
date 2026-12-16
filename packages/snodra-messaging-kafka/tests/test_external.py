@@ -257,7 +257,7 @@ async def test_a_partner_topic_is_read_from_its_own_group(
 
     store = MemoryStore()
     app = App(
-        Settings(service="orders-service", instance="i-1", hubs=(hub.address,), outbox_enabled=False),
+        Settings(service_name="orders-service", instance_id="i-1", hub_address=(hub.address,), outbox_enabled=False),
         store=store,
         event_store=MemoryEventStore(),
     )
@@ -400,7 +400,7 @@ async def test_a_source_started_before_its_topic_exists_reads_it_once_created(
 ) -> None:
     topic = f"partner.later.{uuid.uuid4().hex}"
     app = App(
-        Settings(service="orders-service", instance="i-1", hubs=(hub.address,), outbox_enabled=False),
+        Settings(service_name="orders-service", instance_id="i-1", hub_address=(hub.address,), outbox_enabled=False),
         store=MemoryStore(),
         event_store=MemoryEventStore(),
     )

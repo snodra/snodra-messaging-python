@@ -11,7 +11,7 @@ async def test_the_events_service_publishes_and_projects(hub: FakeHub) -> None:
 
     projection = Projection()
     app = build(
-        snodra.Settings(service="orders-service", hubs=(hub.address,)),
+        snodra.Settings(service_name="orders-service", hub_address=(hub.address,)),
         projection,
     )
     await app.start()

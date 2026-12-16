@@ -40,9 +40,9 @@ _REGISTRATION_POLL: Final = 0.02
 def build_register(settings: Settings) -> hub_pb2.Register:
     """The ``Register`` every stream of the instance opens with."""
     return hub_pb2.Register(
-        service_name=settings.service,
-        instance_id=settings.instance,
-        initial_permits=settings.max_concurrent,
+        service_name=settings.service_name,
+        instance_id=settings.instance_id,
+        initial_permits=settings.max_concurrent_handlers,
         load_factor=settings.load_factor,
         tags=dict(settings.tags),
         client_version=client_version(),
@@ -81,12 +81,12 @@ class Pool:
         self._processors = processors
         self._backoff = settings.reconnect_backoff
         self._tls = settings.tls
-        self._max_concurrent = settings.max_concurrent
+        self._max_concurrent = settings.max_concurrent_handlers
         self._register = build_register(settings)
         self.hubless = not settings.hub_enabled
         """The service runs without a hub (``Settings.hub_enabled`` false): no stream is opened, own commands and
         point queries (shared ones included) are answered in-process, and :meth:`ready` fails at once."""
-        self._targets = [] if self.hubless else parse_targets(settings.hubs)
+        self._targets = [] if self.hubless else parse_targets(settings.hub_address)
         self._dns = next((t for t in self._targets if t.dns), None)
         self._refreshes_sent = 0  # ClientMessage.credentials written to registered streams, every hub
         self._active: list[HubConnection] = []  # kept and in the routing, split and status

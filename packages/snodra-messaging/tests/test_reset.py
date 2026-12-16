@@ -73,7 +73,7 @@ async def _app(
     events = MemoryEventStore(segments=segments, clock=event_clock)
     app = new_app(
         hub,
-        instance=instance,
+        instance_id=instance,
         store=store,
         event_store=events,
         outbox_poll_interval=0.01,
@@ -986,7 +986,7 @@ async def test_two_instances_share_a_reset_and_the_non_executor_applies_it_pause
     def build(instance: str, *, with_no_replay: bool) -> App:
         app = new_app(
             hub,
-            instance=instance,
+            instance_id=instance,
             store=store,
             event_store=events,
             outbox_poll_interval=0.01,

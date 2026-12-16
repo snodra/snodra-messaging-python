@@ -546,11 +546,11 @@ async def test_a_per_call_retry_policy(service: _Service) -> None:
 
 def test_the_retry_variables() -> None:
     base = {"CONFORMANCE_SERVICE_NAME": "conformance-python"}
-    assert settings_from_env(base).default_retry is None
-    assert settings_from_env(base | {"CONFORMANCE_RETRY_MAX_ATTEMPTS": "3"}).default_retry == RetryPolicy(3, 0.1)
+    assert settings_from_env(base).retry is None
+    assert settings_from_env(base | {"CONFORMANCE_RETRY_MAX_ATTEMPTS": "3"}).retry == RetryPolicy(3, 0.1)
     assert settings_from_env(
         base | {"CONFORMANCE_RETRY_MAX_ATTEMPTS": "2", "CONFORMANCE_RETRY_INITIAL_BACKOFF_MS": "250"}
-    ).default_retry == RetryPolicy(2, 0.25)
+    ).retry == RetryPolicy(2, 0.25)
     for name, bad in (("CONFORMANCE_RETRY_MAX_ATTEMPTS", "0"), ("CONFORMANCE_RETRY_INITIAL_BACKOFF_MS", "soon")):
         with pytest.raises(ConfigurationError, match=name):
             settings_from_env(base | {"CONFORMANCE_RETRY_MAX_ATTEMPTS": "3", name: bad})

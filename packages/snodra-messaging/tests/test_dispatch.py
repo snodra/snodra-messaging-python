@@ -106,7 +106,7 @@ async def test_a_command_without_result_answers_an_empty_object(hub: FakeHub) ->
 
 
 async def test_requests_before_the_ack_are_served(hub: FakeHub) -> None:
-    app = new_app(hub, max_concurrent=1)
+    app = new_app(hub, max_concurrent_handlers=1)
 
     @app.command_handler
     async def place_order(cmd: PlaceOrder) -> Placed:
@@ -291,7 +291,7 @@ async def test_a_slow_handler_never_delays_heartbeats_or_other_requests(hub: Fak
 async def test_a_cancelled_handler_keeps_its_permit_until_it_ends(hub: FakeHub) -> None:
     release = asyncio.Event()
     caught = asyncio.Event()
-    app = new_app(hub, max_concurrent=1)
+    app = new_app(hub, max_concurrent_handlers=1)
 
     @app.query_handler
     async def get_order(q: GetOrder) -> Placed:
@@ -323,7 +323,7 @@ async def test_a_cancelled_handler_keeps_its_permit_until_it_ends(hub: FakeHub) 
 async def test_a_request_cancelled_while_waiting_for_a_local_permit_never_runs(hub: FakeHub) -> None:
     release = asyncio.Event()
     ran: list[str] = []
-    app = new_app(hub, max_concurrent=1)
+    app = new_app(hub, max_concurrent_handlers=1)
 
     @app.query_handler
     async def get_order(q: GetOrder) -> Placed:

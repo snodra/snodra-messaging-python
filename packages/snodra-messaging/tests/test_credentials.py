@@ -90,10 +90,10 @@ async def test_the_token_is_never_logged(hub: FakeHub, caplog: pytest.LogCapture
     bad: Callable[[], object]
     for bad in (
         lambda: Settings(
-            service="orders-service", credentials=Token(SECRET), client_certificate=ClientCertificate("c", "k")
+            service_name="orders-service", credentials=Token(SECRET), client_certificate=ClientCertificate("c", "k")
         ),
-        lambda: Settings(service="", credentials=Token(SECRET)),
-        lambda: Settings(service="orders-service", credentials=Token(SECRET), hubs=("http://h:7000",)),
+        lambda: Settings(service_name="", credentials=Token(SECRET)),
+        lambda: Settings(service_name="orders-service", credentials=Token(SECRET), hub_address=("http://h:7000",)),
     ):
         with pytest.raises(ConfigurationError) as e:
             bad()
@@ -299,14 +299,14 @@ async def test_one_credential_kind(tmp_path: Path) -> None:
     for credentials in (Token("t"), TokenFile(str(tmp_path / "t")), ClientCredentials("https://idp.test/t", "c", "s")):
         with pytest.raises(ConfigurationError) as e:
             Settings(
-                service="orders-service",
+                service_name="orders-service",
                 credentials=credentials,
                 client_certificate=ClientCertificate("c.pem", "k.pem"),
             )
         assert "credentials" in str(e.value)
         assert "client_certificate" in str(e.value)
     with pytest.raises(ConfigurationError, match="credentials"):
-        Settings(service="orders-service", credentials="t")  # type: ignore[arg-type]
+        Settings(service_name="orders-service", credentials="t")  # type: ignore[arg-type]
 
 
 async def test_a_plain_text_credential_warns_once(hub: FakeHub, caplog: pytest.LogCaptureFixture) -> None:
@@ -488,7 +488,7 @@ async def test_a_token_url_or_jwks_url_with_userinfo_is_refused() -> None:
         "user:pw@idp.test/token",  # no scheme: parsed as scheme "user", the credentials in its path
     ):
         with pytest.raises(ConfigurationError, match="user") as e:
-            Settings(service="orders-service", credentials=ClientCredentials(url, "c", "s"))
+            Settings(service_name="orders-service", credentials=ClientCredentials(url, "c", "s"))
         assert "pw" not in str(e.value), url
     for url in (
         "https://id:pw@idp.test/jwks",
@@ -497,7 +497,7 @@ async def test_a_token_url_or_jwks_url_with_userinfo_is_refused() -> None:
         "user:pw@idp.test/jwks",
     ):
         with pytest.raises(ConfigurationError, match="user") as e:
-            Settings(service="orders-service", jwks_url=url, issuer="https://idp.test")
+            Settings(service_name="orders-service", jwks_url=url, issuer="https://idp.test")
         assert "pw" not in str(e.value), url
     # No authority in the text (a scheme-relative authority, a path where one was expected): the parts decide, or the
     # scheme error refuses the URL without it. Either way the URL is never echoed.
@@ -506,23 +506,23 @@ async def test_a_token_url_or_jwks_url_with_userinfo_is_refused() -> None:
         ("https:///id:pw@idp.test/token", r"http:// or https://"),
     ):
         with pytest.raises(ConfigurationError, match=message) as e:
-            Settings(service="orders-service", credentials=ClientCredentials(url, "c", "s"))
+            Settings(service_name="orders-service", credentials=ClientCredentials(url, "c", "s"))
         assert "pw" not in str(e.value), url
     for url, message in (
         ("//id:pw@idp.test/jwks", "userinfo"),
         ("https:///id:pw@idp.test/jwks", r"http:// or https://"),
     ):
         with pytest.raises(ConfigurationError, match=message) as e:
-            Settings(service="orders-service", jwks_url=url, issuer="https://idp.test")
+            Settings(service_name="orders-service", jwks_url=url, issuer="https://idp.test")
         assert "pw" not in str(e.value), url
 
 
 async def test_a_plain_http_token_url_warns(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.WARNING)
-    Settings(service="orders-service", credentials=ClientCredentials("http://idp.test/token", "c", "s"))
+    Settings(service_name="orders-service", credentials=ClientCredentials("http://idp.test/token", "c", "s"))
     assert any("http://" in r.getMessage() and "secret" in r.getMessage() for r in caplog.records)
     caplog.clear()
-    Settings(service="orders-service", credentials=ClientCredentials("https://idp.test/token", "c", "s"))
+    Settings(service_name="orders-service", credentials=ClientCredentials("https://idp.test/token", "c", "s"))
     assert not caplog.records
 
 

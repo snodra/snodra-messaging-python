@@ -123,10 +123,15 @@ def hub() -> Iterator[Hub]:
             container.stop()
 
 
-def _app(hub: Hub, service: str, instance: str, **settings: Any) -> App:
+def _app(hub: Hub, service_name: str, instance_id: str, **settings: Any) -> App:
     """An app of the test's, shut down when the test ends; ``hubs`` is the real hub's address."""
     return new_app(
-        [], service=service, instance=instance, hubs=(hub.address,), reconnect_backoff=(0.2, 1.0), **settings
+        [],
+        service_name=service_name,
+        instance_id=instance_id,
+        hub_address=(hub.address,),
+        reconnect_backoff=(0.2, 1.0),
+        **settings,
     )
 
 
