@@ -65,6 +65,7 @@ snodra/_tls.py
 snodra/_traceparent.py
 snodra/_versions.py
 snodra/_webhook.py
+snodra/env.py
 snodra/py.typed
 snodra/testing/__init__.py
 snodra/testing/_registration.py
