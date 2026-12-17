@@ -220,7 +220,7 @@ async def test_an_event_nobody_handles_is_accepted(hub: Any, caplog: pytest.LogC
 async def test_a_reserved_or_blank_source_is_refused(hub: Any) -> None:
     app, _store, handlers = await _app(hub)
 
-    for name in ("processor", "saga", "ingress", "failed"):
+    for name in ("processor", "saga", "ingress", "failed", "failed:x", "processor:orders"):
         with pytest.raises(ValueError, match=f"'{name}'.*reserved"):
             await app.accept_external(name, "k-1", Hook("j", "done"))
     for blank in ("", "  "):

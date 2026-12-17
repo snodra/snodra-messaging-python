@@ -378,7 +378,7 @@ async def test_a_reserved_source_name_is_refused(hub: Any) -> None:
     app = new_app(hub, store=MemoryStore(), outbox_enabled=False)
     partner = PartnerTopic(MemoryEventStore(segments=1))
 
-    for name in ("processor", "saga", "ingress", "failed"):
+    for name in ("processor", "saga", "ingress", "failed", "failed:x", "ingress:partner"):
         with pytest.raises(ValueError, match=f"'{name}'.*reserved"):
             app.external_source(name, partner)
     for blank in ("", "  "):

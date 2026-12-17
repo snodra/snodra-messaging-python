@@ -46,13 +46,15 @@ class IngressResult(Enum):
 
 
 def check_source(source: object) -> str:
-    """``source`` as an external source name; ``ValueError`` for a blank one or a reserved one."""
+    """``source`` as an external source name; ``ValueError`` for a blank one or one whose first ``:``-separated
+    part is reserved (a marker family: ``processor``, ``saga``, ``ingress`` or ``failed``)."""
     if not isinstance(source, str) or not source.strip():
         raise ValueError("the source of an event from outside must not be blank")
-    if source in RESERVED_SOURCE_NAMES:
+    family = source.split(":", 1)[0]
+    if family in RESERVED_SOURCE_NAMES:
         raise ValueError(
-            f"source {source!r} is reserved (its markers would collide with the library's marker families "
-            f"{sorted(RESERVED_SOURCE_NAMES)}): choose another name"
+            f"source {source!r} is reserved (its first ':'-separated part {family!r} would collide with the library's "
+            f"marker families {sorted(RESERVED_SOURCE_NAMES)}): choose another name"
         )
     return source
 
