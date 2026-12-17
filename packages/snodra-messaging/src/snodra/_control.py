@@ -78,7 +78,7 @@ class ControlPlane:
 
     def __init__(self, owner: Processors | None) -> None:
         self._owner = owner
-        self._queues: dict[str, asyncio.Queue[tuple[hub_pb2.ControlRequest, Put]]] = {}
+        self._queues: dict[str, asyncio.Queue[tuple[hub_pb2.ControlRequest, Put, float]]] = {}
         self._tasks: list[asyncio.Task[None]] = []
         self._side_tasks: set[asyncio.Task[None]] = set()
 
@@ -86,7 +86,7 @@ class ControlPlane:
         """Takes the processors this instance runs and starts one worker per processor."""
         self._owner = owner
         for name in () if owner is None else owner.names:
-            queue: asyncio.Queue[tuple[hub_pb2.ControlRequest, Put]] = asyncio.Queue()
+            queue: asyncio.Queue[tuple[hub_pb2.ControlRequest, Put, float]] = asyncio.Queue()
             self._queues[name] = queue
             self._tasks.append(asyncio.create_task(self._serve(name, queue), name=f"snodra:control:{name}"))
 
@@ -97,6 +97,7 @@ class ControlPlane:
     def handle(self, request: hub_pb2.ControlRequest, put: Put) -> None:
         """Hands a request to its processor's worker and returns at once (the work never runs on the read loop)."""
         processor = request.processor
+        arrived = asyncio.get_running_loop().time()
         if request.WhichOneof("action") == "reset_prepare" and request.reset_prepare.lease_ms < MIN_LEASE_MS:
             # The lease is checked before the processor, as the base does: a too-short lease is INVALID even for a
             # processor that does not run here. A blank operation id is checked by the machine (UNKNOWN_PROCESSOR for
@@ -140,7 +141,9 @@ class ControlPlane:
         if renewal or (executing is not None and action == "dead_letter_list"):
             # A renewal of the operation held here and a dead-letter list are answered beside an execute, never behind
             # it: the execute may run for a minute (the hub renews every 10 s and waits at most 10 s for an answer).
-            task = asyncio.create_task(self._answer(processor, request, put), name=f"snodra:control:{processor}:beside")
+            task = asyncio.create_task(
+                self._answer(processor, request, put, arrived), name=f"snodra:control:{processor}:beside"
+            )
             self._side_tasks.add(task)
             task.add_done_callback(self._side_tasks.discard)
             return
@@ -164,18 +167,20 @@ class ControlPlane:
             )
             put(hub_pb2.ClientMessage(control_reply=reply))
             return
-        queue.put_nowait((request, put))
+        queue.put_nowait((request, put, arrived))
 
-    async def _serve(self, processor: str, queue: asyncio.Queue[tuple[hub_pb2.ControlRequest, Put]]) -> None:
+    async def _serve(self, processor: str, queue: asyncio.Queue[tuple[hub_pb2.ControlRequest, Put, float]]) -> None:
         """Takes the processor's requests one at a time, in arrival order, and answers each exactly once."""
         while True:
-            request, put = await queue.get()
-            await self._answer(processor, request, put)
+            request, put, arrived = await queue.get()
+            await self._answer(processor, request, put, arrived)
 
-    async def _answer(self, processor: str, request: hub_pb2.ControlRequest, put: Put) -> None:
+    async def _answer(
+        self, processor: str, request: hub_pb2.ControlRequest, put: Put, arrived: float | None = None
+    ) -> None:
         """One action's answer, logged; a failure is a FAILED refusal, and exactly one reply goes out."""
         try:
-            reply = await self._act(processor, request)
+            reply = await self._act(processor, request, arrived)
         except asyncio.CancelledError:
             raise
         except Exception as error:
@@ -194,7 +199,9 @@ class ControlPlane:
         )
         put(hub_pb2.ClientMessage(control_reply=reply))
 
-    async def _act(self, processor: str, request: hub_pb2.ControlRequest) -> hub_pb2.ControlReply:
+    async def _act(
+        self, processor: str, request: hub_pb2.ControlRequest, arrived: float | None = None
+    ) -> hub_pb2.ControlReply:
         """One action; every failure becomes its refusal."""
         owner = self._owner
         assert owner is not None  # a queue exists only for a processor of an attached owner
@@ -218,7 +225,7 @@ class ControlPlane:
                 prepare = request.reset_prepare
                 return _reset_reply(
                     request.control_id,
-                    await owner.reset.prepare(processor, prepare.operation_id, prepare.lease_ms),
+                    await owner.reset.prepare(processor, prepare.operation_id, prepare.lease_ms, arrived=arrived),
                 )
             if action == "reset_execute":
                 execute = request.reset_execute

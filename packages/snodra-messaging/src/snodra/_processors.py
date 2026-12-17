@@ -25,6 +25,7 @@ from collections.abc import Callable
 from snodra._codec import Codec
 from snodra._consumer import EventConsumer
 from snodra._deadletters import EVENT_STORE, DeadLetters, bounded
+from snodra._durations import duration_text
 from snodra._errors import ConfigurationError
 from snodra._events import EventRegistry
 from snodra._eventstore import Capability, EventStore
@@ -111,6 +112,8 @@ class Processors:
             execute_limit=timings.reset_execute_limit,
             lease_extension=timings.reset_lease_extension,
             finished_kept=timings.reset_finished_kept,
+            prepare_bound=timings.prepare_bound,
+            prepare_cancel_after=timings.prepare_cancel_after,
         )
         self._consumer_tasks: dict[str, asyncio.Task[None]] = {}
         self._tasks: list[asyncio.Task[None]] = []
@@ -317,43 +320,78 @@ class Processors:
         )
         await self._remove_passed(processor, now)
 
-    async def set_running(self, processor: str, run: bool, *, initial: bool = False, why: str | None = None) -> None:
-        """Starts or stops one consumer, as the documents say (a stopped one stays in no subscription)."""
+    async def set_running(
+        self,
+        processor: str,
+        run: bool,
+        *,
+        initial: bool = False,
+        why: str | None = None,
+        arrived: float | None = None,
+    ) -> bool:
+        """Starts or stops one consumer, as the documents say (a stopped one stays in no subscription).
+
+        A stop waits at most :attr:`Timings.prepare_bound` (8 s, measured from ``arrived`` when given) for the reader
+        and the record in hand; a handler still running at ``prepare_cancel_after`` (5 s) is cancelled (its
+        transaction rolled back and the record unacknowledged). True when nothing of the processor runs any more;
+        false when a reader outlived the bound and is left behind, already told to stop (it is never joined by a
+        second reader: a later start waits for it to end)."""
         task = self._consumer_tasks.get(processor)
         alive = task is not None and not task.done()
-        if run and not alive:
+        if run:
+            if alive:
+                return True  # a reader is running (or left behind to stop): never start a second one beside it
             self._consumer_tasks[processor] = self._consumers[processor].start()
-        elif not run and alive and task is not None:
-            log.info("Processor %s stops: %s", processor, why or "consuming is paused")
-            consumer = self._consumers[processor]
-            consumer.request_stop()
-            if consumer.handling:
-                # Finish the record in hand, acknowledge it and leave the subscription (the base's stop joins the
-                # reader); a handler that outlives the drain is cancelled, its transaction rolled back.
-                # TODO(spec-gap): SG-46
-                try:
-                    async with asyncio.timeout(self._timings.handler_drain):
-                        await task
-                except TimeoutError:
-                    log.warning(
-                        "Processor %s did not leave within %.2f s: cancelling its record",
-                        processor,
-                        self._timings.handler_drain,
-                    )
-                    task.cancel()
-                    await asyncio.gather(task, return_exceptions=True)
-            else:
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
+            return True
+        if task is not None and not alive:
             if self._consumer_tasks.get(processor) is task:
                 self._consumer_tasks.pop(processor, None)
-        elif not run and initial:
-            # Started under a held lock: it never joins (and reports STOPPED with the operation).
-            log.info(
-                "Processor %s stays out of its subscription: operation %s holds its lock",
+            task = None
+        if task is None:
+            if initial:
+                # Started under a held lock: it never joins (and reports STOPPED with the operation).
+                log.info(
+                    "Processor %s stays out of its subscription: operation %s holds its lock",
+                    processor,
+                    self._consumers[processor].operation_id,
+                )
+            return True
+        log.info("Processor %s stops: %s", processor, why or "consuming is paused")
+        consumer = self._consumers[processor]
+        consumer.request_stop()
+        loop = asyncio.get_running_loop()
+        began = loop.time() if arrived is None else arrived
+        bound = self._timings.prepare_bound
+        cancel_after = min(self._timings.prepare_cancel_after, bound)
+        deadline = began + bound
+        if consumer.handling:
+            wait = began + cancel_after - loop.time()
+            if wait > 0:
+                await asyncio.wait({task}, timeout=wait)
+            if not task.done():
+                log.warning(
+                    "Processor %s: the handler of the record in hand still runs after %s: cancelling it",
+                    processor,
+                    duration_text(cancel_after),
+                )
+                consumer.cancel_for_stop()
+                task.cancel()
+        else:
+            task.cancel()
+        left = deadline - loop.time()
+        if left > 0 and not task.done():
+            await asyncio.wait({task}, timeout=left)
+        if not task.done():
+            log.warning(
+                "Processor %s did not stop within %s: a handler is still running (the reader is left behind, "
+                "already told to stop)",
                 processor,
-                self._consumers[processor].operation_id,
+                duration_text(bound),
             )
+            return False
+        if self._consumer_tasks.get(processor) is task:
+            self._consumer_tasks.pop(processor, None)
+        return True
 
     async def converge(self, processor: str, *, initial: bool = False) -> bool:
         """Reads one processor's control document again and applies it; whether its consumer is running afterwards (a

@@ -28,6 +28,12 @@ class Timings:
     nothing waits on this (the shipped value is part of the published timings)."""
     handler_drain: float
     """Shutdown: the longest wait for the handlers in flight."""
+    prepare_bound: float
+    """A reset prepare's (and the control poll's stop) bound for the consumer to stop: 8 s, from the request's
+    arrival."""
+    prepare_cancel_after: float
+    """A handler of the record in hand still running this long into a prepare is cancelled (its transaction rolled
+    back, the record unacknowledged); 5 s."""
     close_wait: float
     """Shutdown: the longest wait for the hub to finish a stream after the half-close."""
     permit_batch: int
@@ -148,6 +154,8 @@ DEFAULT_TIMINGS: Final = Timings(
     deregister_wait=1.0,
     subscription_end=2.0,
     handler_drain=5.0,
+    prepare_bound=8.0,
+    prepare_cancel_after=5.0,
     close_wait=2.0,
     permit_batch=16,
     permit_flush_after=0.05,

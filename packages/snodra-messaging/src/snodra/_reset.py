@@ -35,6 +35,7 @@ from functools import cmp_to_key
 from typing import TYPE_CHECKING, Final
 
 from snodra._durations import duration_text, duration_text_ms
+from snodra._durations import duration_text as _duration_text
 from snodra._eventstore import (
     Capability,
     EventStore,
@@ -196,6 +197,8 @@ class ResetMachine:
         execute_limit: float = EXECUTE_LIMIT,
         lease_extension: float = LEASE_EXTENSION,
         finished_kept: float = FINISHED_KEPT,
+        prepare_bound: float = 8.0,
+        prepare_cancel_after: float = 5.0,
     ) -> None:
         self._processors = processors
         self._store = store
@@ -206,6 +209,8 @@ class ResetMachine:
         self._execute_limit = execute_limit
         self._lease_extension = lease_extension
         self._finished_kept = finished_kept
+        self._prepare_bound = prepare_bound
+        self._prepare_cancel_after = prepare_cancel_after
         self._held: dict[str, tuple[str, int]] = {}  # processor -> (operation id, lease ms)
         self._executing: dict[str, str] = {}
         self._ended: dict[tuple[str, str], float] = {}  # (processor, operation) -> monotonic deadline
@@ -288,8 +293,14 @@ class ResetMachine:
 
     # ---- prepare ----------------------------------------------------------------------------------------------
 
-    async def prepare(self, processor: str, operation: str, lease_ms: int) -> ResetReply:
-        """Takes the processor's lock for ``operation`` and leaves its subscription (a renewal of the held one)."""
+    async def prepare(
+        self, processor: str, operation: str, lease_ms: int, *, arrived: float | None = None
+    ) -> ResetReply:
+        """Takes the processor's lock for ``operation`` and leaves its subscription (a renewal of the held one).
+
+        Waits at most the prepare bound (8 s from the request's arrival ``arrived``) for the consumer to stop; a
+        handler still running at the bound leaves the lock taken and answers FAILED."""
+        bound_text = _duration_text(self._prepare_bound)
         operation = operation.strip()
         if not processor or not self._processors.runs(processor):
             return ResetRefused("UNKNOWN_PROCESSOR", f"processor {processor} does not run on this instance")
@@ -310,7 +321,13 @@ class ResetMachine:
             if await self._store.control.extend(processor, operation, now + lease_ms, now):
                 self._held[processor] = (operation, lease_ms)
                 self._processors.consumer(processor).operation_id = operation
-                await self._processors.set_running(processor, False, why=f"reset operation {operation} holds its lock")
+                if not await self._processors.set_running(
+                    processor,
+                    False,
+                    why=f"reset operation {operation} holds its lock",
+                    arrived=arrived,
+                ):
+                    return self._not_stopped(processor, operation, bound_text)
                 return ResetOk("lease renewed")
             self._held.pop(processor, None)
             self._remember_ended(processor, operation, held[1])
@@ -329,7 +346,13 @@ class ResetMachine:
         self._held[processor] = (operation, lease_ms)
         self._processors.bump(processor)
         self._processors.consumer(processor).operation_id = operation
-        await self._processors.set_running(processor, False, why=f"reset operation {operation} holds its lock")
+        if not await self._processors.set_running(
+            processor,
+            False,
+            why=f"reset operation {operation} holds its lock",
+            arrived=arrived,
+        ):
+            return self._not_stopped(processor, operation, bound_text)
         await self._processors.converge(processor, initial=False)
         log.info(
             "Processor %s prepared for reset operation %s: left the subscription %s for %d ms",
@@ -339,6 +362,14 @@ class ResetMachine:
             lease_ms,
         )
         return ResetOk(f"stopped, left the subscription {self._processors.consumer(processor).subscription.name}")
+
+    def _not_stopped(self, processor: str, operation: str, bound_text: str) -> ResetRefused:
+        """The prepare bound passed with a reader or handler still running: FAILED, the lock kept."""
+        return ResetRefused(
+            "FAILED",
+            f"the subscription did not stop within {bound_text}: the handler of the record in hand of processor "
+            f"{processor} is still running (it ignored its cancellation); operation {operation} keeps the lock",
+        )
 
     # ---- execute ----------------------------------------------------------------------------------------------
 

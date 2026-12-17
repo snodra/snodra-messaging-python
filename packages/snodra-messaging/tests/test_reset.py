@@ -947,7 +947,7 @@ async def test_a_named_processor_reset_leaves_the_default_processor_alone(hub: F
 
 
 async def test_a_prepare_that_cannot_finish_the_record_cancels_it_and_the_record_comes_again(hub: FakeHub) -> None:
-    app, store, _ = await _app(hub, timings=_timings(handler_drain=0.05))
+    app, store, _ = await _app(hub, timings=_timings(handler_drain=0.05, prepare_bound=0.5, prepare_cancel_after=0.05))
     entered = asyncio.Event()
     gate = asyncio.Event()
     block = True
@@ -1386,4 +1386,96 @@ async def test_a_default_reset_handler_beside_a_saga_starts_without_an_event_han
         pass
 
     await app.start()
+    await app.shutdown()
+
+
+async def test_a_prepare_with_a_handler_that_ignores_cancellation_fails_and_keeps_the_lock(hub: FakeHub) -> None:
+    import time
+
+    app, store, _ = await _app(
+        hub, timings=_timings(prepare_bound=0.2, prepare_cancel_after=0.05, processor_control_poll=0.05)
+    )
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    handled: list[str] = []
+    ignored = 0
+
+    @app.event_handler
+    async def on_placed(event: OrderPlaced) -> None:
+        nonlocal ignored
+        entered.set()
+        while not release.is_set():
+            try:
+                await asyncio.sleep(0.01)
+            except asyncio.CancelledError:
+                ignored += 1
+        handled.append(event.order_id)
+
+    await app.start()
+    await _running(app)
+    processors = processors_of(app)
+    await _publish(app, "o-1")
+    await asyncio.wait_for(entered.wait(), 3.0)
+    began = time.monotonic()
+    reply = await asyncio.wait_for(processors.reset.prepare("default", "op-1", 30_000), 3.0)
+    elapsed = time.monotonic() - began
+    assert isinstance(reply, ResetRefused), reply
+    assert reply.code == "FAILED"
+    assert "did not stop within 200ms" in reply.message
+    assert "still running" in reply.message
+    assert "operation op-1 keeps the lock" in reply.message
+    assert 0.15 <= elapsed < 1.0, elapsed
+    assert ignored >= 1, "the handler was cancelled at 50ms and ignored it"
+    assert handled == []
+    state = await store.control.get("default")
+    assert state.operation is not None, "the lock stays taken"
+    assert state.operation.id == "op-1"
+    event_id = next(iter(store._data.outbox.rows.values())).entry.id
+    assert not await store.processed.exists(f"processor:default:{event_id}")
+    old_task = processors._consumer_tasks["default"]
+    assert not old_task.done(), "the reader is left behind, already told to stop"
+    assert await processors.set_running("default", True) is True
+    assert processors._consumer_tasks["default"] is old_task, "never a second reader beside the old one"
+    release.set()
+    await asyncio.wait({old_task}, timeout=2.0)
+    assert handled == ["o-1"], "the cancelled record's handler ran to its end, but the record stays unacknowledged"
+    assert not await store.processed.exists(f"processor:default:{event_id}"), "no marker for the cancelled record"
+    assert isinstance(await processors.reset.finish("default", "op-1"), ResetOk)
+    await eventually(lambda: handled == ["o-1", "o-1"], within=3.0)
+    await _await_marker(store, event_id)
+
+
+async def test_a_stop_under_the_control_poll_is_bounded_and_never_starts_two_readers(hub: FakeHub) -> None:
+    import time
+
+    app, _store, _ = await _app(hub, timings=_timings(prepare_bound=0.2, prepare_cancel_after=0.05))
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    @app.event_handler
+    async def on_placed(event: OrderPlaced) -> None:
+        entered.set()
+        while not release.is_set():
+            try:
+                await asyncio.sleep(0.01)
+            except asyncio.CancelledError:
+                continue
+
+    await app.start()
+    await _running(app)
+    processors = processors_of(app)
+    await _publish(app, "o-1")
+    await asyncio.wait_for(entered.wait(), 3.0)
+    began = time.monotonic()
+    assert await processors.set_running("default", False, why="foreign reset lock") is False
+    elapsed = time.monotonic() - began
+    assert 0.15 <= elapsed < 1.0, elapsed
+    old_task = processors._consumer_tasks["default"]
+    assert not old_task.done()
+    assert await processors.set_running("default", True) is True
+    assert processors._consumer_tasks["default"] is old_task, "never two readers on one processor"
+    release.set()
+    await asyncio.wait({old_task}, timeout=2.0)
+    assert await processors.set_running("default", True) is True
+    assert processors._consumer_tasks["default"] is not old_task
     await app.shutdown()

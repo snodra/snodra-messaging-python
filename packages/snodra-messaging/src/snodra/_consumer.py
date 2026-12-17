@@ -208,6 +208,7 @@ class EventConsumer:
         self._subscription: EventStoreSubscription | None = None
         self._task: asyncio.Task[None] | None = None
         self._stop_requested = False
+        self._stop_cancelled = False
         self._handling = False
         # The parking state of mode collection: the keys with a letter, the segments whose keys are unknown, and what a
         # redelivery still has to write (it does not run the handlers again).
@@ -259,6 +260,7 @@ class EventConsumer:
         self._started = True
         self._running = True
         self._stop_requested = False
+        self._stop_cancelled = False
         task = asyncio.create_task(self.run(), name=f"snodra:consumer:{self._processor}")
         self._task = task
         task.add_done_callback(self._ended)
@@ -279,6 +281,11 @@ class EventConsumer:
     def request_stop(self) -> None:
         """Asks the reader to finish the record in hand, acknowledge it and leave the subscription."""
         self._stop_requested = True
+
+    def cancel_for_stop(self) -> None:
+        """A prepare or control stop cancelled the handler of the record in hand: its transaction rolls back and the
+        record is never acknowledged or parked, even if the handler swallows CancelledError."""
+        self._stop_cancelled = True
 
     def pause(self) -> None:
         """Pauses consumption: the subscription delivers nothing more without being left (a record handed out before
@@ -517,6 +524,8 @@ class EventConsumer:
             failure, saga_only = None, False
             undecodable = False
             duplicate = False
+            if self._stop_cancelled:
+                raise asyncio.CancelledError
             if handlers:
                 try:
                     with event_handling(info, user_id):
@@ -526,7 +535,7 @@ class EventConsumer:
                         finally:
                             self._telemetry.event_handled(self._processor, type_, time.perf_counter() - started)
                 except asyncio.CancelledError as error:
-                    if _cancelling():
+                    if _cancelling() or self._stop_cancelled:
                         raise
                     failure = error
                 except _Undecodable as error:
@@ -541,10 +550,14 @@ class EventConsumer:
             except asyncio.CancelledError:
                 raise
             except Exception as error:
+                if self._stop_cancelled:
+                    raise asyncio.CancelledError from error
                 if failure is None:
                     failure, saga_only = error, True
                 else:
                     log.warning("the saga stage of the failed %s event %s also failed: %s", type_, event_id, error)
+            if self._stop_cancelled:
+                raise asyncio.CancelledError
             if failure is None:
                 self._processed_total += 1
                 if duplicate:
@@ -921,6 +934,10 @@ class EventConsumer:
                     except DecodeError as error:
                         raise _Undecodable(error) from error
                     await handler.run(message)
+                    if self._stop_cancelled:
+                        raise asyncio.CancelledError
+                if self._stop_cancelled:
+                    raise asyncio.CancelledError
         except _Duplicate:
             return True
         return False
