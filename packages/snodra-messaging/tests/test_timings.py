@@ -14,7 +14,7 @@ def test_default_timings() -> None:
     assert (t.permit_batch, t.permit_flush_after) == (16, 0.05)
     assert (t.guard_margin, t.fallback_max_timeout, t.default_deadline, t.retry_min_remaining) == (1.0, 60.0, 5.0, 0.25)
     assert t.max_unwritten_moves == 8
-    assert (t.jwks_min_refresh, t.jwks_fetch_timeout, t.jwt_leeway) == (60.0, 5.0, 60.0)
+    assert (t.jwks_min_refresh, t.jwks_fetch_timeout, t.jwt_leeway) == (30.0, 5.0, 60.0)
     assert (t.token_fetch_timeout, t.default_token_lifetime, t.min_refresh_margin, t.token_retry) == (
         10.0,
         60.0,

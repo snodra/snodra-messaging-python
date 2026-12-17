@@ -47,7 +47,7 @@ class Timings:
     max_unwritten_moves: int
     """How often a request lost in a stream's buffer moves to another stream before it fails as never sent."""
     jwks_min_refresh: float
-    """A token whose key id the cached JWKS does not know fetches the JWKS again at most once per this."""
+    """A token whose key id the cached JWKS does not know fetches the JWKS again at most once per this (30 s)."""
     jwks_fetch_timeout: float
     """The longest a JWKS fetch takes."""
     jwt_leeway: float
@@ -157,7 +157,7 @@ DEFAULT_TIMINGS: Final = Timings(
     retry_min_remaining=0.25,
     default_credit=64,
     max_unwritten_moves=8,
-    jwks_min_refresh=60.0,
+    jwks_min_refresh=30.0,
     jwks_fetch_timeout=5.0,
     jwt_leeway=60.0,
     token_fetch_timeout=10.0,

@@ -63,10 +63,10 @@ class JwksVerifier:
     """Verifies RS256 tokens against the keys of the JWKS at ``url``, and their issuer, expiry and not-before (each
     with ``leeway`` seconds of clock skew).
 
-    The keys are fetched at the first token and cached. A fetch starts at most once per ``min_refresh``: a token whose
-    ``kid`` the cache does not know fetches them again once that long passed since the last fetch (the first one
-    included). After a first fetch that failed, tokens are refused, and the keys are fetched again after a short wait
-    (``first_retry``, doubling, never above ``min_refresh``) instead of a whole refresh interval. A fetch runs off the
+    The keys are fetched at the first token and cached. A fetch starts at most once per ``min_refresh`` (30 s): a token
+    whose ``kid`` the cache does not know fetches them again once that long passed since the last fetch (the first one
+    included). After a first fetch that failed, tokens are refused, and the keys are fetched again on the reconnect
+    backoff 500 ms doubling to 5 s (``first_retry`` up to ``first_retry_max``). A fetch runs off the
     event loop (see :mod:`snodra._http`: no redirect followed, ``fetch_timeout`` seconds for the whole download and its
     parsing, at most 1 MiB, the proxy environment variables honoured) in one task, ``snodra:jwks``, that every token
     needing the keys meanwhile waits for: a waiter that is cancelled leaves it to the others. A token is refused with
@@ -82,7 +82,8 @@ class JwksVerifier:
         fetch_timeout: float,
         leeway: float = 60.0,
         max_bytes: int = MAX_JWKS_BYTES,
-        first_retry: float = 1.0,
+        first_retry: float = 0.5,
+        first_retry_max: float = 5.0,
     ) -> None:
         self._url = url
         self._issuer = issuer
@@ -90,8 +91,9 @@ class JwksVerifier:
         self._fetch_timeout = fetch_timeout
         self._leeway = leeway
         self._max_bytes = max_bytes
-        self.first_retry = max(0.0, min(first_retry, min_refresh))
-        """The wait after a first load that failed, before trying again (doubling, capped at ``min_refresh``)."""
+        self.first_retry_max = max(0.0, first_retry_max)
+        self.first_retry = max(0.0, min(first_retry, self.first_retry_max))
+        """The wait after a first load that failed, before trying again (doubling up to ``first_retry_max``)."""
         self._failures = 0
         """How many first loads failed in a row: the retry wait doubles with each."""
         self._keys: dict[str, rsa.RSAPublicKey | None] | None = None
@@ -198,10 +200,9 @@ class JwksVerifier:
             raise Unauthenticated(UNAVAILABLE) from None
 
     def _retry_wait(self) -> float:
-        """How long after the failure of a first load the next attempt may start: ``first_retry`` doubling with each
-        failure in a row, never above ``min_refresh``."""
-        # TODO(spec-gap): SG-13
-        return min(self.first_retry * 2.0 ** max(0, self._failures - 1), self._min_refresh)
+        """How long after the failure of a first load the next attempt may start: ``first_retry`` (500 ms)
+        doubling with each failure in a row, never above ``first_retry_max`` (5 s)."""
+        return min(self.first_retry * 2.0 ** max(0, self._failures - 1), self.first_retry_max)
 
     def _fetched(self, task: asyncio.Task[dict[str, rsa.RSAPublicKey | None]]) -> None:
         if self._fetch is task:

@@ -123,15 +123,15 @@ async def test_the_keys_are_fetched_once_and_cached(jwks: Jwks) -> None:
     await v.close()
 
 
-async def test_a_failed_first_load_is_tried_again_at_most_once_per_minimum_refresh(jwks: Jwks) -> None:
+async def test_a_failed_first_load_is_tried_again_on_the_reconnect_backoff(jwks: Jwks) -> None:
     jwks.down = True
-    v = _verifier(jwks, min_refresh=0.3)
+    v = JwksVerifier(jwks.url, ISSUER, min_refresh=30.0, fetch_timeout=5.0, first_retry=0.05, first_retry_max=0.2)
     with pytest.raises(Unauthenticated, match=r"^signing keys unavailable$"):
         await v.verify(jwks.mint())
     failed = time.monotonic()
     jwks.down = False
     with pytest.raises(Unauthenticated, match=r"^signing keys unavailable$"):
-        await v.verify(jwks.mint())  # within the minimum refresh: refused without a fetch
+        await v.verify(jwks.mint())  # within the first backoff: refused without a fetch
     assert jwks.fetches == 1
     while True:  # then tried again, until it succeeds
         try:
@@ -140,7 +140,7 @@ async def test_a_failed_first_load_is_tried_again_at_most_once_per_minimum_refre
         except Unauthenticated:
             assert time.monotonic() - failed < 2.0, "the keys were never fetched again"
             await asyncio.sleep(0.02)
-    assert time.monotonic() - failed >= 0.3
+    assert time.monotonic() - failed >= 0.04
     assert jwks.fetches == 2
     await v.close()
 
@@ -182,9 +182,21 @@ async def test_a_failed_first_load_is_retried_after_a_doubling_wait(jwks: Jwks) 
     await v.close()
 
 
-def test_the_first_retry_is_at_most_the_minimum_refresh(jwks: Jwks) -> None:
-    v = JwksVerifier(jwks.url, ISSUER, min_refresh=0.3, fetch_timeout=5.0)
-    assert v.first_retry == 0.3  # 1 s by default, never above the minimum refresh
+def test_a_failed_first_load_follows_the_reconnect_backoff(jwks: Jwks) -> None:
+    v = JwksVerifier(jwks.url, ISSUER, min_refresh=30.0, fetch_timeout=5.0)
+    assert (v.first_retry, v.first_retry_max) == (0.5, 5.0)
+    v._failures = 1
+    assert v._retry_wait() == 0.5
+    v._failures = 2
+    assert v._retry_wait() == 1.0
+    v._failures = 3
+    assert v._retry_wait() == 2.0
+    v._failures = 4
+    assert v._retry_wait() == 4.0
+    v._failures = 5
+    assert v._retry_wait() == 5.0
+    v._failures = 50
+    assert v._retry_wait() == 5.0
 
 
 async def test_an_unknown_kid_right_after_the_first_load_fetches_once(jwks: Jwks) -> None:
