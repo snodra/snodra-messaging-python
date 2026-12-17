@@ -14,7 +14,8 @@ import re
 import types
 import typing
 import uuid
-from typing import Any, Protocol, TypeVar
+from decimal import Decimal
+from typing import Any, Final, Protocol, TypeVar
 
 from snodra._errors import DecodeError
 
@@ -52,15 +53,16 @@ class RawJson:
     __hash__ = None  # type: ignore[assignment]
 
 
-# TODO(spec-gap): SG-7
 class JsonCodec:
     """The default codec.
 
     A dataclass is an object whose field names are camelCase (``order_id`` is ``orderId``; a field's
     ``metadata={"json": "orderID"}`` names it exactly). Nested dataclasses, ``list``, ``dict[str, X]``, ``X | None``,
-    ``str``, ``int``, ``float``, ``bool``, ``bytes`` (base64), ``datetime`` (ISO 8601 UTC), ``uuid.UUID`` and
-    ``enum.Enum`` are read and written; an enum is written by its member value, which another service reads as an enum
-    only when it is the name of one of its constants. ``None`` fields are written as ``null``, unknown fields are
+    ``str``, ``int``, ``float``, ``bool``, ``bytes`` (standard base64 with padding), ``datetime`` (ISO 8601 UTC),
+    ``uuid.UUID`` and ``enum.Enum`` are read and written; an enum is written by its member value, which another
+    service reads as an enum only when it is the name of one of its constants. Nothing is coerced: an integer field
+    takes a whole JSON number (``1.0`` and ``1e2`` are whole, read exactly) in the signed 64-bit range, never a
+    fraction or string; a set refuses a repeated item. ``None`` fields are written as ``null``, unknown fields are
     ignored on read, an absent field takes its default, reads as ``None`` when it is optional (``X | None``) and
     fails otherwise. One trailing underscore of a field name is dropped (``type_`` is ``type``), and two fields on one
     JSON key are a ``TypeError``. A class with ``model_validate`` and ``model_dump``
@@ -114,15 +116,30 @@ def _no_constant(name: str) -> Any:
     raise ValueError(f"{name} is not JSON")
 
 
-def _finite_float(text: str) -> float:
-    number = float(text)
-    if not math.isfinite(number):
-        raise ValueError("a number out of range")
+def _parse_decimal(text: str) -> Decimal:
+    """A JSON number with a fraction or exponent, kept exactly; one no float holds is refused."""
+    number = Decimal(text)
+    try:
+        if not math.isfinite(float(number)):
+            raise ValueError("a number out of range")
+    except OverflowError:
+        raise ValueError("a number out of range") from None
     return number
 
 
 def _loads(data: bytes) -> Any:
-    return json.loads(data.decode("utf-8"), parse_constant=_no_constant, parse_float=_finite_float)
+    return json.loads(data.decode("utf-8"), parse_constant=_no_constant, parse_float=_parse_decimal)
+
+
+def _plain_json(value: Any) -> Any:
+    """A parsed JSON value as Python values: float tokens (kept as Decimal) become floats."""
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, list):
+        return [_plain_json(child) for child in value]
+    if isinstance(value, dict):
+        return {key: _plain_json(child) for key, child in value.items()}
+    return value
 
 
 def _dumps(document: Any) -> bytes:
@@ -270,13 +287,36 @@ def _kind(value: Any) -> str:
         return "null"
     if isinstance(value, bool):
         return "a boolean"
-    if isinstance(value, int | float):
+    if isinstance(value, int | float | Decimal):
         return "a number"
     if isinstance(value, str):
         return "a string"
     if isinstance(value, list):
         return "an array"
     return "an object"
+
+
+_INT64_MIN: Final = -(2**63)
+_INT64_MAX: Final = 2**63 - 1
+
+
+def _whole_integer(value: int | Decimal) -> int | None:
+    """``value`` when it is a whole number in the signed 64-bit range, else None (a fraction is never truncated)."""
+    if isinstance(value, int):
+        number = value
+    else:
+        if not value.is_finite():
+            return None
+        if value.is_zero():
+            number = 0
+        else:
+            if value.adjusted() > 40:
+                return None
+            integral = value.to_integral_value()
+            if integral != value:
+                return None
+            number = int(integral)
+    return number if _INT64_MIN <= number <= _INT64_MAX else None
 
 
 def _join(path: str, key: str) -> str:
@@ -287,7 +327,7 @@ def _from_json(value: Any, hint: Any, path: str) -> Any:
     if isinstance(hint, typing.TypeAliasType):
         return _from_json(value, hint.__value__, path)
     if hint is typing.Any or hint is object:
-        return value
+        return _plain_json(value)
     origin = typing.get_origin(hint)
     if origin is typing.Union or origin is types.UnionType:
         arms = [a for a in typing.get_args(hint) if a is not type(None)]
@@ -309,14 +349,21 @@ def _from_json(value: Any, hint: Any, path: str) -> Any:
         return [_from_json(v, item, f"{path}[{i}]") for i, v in enumerate(_array(value, path))]
     if origin in (set, frozenset) or hint in (set, frozenset):
         (item,) = typing.get_args(hint) or (Any,)
-        items = [_from_json(v, item, f"{path}[{i}]") for i, v in enumerate(_array(value, path))]
-        return (origin or hint)(items)
+        decoded: list[Any] = []
+        seen: set[Any] = set()
+        for i, v in enumerate(_array(value, path)):
+            element = _from_json(v, item, f"{path}[{i}]")
+            if element in seen:
+                raise _Bad(f"{path}[{i}]", "the array has a repeated item, which a set refuses")
+            seen.add(element)
+            decoded.append(element)
+        return (origin or hint)(decoded)
     if origin is tuple or hint is tuple:
         args = typing.get_args(hint)
         if len(args) == 2 and args[1] is Ellipsis:
             return tuple(_from_json(v, args[0], f"{path}[{i}]") for i, v in enumerate(_array(value, path)))
         if not args:
-            return tuple(_array(value, path))
+            return tuple(_plain_json(item) for item in _array(value, path))
         raise TypeError(f"{hint} is not supported: use tuple[X, ...]")
     if origin is dict or hint is dict:
         args = typing.get_args(hint) or (str, Any)
@@ -326,17 +373,20 @@ def _from_json(value: Any, hint: Any, path: str) -> Any:
     if not isinstance(hint, type):
         raise TypeError(f"{hint} is not supported in a payload")
     if issubclass(hint, RawJson):
-        return hint(value)
+        return hint(_plain_json(value))
     if hint is bool:
         if isinstance(value, bool):
             return value
         raise _Bad(path, f"expected a boolean, found {_kind(value)}")
     if hint is int:
-        if isinstance(value, int) and not isinstance(value, bool):
-            return value
-        raise _Bad(path, f"expected an integer, found {_kind(value)}")
+        if isinstance(value, bool) or not isinstance(value, int | Decimal):
+            raise _Bad(path, f"expected an integer, found {_kind(value)}")
+        number = _whole_integer(value)
+        if number is None:
+            raise _Bad(path, "expected a whole 64-bit integer")
+        return number
     if hint is float:
-        if isinstance(value, int | float) and not isinstance(value, bool):
+        if isinstance(value, int | Decimal) and not isinstance(value, bool):
             try:
                 number = float(value)
             except OverflowError:
@@ -352,10 +402,12 @@ def _from_json(value: Any, hint: Any, path: str) -> Any:
     if hint is bytes:
         if not isinstance(value, str):
             raise _Bad(path, f"expected base64 text, found {_kind(value)}")
+        if len(value) % 4 != 0:
+            raise _Bad(path, "expected standard base64 with padding")
         try:
             return base64.b64decode(value, validate=True)
-        except binascii.Error:
-            raise _Bad(path, "expected base64 text") from None
+        except (binascii.Error, ValueError):
+            raise _Bad(path, "expected standard base64 with padding") from None
     if issubclass(hint, enum.Enum):
         for member in hint:
             if type(member.value) is type(value) and member.value == value:
@@ -373,7 +425,7 @@ def _from_json(value: Any, hint: Any, path: str) -> Any:
             raise _Bad(path, "expected a UUID") from None
     if _has_model_protocol(hint):
         try:
-            return hint.model_validate(value)  # type: ignore[attr-defined]
+            return hint.model_validate(_plain_json(value))  # type: ignore[attr-defined]
         except Exception as e:
             raise _Bad(path, f"the model refused it ({type(e).__name__})") from None
     if dataclasses.is_dataclass(hint):

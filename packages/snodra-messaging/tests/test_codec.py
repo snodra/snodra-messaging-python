@@ -359,3 +359,77 @@ def test_sets_are_written_in_a_stable_order() -> None:
     assert c.encode(S(frozenset({3, 1, 2}))).decode() == '{"tags":[1,2,3]}'
     assert c.encode(S({1, "a"})).decode() in ('{"tags":["a",1]}', '{"tags":[1,"a"]}')  # type: ignore[arg-type]
     assert c.encode(S({1, "a"})) == c.encode(S({"a", 1}))  # type: ignore[arg-type]
+
+
+def test_integer_fields_follow_the_case_table() -> None:
+    @dataclass
+    class N:
+        n: int
+
+    @dataclass
+    class Opt:
+        n: int | None = None
+
+    c = JsonCodec()
+    assert c.decode(b'{"n":1}', N).n == 1
+    assert c.decode(b'{"n":1.0}', N).n == 1
+    assert c.decode(b'{"n":1e2}', N).n == 100
+    assert c.decode(b'{"n":1.20e1}', N).n == 12
+    assert c.decode(b'{"n":7.0}', N).n == 7
+    assert c.decode(b'{"n":9007199254740993.0}', N).n == 9007199254740993
+    assert c.decode(b'{"n":9223372036854775807}', N).n == 2**63 - 1
+    assert c.decode(b'{"n":-9223372036854775808}', N).n == -(2**63)
+    assert c.decode(b'{"n":null}', Opt).n is None
+    assert c.decode(b"{}", Opt).n is None
+    for bad in (
+        b'{"n":1.5}',
+        b'{"n":1.5e0}',
+        b'{"n":"3"}',
+        b'{"n":true}',
+        b'{"n":null}',
+        b'{"n":9223372036854775808}',
+        b'{"n":-9223372036854775809}',
+        b'{"n":1e20}',
+        b"{}",
+        b'{"n":1e999}',
+    ):
+        with pytest.raises(DecodeError):
+            c.decode(bad, N)
+    assert c.encode(N(100)) == b'{"n":100}'
+
+
+def test_a_set_refuses_a_repeated_item() -> None:
+    @dataclass
+    class S:
+        s: set[int]
+
+    c = JsonCodec()
+    assert c.decode(b'{"s":[2,1]}', S).s == {1, 2}
+    for bad in (b'{"s":[1,2,1]}', b'{"s":[1,1.0]}'):
+        with pytest.raises(DecodeError, match="repeated item"):
+            c.decode(bad, S)
+
+
+def test_timestamps_bytes_and_enums_follow_the_case_table() -> None:
+    @dataclass
+    class D:
+        at: datetime
+
+    @dataclass
+    class B:
+        b: bytes
+
+    c = JsonCodec()
+    with pytest.raises(DecodeError):
+        c.decode(b'{"at":"2026-10-28T14:03:22.1234567891Z"}', D)
+    with pytest.raises(DecodeError):
+        c.decode(b'{"at":"2026-10-28T14:03:22,123Z"}', D)
+    with pytest.raises(DecodeError):
+        c.decode(b'{"at":1761660202}', D)
+    assert c.decode(b'{"at":"2026-10-28T14:03:22.123456Z"}', D).at.microsecond == 123456
+    assert c.encode(D(datetime(2026, 10, 28, 14, 3, 22, 120000, tzinfo=UTC))).decode().endswith('.120Z"}')
+    assert c.encode(D(datetime(2026, 10, 28, 14, 3, 22, 1, tzinfo=UTC))).decode().endswith('.000001Z"}')
+    assert c.decode(b'{"b":"AQIDBA=="}', B).b == b"\x01\x02\x03\x04"
+    for bad in (b'{"b":"AQIDBA"}', b'{"b":"AQID BA=="}', b'{"b":"-_-_"}', b'{"b":[1,2,3,4]}'):
+        with pytest.raises(DecodeError):
+            c.decode(bad, B)
