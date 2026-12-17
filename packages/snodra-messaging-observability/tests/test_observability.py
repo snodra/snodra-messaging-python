@@ -5,6 +5,8 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from fakehub import FakeHub, forward
+from helpers import WatchInitial, WatchOrders, WatchUpdate, acknowledged, eventually, new_app
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import (
     Gauge,
@@ -19,7 +21,8 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import SpanKind, StatusCode
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
-from snodra import Gauges, Handling, ProcessorGauges
+from snodra import Gauges, Handling, JsonCodec, ProcessorGauges
+from snodra._hubpb import hub_pb2
 from snodra_observability import SCOPE_NAME, Observability
 
 
@@ -164,6 +167,8 @@ def test_the_handler_span_is_a_child_of_the_incoming_traceparent() -> None:
     span = spans[0]
     assert span.name == "orders.PlaceOrder"
     assert span.kind == SpanKind.SERVER
+    assert span.instrumentation_scope is not None
+    assert span.instrumentation_scope.name == "snodra"
     assert format(span.context.trace_id, "032x") == trace_id
     assert span.parent is not None
     assert format(span.parent.span_id, "016x") == parent_id
@@ -171,6 +176,53 @@ def test_the_handler_span_is_a_child_of_the_incoming_traceparent() -> None:
     child_span_id = format(span.context.span_id, "016x")
     assert headers["traceparent"] == f"00-{trace_id}-{child_span_id}-01"
     assert headers["tracestate"] == "v=1"
+
+
+async def test_subscription_admission_creates_no_span_and_the_handler_span_is_scoped_snodra() -> None:
+    exporter = InMemorySpanExporter()
+    tp = TracerProvider()
+    tp.add_span_processor(SimpleSpanProcessor(exporter))
+    obs = Observability(tracer_provider=tp, meter_provider=MeterProvider())
+    hub = await FakeHub.start()
+    try:
+        app = new_app(hub, telemetry=obs)
+
+        @app.subscription_query_handler(update=WatchUpdate)
+        async def watch(query: WatchOrders) -> WatchInitial:
+            return WatchInitial(query.topic, 0)
+
+        await app.start()
+        try:
+            s = await acknowledged(hub)
+            payload = JsonCodec().encode(WatchOrders("t"))
+            await s.send(
+                forward(
+                    hub_pb2.Request(
+                        id="w#1",
+                        kind=hub_pb2.QUERY,
+                        type="orders.WatchOrders",
+                        payload=payload,
+                        mode=hub_pb2.SUBSCRIPTION,
+                        initial_credit=1,
+                    )
+                )
+            )
+            await eventually(lambda: app.subscriptions_served == 1 and not app._dispatcher._subscription_tasks)
+            assert exporter.get_finished_spans() == (), "subscription admission creates no span"
+            await s.send(
+                forward(hub_pb2.Request(id="w#0", kind=hub_pb2.QUERY, type="orders.WatchOrders", payload=payload))
+            )
+            reply = await s.recv_reply()
+            assert reply.request_id == "w#0"
+            spans = exporter.get_finished_spans()
+            assert len(spans) == 1
+            assert (spans[0].name, spans[0].kind) == ("orders.WatchOrders", SpanKind.SERVER)
+            assert spans[0].instrumentation_scope is not None
+            assert spans[0].instrumentation_scope.name == "snodra"
+        finally:
+            await app.shutdown(timeout=2.0)
+    finally:
+        await hub.stop()
 
 
 def test_a_failed_handling_marks_its_span() -> None:
