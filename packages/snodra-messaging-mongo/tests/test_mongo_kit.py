@@ -1,4 +1,4 @@
-"""The nine level-2 and eight level-3 message-store checks on a MongoDB replica set."""
+"""The nine level-2, nine level-3 and twelve level-4 message-store checks on a MongoDB replica set."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ async def test_the_store_reports_its_name_and_has_the_six_ports(store: MongoStor
     assert store.sagas is store.sagas
 
 
-def test_the_kit_is_the_nine_level_two_checks_and_the_eight_level_three_ones() -> None:
+def test_the_kit_lists_the_nine_level_two_nine_level_three_and_twelve_level_four_checks() -> None:
     assert tuple(check.__name__ for check in MESSAGE_STORE_CHECKS) == (
         "appended_entry_is_claimed_in_created_seq_order",
         "outbox_rejects_a_payload_that_is_not_a_json_object",
