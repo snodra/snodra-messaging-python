@@ -583,9 +583,8 @@ class KafkaEventStore:
         acknowledged it. A blank source, a name no Kafka topic can have, an oversized record or a
         refused authorization is :class:`~snodra.Rejected`; an unknown topic (it may appear later)
         and any other failure is :class:`~snodra.Failed`."""
-        # TODO(spec-gap): SG-18
-        if not event.source.strip():
-            raise Rejected("an event needs a source")
+        if not event.source:
+            raise Invalid("the event has no source")
         if not _valid_topic_name(event.source):
             raise Rejected(f"the topic {event.source!r} cannot exist")
         try:
@@ -608,7 +607,6 @@ class KafkaEventStore:
         topic ``spec.source``. The consumer connects and subscribes before the call returns; the
         group joins in the background, so the first :meth:`~snodra.EventStoreSubscription.next`
         waits for the assignment (an empty one included) instead of ``subscribe`` waiting for it."""
-        # TODO(spec-gap): SG-18
         if not spec.name or not spec.source:
             raise Invalid("a subscription needs a name and a source")
         if not _valid_topic_name(spec.source):
@@ -627,7 +625,6 @@ class KafkaEventStore:
 
     def admin(self, spec: SubscriptionSpec) -> EventStoreAdmin:
         """The reset side of ``spec``: the store declares ``replay``, so it is always there."""
-        # TODO(spec-gap): SG-18
         if not spec.name or not spec.source:
             raise Invalid("a subscription needs a name and a source")
         if not _valid_topic_name(spec.source):

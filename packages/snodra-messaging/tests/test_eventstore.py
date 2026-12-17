@@ -19,7 +19,6 @@ from snodra._eventstore import (
     Latest,
     OutgoingEvent,
     Positions,
-    Rejected,
     ReplayRange,
     Revoked,
     SegmentStatus,
@@ -313,9 +312,9 @@ async def test_a_position_at_the_head_of_a_revoked_segment_is_still_refused() ->
             await second.close()
 
 
-async def test_a_publish_without_a_source_is_rejected() -> None:
+async def test_a_publish_without_a_source_is_invalid() -> None:
     store = MemoryEventStore(segments=1)
-    with pytest.raises(Rejected, match="an event needs a source"):
+    with pytest.raises(Invalid, match="the event has no source"):
         await store.publish(outgoing("event", source=""))
     assert [(replay_range.segment, replay_range.start) for replay_range in await store.admin(SPEC).plan(Latest())] == [
         ("0", "0")
@@ -327,6 +326,8 @@ async def test_a_subscription_without_a_name_or_source_is_invalid() -> None:
     for spec in (SubscriptionSpec("", "orders.events"), SubscriptionSpec("conformance", "")):
         with pytest.raises(Invalid, match="a subscription needs a name and a source"):
             await store.subscribe(spec)
+        with pytest.raises(Invalid, match="a subscription needs a name and a source"):
+            store.admin(spec)
 
 
 async def test_redeliver_of_a_revoked_segment_is_a_no_op() -> None:

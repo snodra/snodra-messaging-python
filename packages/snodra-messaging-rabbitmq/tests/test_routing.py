@@ -131,3 +131,21 @@ def test_config_reads_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     assert config.tls is True
     assert config.tls_ca_file == "/run/secrets/rabbitmq-ca.pem"
     assert config.management_url == "http://one:15672"
+
+
+async def test_an_empty_source_or_name_is_invalid() -> None:
+    from snodra import OutgoingEvent, SubscriptionSpec
+    from snodra_rabbitmq import RabbitMQEventStore
+
+    store = RabbitMQEventStore(RabbitMQConfig(management_url="http://rabbitmq:15672"))
+    with pytest.raises(Invalid, match="the event has no source"):
+        await store.publish(OutgoingEvent(source="", id="e-1", type_name="t.E", key=None, headers={}, payload=b"{}"))
+    for spec in (
+        SubscriptionSpec(name="", source="snodra.events"),
+        SubscriptionSpec(name="orders-service.p", source=""),
+    ):
+        with pytest.raises(Invalid, match="a subscription needs a name and a source"):
+            await store.subscribe(spec)
+        with pytest.raises(Invalid, match="a subscription needs a name and a source"):
+            store.admin(spec)
+    await store.close()

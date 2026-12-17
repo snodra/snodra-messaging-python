@@ -45,7 +45,6 @@ from snodra._eventstore import (
     Latest,
     OutgoingEvent,
     Positions,
-    Rejected,
     ReplayRange,
     ResetTarget,
     Revoked,
@@ -232,9 +231,8 @@ class MemoryEventStore:
 
     async def publish(self, event: OutgoingEvent) -> None:
         """Appends at once: a keyed event to its key's segment, an unkeyed one to the next segment in turn."""
-        # TODO(spec-gap): SG-18
         if not event.source:
-            raise Rejected("an event needs a source")
+            raise Invalid("the event has no source")
         shared = self._shared
         if event.key is None:
             index = shared.spread
@@ -252,7 +250,6 @@ class MemoryEventStore:
 
     async def subscribe(self, spec: SubscriptionSpec) -> EventStoreSubscription:
         """Joins at once as one more instance of ``spec.name``."""
-        # TODO(spec-gap): SG-18
         if not spec.name or not spec.source:
             raise Invalid("a subscription needs a name and a source")
         shared = self._shared
@@ -268,6 +265,8 @@ class MemoryEventStore:
 
     def admin(self, spec: SubscriptionSpec) -> EventStoreAdmin:
         """The reset side of ``spec``: this store declares ``replay``, so it is always there."""
+        if not spec.name or not spec.source:
+            raise Invalid("a subscription needs a name and a source")
         return _MemoryAdmin(self._shared, spec)
 
     # ---- reads for snodra.testing -----------------------------------------------------------------------------------

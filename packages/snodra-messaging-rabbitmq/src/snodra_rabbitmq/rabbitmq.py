@@ -576,9 +576,8 @@ class RabbitMQEventStore:
         :class:`~snodra.Failed`."""
         if self._closed:
             raise Failed("rabbitmq: the event store is closed")
-        # TODO(spec-gap): SG-18
-        if not event.source.strip():
-            raise Rejected("an event needs a source")
+        if not event.source:
+            raise Invalid("the event has no source")
         try:
             event.id.encode("utf-8")
             if event.key is not None:
@@ -642,7 +641,6 @@ class RabbitMQEventStore:
     async def subscribe(self, spec: SubscriptionSpec) -> EventStoreSubscription:
         """Joins ``spec`` as one more instance of its subscription. The source must exist: it is
         the infrastructure's, and this add-on never creates streams."""
-        # TODO(spec-gap): SG-18
         if not spec.name or not spec.source:
             raise Invalid("a subscription needs a name and a source")
         if self._closed:
@@ -666,7 +664,6 @@ class RabbitMQEventStore:
 
     def admin(self, spec: SubscriptionSpec) -> EventStoreAdmin:
         """The reset side of ``spec``; :class:`~snodra.Unsupported` without the management API."""
-        # TODO(spec-gap): SG-18
         if not spec.name or not spec.source:
             raise Invalid("a subscription needs a name and a source")
         if self._management is None:

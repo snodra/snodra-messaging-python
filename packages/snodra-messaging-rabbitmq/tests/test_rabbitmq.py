@@ -22,6 +22,7 @@ from snodra import (
     Earliest,
     EventHeaders,
     Failed,
+    Invalid,
     Latest,
     MemoryStore,
     OutgoingEvent,
@@ -315,7 +316,7 @@ async def test_a_blank_source_is_rejected_and_a_missing_stream_fails(
     create_source: CreateSource, make_store: MakeStore
 ) -> None:
     store = make_store()
-    with pytest.raises(Rejected):
+    with pytest.raises(Invalid, match="the event has no source"):
         await store.publish(event("", "key"))
     with pytest.raises(Failed):
         await store.publish(event(f"missing.{uuid.uuid4().hex}", "key"))

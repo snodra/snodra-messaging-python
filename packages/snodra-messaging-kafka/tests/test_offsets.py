@@ -228,3 +228,19 @@ def _event(id_: str, *, source: str = "snodra.events") -> OutgoingEvent:
         headers={EventHeaders.ID: id_, EventHeaders.TYPE: "orders.Placed"},
         payload=b"{}",
     )
+
+
+async def test_an_empty_source_or_name_is_invalid() -> None:
+    from snodra import SubscriptionSpec
+
+    store = KafkaEventStore(KafkaConfig())
+    with pytest.raises(Invalid, match="the event has no source"):
+        await store.publish(OutgoingEvent(source="", id="e-1", type_name="t.E", key=None, headers={}, payload=b"{}"))
+    for spec in (
+        SubscriptionSpec(name="", source="snodra.events"),
+        SubscriptionSpec(name="orders-service.p", source=""),
+    ):
+        with pytest.raises(Invalid, match="a subscription needs a name and a source"):
+            await store.subscribe(spec)
+        with pytest.raises(Invalid, match="a subscription needs a name and a source"):
+            store.admin(spec)
