@@ -38,7 +38,7 @@ log = logging.getLogger(__name__)
 NO_INITIAL_GUARD = "no initial result within the local guard"
 """Why the local guard of a subscription that waited too long for its initial result cancels it."""
 
-_UNEXPECTED = "unexpected answer to a subscription to {type}"
+_UNEXPECTED = "Unexpected answer to subscription query {type}"
 
 
 class Subscription[I, U]:
@@ -149,8 +149,7 @@ class Subscription[I, U]:
         if kind == "end":
             if message.end.HasField("error"):
                 raise error_from_wire(message.end.error, self._type, subscription=True)
-            # TODO(spec-gap): SG-12
-            raise HubError(ErrorCode.INVALID_REQUEST, f"subscription {self._type} ended before its initial result")
+            raise HubError(ErrorCode.INVALID_REQUEST, _UNEXPECTED.format(type=self._type))
         if kind != "part":
             raise HubError(ErrorCode.INVALID_REQUEST, _UNEXPECTED.format(type=self._type))
         part = message.part

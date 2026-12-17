@@ -150,6 +150,23 @@ async def test_a_failed_initial_result_fails_the_enter(hub: FakeHub) -> None:
     assert not app._sender.pending
 
 
+async def test_a_clean_end_before_the_initial_result_names_the_invalid_answer(hub: FakeHub) -> None:
+    app = new_app(hub)
+    await app.start()
+    s = await acknowledged(hub)
+    call = asyncio.create_task(_collect(app))
+    r = await s.recv_request()
+    await s.send(_end(r.id, 0))
+    with pytest.raises(HubError) as raised:
+        await call
+    assert (raised.value.code, raised.value.message) == (
+        ErrorCode.INVALID_REQUEST,
+        "Unexpected answer to subscription query orders.WatchOrders",
+    )
+    await s.nothing(0.2, "cancel")  # the subscription never opened: nothing to cancel
+    assert not app._sender.pending
+
+
 async def test_leaving_the_subscription_block_early_cancels(hub: FakeHub) -> None:
     app = new_app(hub)
     await app.start()
