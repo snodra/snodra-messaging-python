@@ -264,6 +264,10 @@ class EventRegistry:
         """The reset handlers of ``processor``, in registration order."""
         return tuple(self._resets.get(processor, ()))
 
+    def reset_processors(self) -> list[str]:
+        """Every processor with a reset handler, in first-registration order."""
+        return list(self._resets)
+
     def handlers(self, processor: str, type_: str) -> tuple[EventHandler, ...]:
         """The handlers of ``type_`` in ``processor``, in registration order."""
         return tuple(self._handlers.get(processor, {}).get(type_, ()))

@@ -1335,3 +1335,55 @@ async def test_a_lease_that_passes_during_an_execute_keeps_the_consumer_out(hub:
     assert isinstance(await processors.reset.finish("default", "op-1"), ResetOk)
     await _handle_until(handled, 2)
     assert handled == ["o-1", "o-2"]
+
+
+async def test_an_orphan_reset_handler_fails_the_startup(hub: FakeHub) -> None:
+    import pytest
+    from snodra import ConfigurationError
+
+    app = new_app(hub, store=MemoryStore(), event_store=MemoryEventStore())
+
+    @app.reset_handler("mail")
+    async def clear_mail() -> None:
+        pass
+
+    with pytest.raises(ConfigurationError) as raised:
+        await app.start()
+    text = str(raised.value)
+    assert "'mail'" in text
+    assert "clear_mail" in text
+    assert "no event handler" in text
+
+    default_app = new_app(hub, store=MemoryStore(), event_store=MemoryEventStore())
+
+    @default_app.reset_handler
+    async def clear_default() -> None:
+        pass
+
+    with pytest.raises(ConfigurationError) as raised:
+        await default_app.start()
+    assert "'default'" in str(raised.value)
+    assert "clear_default" in str(raised.value)
+    assert "no event handler and no saga" in str(raised.value)
+
+
+async def test_a_default_reset_handler_beside_a_saga_starts_without_an_event_handler(hub: FakeHub) -> None:
+    from snodra import SagaContext, saga_start
+
+    app = new_app(hub, store=MemoryStore(), event_store=MemoryEventStore())
+
+    class ShipmentSaga:
+        order_id: str | None = None
+
+        @saga_start("order_id")
+        async def on(self, event: OrderPlaced, ctx: SagaContext) -> None:
+            self.order_id = event.order_id
+
+    app.saga("shipment")(ShipmentSaga)
+
+    @app.reset_handler
+    async def clear_default() -> None:
+        pass
+
+    await app.start()
+    await app.shutdown()

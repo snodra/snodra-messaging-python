@@ -24,6 +24,7 @@ from snodra._dispatch import Dispatcher
 from snodra._durations import duration_text
 from snodra._errors import ConfigurationError, NotRunHere, RegistrationClosed, SnodraError
 from snodra._events import (
+    DEFAULT_PROCESSOR,
     PUBLISH_NEEDS_EVENT_STORE,
     PUBLISH_NEEDS_STORE,
     EventRegistry,
@@ -967,7 +968,8 @@ class App:
             log.error("the message store's background work failed", exc_info=True)
 
     def _check_event_startup(self) -> None:
-        """Refuses event handlers without the stores they need, naming the missing add-on.
+        """Refuses event handlers without the stores they need, naming the missing add-on, and a reset handler whose
+        processor runs nothing.
 
         A service that only publishes is not visible here (the app cannot know that it publishes): its first
         :meth:`EventBus.publish` fails naming the missing add-on. Commands, queries and subscription queries need
@@ -975,6 +977,15 @@ class App:
         """
         processors = self._events.processors()
         definitions = self._sagas.definitions()
+        for processor in self._events.reset_processors():
+            if processor in processors or (processor == DEFAULT_PROCESSOR and definitions):
+                continue
+            labels = ", ".join(handler.label for handler in self._events.reset_handlers(processor))
+            where = "no event handler and no saga" if processor == DEFAULT_PROCESSOR else "no event handler"
+            raise ConfigurationError(
+                f"reset handler {labels} belongs to processor '{processor}', which has {where} in this service: "
+                "it would never run. Register an event handler of that processor (or a saga for default), or remove it"
+            )
         if not processors and not definitions:
             return
         if processors:
