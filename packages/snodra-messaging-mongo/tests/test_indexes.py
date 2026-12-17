@@ -93,14 +93,28 @@ async def test_check_schema_fails_on_an_empty_database(server: Any, make_config:
 
 
 async def test_check_schema_fails_on_another_retention(server: Any, make_config: Any) -> None:
-    """Every instance sharing a database needs the same retentions: a TTL that differs is a schema failure."""
+    """Every instance sharing a database needs the same retentions: a TTL that differs is a schema failure naming
+    the retention variable, the index and collection, and both TTLs in the shared duration form."""
     first = MongoStore(make_config())
     second = MongoStore(make_config(outbox_retention=3_600.0))
     try:
         await first.init_schema()
         await first.check_schema()
-        with pytest.raises(MessageStoreFailed, match="retentions"):
+        with pytest.raises(MessageStoreFailed, match="retentions") as raised:
             await second.check_schema()
+        text = str(raised.value)
+        assert "SNODRA_OUTBOX_RETENTION_MS" in text
+        assert "index 'sentAt_ttl' on 'outbox'" in text
+        assert "1h (expireAfterSeconds 3600)" in text
+        assert "7d (expireAfterSeconds 604800)" in text
+        await first.database["outbox"].drop_index("sentAt_ttl")
+        await first.database["outbox"].create_index([("sentAt", 1)], name="sentAt_ttl")
+        with pytest.raises(MessageStoreFailed, match="retentions") as missing:
+            await second.check_schema()
+        absent = str(missing.value)
+        assert "SNODRA_OUTBOX_RETENTION_MS" in absent
+        assert "has no TTL" in absent
+        assert "1h (expireAfterSeconds 3600)" in absent
     finally:
         await first.close()
         await second.close()

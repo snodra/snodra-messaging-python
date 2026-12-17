@@ -1,5 +1,5 @@
-"""The message-store conformance kit: the nine level-2 and eight level-3 checks on the memory store, its lists and its
-imports."""
+"""The message-store conformance kit: the nine level-2, nine level-3 and twelve level-4 checks on the memory store,
+its lists and its imports."""
 
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ from snodra.testing.store import _checks_for
 
 KIT = Path(__file__).resolve().parents[1] / "src" / "snodra" / "testing"
 
-# The reference kit's ids are authoritative: these literals copy the nine level-2 and eight level-3 message-store
+# The reference kit's ids are authoritative: these literals copy the nine level-2 and nine level-3 message-store
 # checks, in order, from `src/store/conformance.rs`. The Rust list places `delete_markers_removes_only_the_range`
 # among the level-2 checks; `RUST_STORE_CHECKS` is the order the reference runs them in.
 RUST_STORE_L2_CHECKS = (
@@ -56,6 +56,7 @@ RUST_STORE_L2_CHECKS = (
 RUST_STORE_L3_CHECKS = (
     "delete_markers_removes_only_the_range",
     "dead_letters_sequence_per_key",
+    "an_expired_dead_letter_does_not_block_its_key",
     "dead_letter_parked_inside_rolled_back_transaction_is_kept",
     "dead_letter_deleted_in_a_transaction_goes_with_it",
     "control_lock_is_exclusive_until_lease_expires",
@@ -70,6 +71,7 @@ RUST_STORE_L4_CHECKS = (
     "two_transactions_starting_one_saga_key_leave_one_live_saga",
     "two_transactions_updating_one_saga_version_commit_once",
     "saga_dispatch_store_refuses_an_event_the_outbox_would_refuse",
+    "an_empty_claim_owner_is_refused",
     "due_deadline_is_claimed_once_until_its_lease_passes",
     "an_empty_deadline_correlation_id_reads_as_absent",
     "two_schedulers_claim_each_due_deadline_once",
@@ -322,12 +324,12 @@ def test_the_checked_in_store_check_list_is_the_reference_list() -> None:
     assert listed == list(RUST_STORE_CHECKS)
     assert [check.__name__ for check in MESSAGE_STORE_CHECKS] == list(RUST_STORE_L2_CHECKS)
     assert [check.__name__ for check in MESSAGE_STORE_L3_CHECKS] == list(RUST_STORE_L3_CHECKS)
-    assert [check.__name__ for check in _checks_for(3)] == list(RUST_STORE_CHECKS[:17])
+    assert [check.__name__ for check in _checks_for(3)] == list(RUST_STORE_CHECKS[:18])
     assert [check.__name__ for check in _checks_for(4)] == list(RUST_STORE_CHECKS)
     assert [check.__name__ for check in MESSAGE_STORE_L4_CHECKS] == list(RUST_STORE_L4_CHECKS)
     assert len(MESSAGE_STORE_CHECKS) == 9
-    assert len(MESSAGE_STORE_L3_CHECKS) == 8
-    assert len(MESSAGE_STORE_L4_CHECKS) == 11
+    assert len(MESSAGE_STORE_L3_CHECKS) == 9
+    assert len(MESSAGE_STORE_L4_CHECKS) == 12
 
 
 async def test_the_event_store_kit_records_its_marker_through_the_memory_store() -> None:

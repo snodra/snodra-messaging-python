@@ -658,16 +658,23 @@ class _DeadLetters:
         return self._store._data.dead.rows
 
     def _current(self, letter: str, tx: _MemoryTx | None) -> DeadLetter | None:
-        """The letter as ``tx`` sees it (a delete in its overlay counts as gone)."""
+        """The letter as ``tx`` sees it (a delete in its overlay counts as gone; an expired letter is gone)."""
         if tx is None:
-            return self._rows().get(letter)
-        write = tx.dead.writes.get(letter)
-        if write is not None:
-            return write.value
-        return self._rows().get(letter)
+            row: DeadLetter | None = self._rows().get(letter)
+        else:
+            write = tx.dead.writes.get(letter)
+            row = write.value if write is not None else self._rows().get(letter)
+        if row is None or row.expire_at_ms <= self._store.now():
+            return None
+        return row
+
+    def _alive(self) -> list[DeadLetter]:
+        now = self._store.now()
+        return [row for row in self._rows().values() if row.expire_at_ms > now]
 
     async def park(self, letter: DeadLetter) -> Parked:
-        if letter.id in self._rows():
+        existing = self._rows().get(letter.id)
+        if existing is not None and existing.expire_at_ms > self._store.now():
             return Parked.ALREADY
         self._store._write("dead", self._store._data.dead, None, None, letter.id, _copy_letter(letter))
         return Parked.NEW
@@ -675,7 +682,7 @@ class _DeadLetters:
     async def head(self, processor: str, key: str) -> str | None:
         candidates = [
             row
-            for row in self._rows().values()
+            for row in self._alive()
             if row.processor == processor and row.key == key and row.reason is not DeadLetterReason.INVALID
         ]
         if not candidates:
@@ -686,7 +693,7 @@ class _DeadLetters:
         here = _position_key(position)
         candidates = [
             row
-            for row in self._rows().values()
+            for row in self._alive()
             if row.processor == processor
             and row.key == key
             and row.reason is not DeadLetterReason.INVALID
@@ -700,7 +707,7 @@ class _DeadLetters:
         wanted = set(segments)
         return {
             row.key
-            for row in self._rows().values()
+            for row in self._alive()
             if row.processor == processor
             and row.source == source
             and row.segment in wanted
@@ -709,18 +716,18 @@ class _DeadLetters:
         }
 
     async def get(self, letter: str) -> DeadLetter | None:
-        row = self._rows().get(letter)
+        row = self._current(letter, None)
         return None if row is None else _copy_letter(row)
 
     async def list(self, processor: str | None = None, limit: int | None = None) -> builtins.list[DeadLetter]:
-        rows = [row for row in self._rows().values() if processor is None or row.processor == processor]
+        rows = [row for row in self._alive() if processor is None or row.processor == processor]
         rows.sort(key=lambda row: (row.parked_at_ms, row.id))
         if limit is not None:
             rows = rows[: max(0, limit)]
         return [_copy_letter(row) for row in rows]
 
     async def summaries(self, processor: str) -> builtins.list[DeadLetterSummary]:
-        rows = [row for row in self._rows().values() if row.processor == processor]
+        rows = [row for row in self._alive() if row.processor == processor]
         rows.sort(key=lambda row: (_position_key(row.position), row.id))
         return [
             DeadLetterSummary(
@@ -734,10 +741,10 @@ class _DeadLetters:
         ]
 
     async def count(self, processor: str | None = None) -> int:
-        return sum(1 for row in self._rows().values() if processor is None or row.processor == processor)
+        return sum(1 for row in self._alive() if processor is None or row.processor == processor)
 
     async def delete(self, letter: str) -> bool:
-        if letter not in self._rows():
+        if self._current(letter, None) is None:
             return False
         self._store._write("dead", self._store._data.dead, None, None, letter, None)
         return True
@@ -750,7 +757,7 @@ class _DeadLetters:
         return True
 
     async def record_failure(self, letter: str, error: DeadLetterError, now_ms: int) -> bool:
-        row = self._rows().get(letter)
+        row = self._current(letter, None)
         if row is None:
             return False
         self._store._write(
@@ -1188,6 +1195,8 @@ class _Dispatch:
             )
 
     async def claim_lease(self, saga_id: str, owner: str, now_ms: int, until_ms: int) -> bool:
+        if not owner:
+            raise InvalidMessage("the in-memory message store needs a non-empty claim owner")
         current = self._store._data.leases.rows.get(saga_id)
         if current is not None and current.until_ms >= now_ms:
             return False
@@ -1195,6 +1204,8 @@ class _Dispatch:
         return True
 
     async def renew_lease(self, saga_id: str, owner: str, until_ms: int) -> bool:
+        if not owner:
+            raise InvalidMessage("the in-memory message store needs a non-empty claim owner")
         current = self._store._data.leases.rows.get(saga_id)
         if current is None or current.owner != owner:
             return False
@@ -1202,6 +1213,8 @@ class _Dispatch:
         return True
 
     async def release_lease(self, saga_id: str, owner: str) -> None:
+        if not owner:
+            raise InvalidMessage("the in-memory message store needs a non-empty claim owner")
         current = self._store._data.leases.rows.get(saga_id)
         if current is not None and current.owner == owner:
             self._store._write("lease", self._store._data.leases, None, None, saga_id, None)
@@ -1280,6 +1293,8 @@ class _Deadlines:
         return True
 
     async def claim_due(self, owner: str, now_ms: int, claimed_until_ms: int) -> DeadlineDocument | None:
+        if not owner:
+            raise InvalidMessage("the in-memory message store needs a non-empty claim owner")
         due = [
             deadline
             for deadline in self._store._data.deadlines.rows.values()

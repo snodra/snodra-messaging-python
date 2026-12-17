@@ -278,6 +278,50 @@ async def test_the_background_purge_removes_what_the_retention_lets_go(
         await store.close()
 
 
+async def test_the_purge_condition_is_repeated_after_the_batch_select(store: SqlStore, monkeypatch: Any) -> None:
+    """On PostgreSQL the DELETE repeats its condition outside the LIMIT subquery: a row another transaction
+    changed after the batch read is kept; MySQL deletes in one statement with LIMIT."""
+    entry = _entry()
+    await store.outbox.append_now(entry)
+    assert len(await store.outbox.claim("relay", 60.0, 1)) == 1
+    await store.outbox.mark_sent([entry.id])
+    bound = store._now() + 10_000
+    queries: list[tuple[str, tuple[Any, ...]]] = []
+    original = store._exec
+    raced = False
+
+    async def racing(conn: Any, query: str, args: tuple[Any, ...] = ()) -> int:
+        nonlocal raced
+        if not query.startswith("DELETE FROM snodra_outbox"):
+            return await original(conn, query, args)
+        queries.append((query, tuple(args)))
+        if not raced:
+            raced = True
+            async with store._own() as other:
+                updated = await original(
+                    other,
+                    "UPDATE snodra_outbox SET sent_at = ? WHERE id = ?",
+                    (store._time(store._now() + 60_000), entry.id),
+                )
+            assert updated == 1
+        return await original(conn, query, args)
+
+    monkeypatch.setattr(store, "_exec", racing)
+    assert await store._purge_table("snodra_outbox", "id", "sent_at < ?", bound) == 0
+    assert len(queries) == 1
+    query, args = queries[0]
+    if store._driver == "postgresql":
+        assert query.count("sent_at < ?") == 2, query
+        assert len(args) == 2
+    else:
+        assert "LIMIT 1000" in query
+        assert len(args) == 1
+    monkeypatch.setattr(store, "_exec", original)
+    async with store._read() as conn:
+        rows = await store._fetchval(conn, "SELECT COUNT(*) AS n FROM snodra_outbox")
+    assert int(rows or 0) == 1, "the row that stopped matching was not deleted"
+
+
 async def test_a_foreign_transaction_is_refused(store: SqlStore) -> None:
     with pytest.raises(MessageStoreFailed, match="another message store's transaction"):
         await store.outbox.append(_entry(), tx=Tx(object()))

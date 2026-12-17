@@ -662,6 +662,20 @@ async def test_a_foreign_bound_transaction_is_refused_by_the_context(store: Mong
         unbind_transaction(token)
 
 
+async def test_another_stores_session_is_refused(store: MongoStore, make_config: Any) -> None:
+    """A bound session of another MongoDB store's client is refused, never written through on this store."""
+    other = MongoStore(make_config(database=f"{store.database.name}_session"))
+    their = await other.begin()
+    try:
+        session = other.session(their)
+        with pytest.raises(MessageStoreFailed, match="another message store's session"):
+            async with store.transaction(session=session):
+                pass
+    finally:
+        await other.rollback(their)
+        await other.close()
+
+
 async def test_an_empty_claim_owner_is_refused(store: MongoStore) -> None:
     """SG-31: an empty owner matches ``owner: null``, so it cannot be told apart from nobody."""
     with pytest.raises(InvalidMessage, match="non-empty claim owner"):

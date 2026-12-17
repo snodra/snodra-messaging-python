@@ -753,15 +753,20 @@ class SqlStore:
 
     async def _purge_table(self, table: str, key: str, condition: str, bound: int) -> int:
         if self._driver == DIALECT_POSTGRESQL:
+            # PostgreSQL has no DELETE ... LIMIT: the condition is repeated outside the batch subquery, so a row
+            # another transaction changed since the subquery read it is not deleted.
             query = (
-                f"DELETE FROM {table} WHERE {key} IN (SELECT {key} FROM {table} WHERE {condition} LIMIT {PURGE_BATCH})"
+                f"DELETE FROM {table} WHERE {condition} AND "
+                f"{key} IN (SELECT {key} FROM {table} WHERE {condition} LIMIT {PURGE_BATCH})"
             )
+            args: tuple[Any, ...] = (self._time(bound), self._time(bound))
         else:
             query = f"DELETE FROM {table} WHERE {condition} LIMIT {PURGE_BATCH}"
+            args = (self._time(bound),)
         total = 0
         while True:
             async with self._own() as conn:
-                affected = await self._exec(conn, query, (self._time(bound),))
+                affected = await self._exec(conn, query, args)
             total += affected
             if affected < PURGE_BATCH:
                 return total
@@ -2267,6 +2272,8 @@ class _SqlDispatch:
             )
 
     async def claim_lease(self, saga_id: str, owner: str, now_ms: int, until_ms: int) -> bool:
+        if not owner:
+            raise InvalidMessage("the SQL message store needs a non-empty claim owner")
         _check_text("a saga id", saga_id, MAX_ID)
         store = self._store
         try:
@@ -2301,6 +2308,8 @@ class _SqlDispatch:
             raise
 
     async def renew_lease(self, saga_id: str, owner: str, until_ms: int) -> bool:
+        if not owner:
+            raise InvalidMessage("the SQL message store needs a non-empty claim owner")
         store = self._store
         async with store._own() as conn:
             affected = await store._exec(
@@ -2311,6 +2320,8 @@ class _SqlDispatch:
         return affected == 1
 
     async def release_lease(self, saga_id: str, owner: str) -> None:
+        if not owner:
+            raise InvalidMessage("the SQL message store needs a non-empty claim owner")
         store = self._store
         async with store._own() as conn:
             await store._exec(
@@ -2429,6 +2440,8 @@ class _SqlDeadlines:
         return affected == 1
 
     async def claim_due(self, owner: str, now_ms: int, claimed_until_ms: int) -> DeadlineDocument | None:
+        if not owner:
+            raise InvalidMessage("the SQL message store needs a non-empty claim owner")
         store = self._store
         async with store._own() as conn:
             row = await store._fetchone(

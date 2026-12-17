@@ -283,6 +283,10 @@ class _MongoBoundScope(AbstractAsyncContextManager[Tx]):
         self._joined = False
 
     async def __aenter__(self) -> Tx:
+        if getattr(self._session, "client", self._store._client) is not self._store._client:
+            raise MessageStoreFailed(
+                "the MongoDB message store was given another message store's session; bind a session of its client"
+            )
         current = current_transaction()
         if (
             current is not None
@@ -580,12 +584,24 @@ class MongoStore:
                 OUTBOX_COLLECTION,
                 (
                     _Index("sentAt_1_createdAt_1_seq_1", (("sentAt", 1), ("createdAt", 1), ("seq", 1))),
-                    _Index("sentAt_ttl", (("sentAt", 1),), ttl=_ttl_seconds(config.outbox_retention)),
+                    _Index(
+                        "sentAt_ttl",
+                        (("sentAt", 1),),
+                        ttl=_ttl_seconds(config.outbox_retention),
+                        retention="SNODRA_OUTBOX_RETENTION_MS",
+                    ),
                 ),
             ),
             (
                 PROCESSED_COLLECTION,
-                (_Index("processedAt_ttl", (("processedAt", 1),), ttl=_ttl_seconds(config.idempotency_retention)),),
+                (
+                    _Index(
+                        "processedAt_ttl",
+                        (("processedAt", 1),),
+                        ttl=_ttl_seconds(config.idempotency_retention),
+                        retention="SNODRA_IDEMPOTENCY_RETENTION_MS",
+                    ),
+                ),
             ),
             (
                 EXTERNAL_COLLECTION,
@@ -594,6 +610,7 @@ class MongoStore:
                         "updatedAt_ttl",
                         (("updatedAt", 1),),
                         ttl=_ttl_seconds(config.external_calls_retention),
+                        retention="SNODRA_EXTERNAL_CALLS_RETENTION_MS",
                     ),
                 ),
             ),
@@ -625,7 +642,12 @@ class MongoStore:
                         unique=True,
                         partial={"ended": False, "startKey": {"$exists": True}},
                     ),
-                    _Index("endedAt_ttl", (("endedAt", 1),), ttl=_ttl_seconds(config.sagas_ended_retention)),
+                    _Index(
+                        "endedAt_ttl",
+                        (("endedAt", 1),),
+                        ttl=_ttl_seconds(config.sagas_ended_retention),
+                        retention="SNODRA_SAGAS_ENDED_RETENTION_MS",
+                    ),
                 ),
             ),
             (
@@ -640,8 +662,14 @@ class MongoStore:
                         "dispatchedAt_ttl",
                         (("dispatchedAt", 1),),
                         ttl=_ttl_seconds(config.sagas_dispatch_retention),
+                        retention="SNODRA_SAGAS_DISPATCH_RETENTION_MS",
                     ),
-                    _Index("failedAt_ttl", (("failedAt", 1),), ttl=_ttl_seconds(config.sagas_failed_retention)),
+                    _Index(
+                        "failedAt_ttl",
+                        (("failedAt", 1),),
+                        ttl=_ttl_seconds(config.sagas_failed_retention),
+                        retention="SNODRA_SAGAS_FAILED_RETENTION_MS",
+                    ),
                     _Index(
                         "noticePending_noticeNextAt",
                         (("noticeNextAt", 1),),
@@ -662,6 +690,7 @@ class MongoStore:
                         "finishedAt_ttl",
                         (("finishedAt", 1),),
                         ttl=_ttl_seconds(config.deadlines_retention),
+                        retention="SNODRA_DEADLINES_RETENTION_MS",
                     ),
                 ),
             ),
@@ -669,7 +698,12 @@ class MongoStore:
                 SAGA_FAILURES_COLLECTION,
                 (
                     _Index("sagaType_1_lastFailedAt_1", (("sagaType", 1), ("lastFailedAt", 1))),
-                    _Index("lastFailedAt_ttl", (("lastFailedAt", 1),), ttl=_ttl_seconds(config.sagas_failed_retention)),
+                    _Index(
+                        "lastFailedAt_ttl",
+                        (("lastFailedAt", 1),),
+                        ttl=_ttl_seconds(config.sagas_failed_retention),
+                        retention="SNODRA_SAGAS_FAILED_RETENTION_MS",
+                    ),
                 ),
             ),
         )
@@ -677,13 +711,14 @@ class MongoStore:
 
 @dataclass(frozen=True, slots=True)
 class _Index:
-    """One index of the layout: its name, ascending keys and options."""
+    """One index of the layout: its name, ascending keys and options; for a retention TTL, the setting's name."""
 
     name: str
     keys: tuple[tuple[str, int], ...]
     ttl: int | None = None
     unique: bool = False
     partial: Mapping[str, object] | None = None
+    retention: str | None = None
 
 
 # TODO(spec-gap): SG-35
@@ -713,6 +748,18 @@ def _check_index_options(collection: str, index: _Index, actual: Mapping[str, An
     if index.ttl is None and present_ttl is not None:
         raise MessageStoreFailed(f"{where} has a TTL, not none: drop it and call init_schema()")
     if index.ttl is not None and (present_ttl is None or int(present_ttl) != index.ttl):
+        wanted = f"{duration_text_ms(index.ttl * 1000)} (expireAfterSeconds {index.ttl})"
+        if index.retention is not None:
+            if present_ttl is None:
+                raise MessageStoreFailed(
+                    f"{where} has no TTL, not {wanted}, set by {index.retention}: every instance sharing a database "
+                    "needs the same retentions (drop the index and call init_schema())"
+                )
+            raise MessageStoreFailed(
+                f"{where} has the TTL {duration_text_ms(int(present_ttl) * 1000)} (expireAfterSeconds "
+                f"{present_ttl}), not {wanted}, set by {index.retention}: every instance sharing a database needs the "
+                "same retentions"
+            )
         raise MessageStoreFailed(
             f"{where} has the TTL {present_ttl}, not {index.ttl}: every instance sharing a database needs the same "
             "retentions"
@@ -1090,8 +1137,15 @@ class _MongoDeadLetters:
     def _collection(self) -> AsyncCollection[Any]:
         return self._store.database[DEAD_LETTERS_COLLECTION]
 
+    def _live(self) -> dict[str, Any]:
+        """A letter whose expireAt is at or before now is gone (MongoDB's TTL monitor may not have removed it yet)."""
+        return {"expireAt": {"$gt": _datetime(self._store._now())}}
+
     async def park(self, letter: DeadLetter) -> Parked:
+        now = _datetime(self._store._now())
         try:
+            # An expired letter of the same id is gone: its id is free again.
+            await self._collection.delete_one({"_id": letter.id, "expireAt": {"$lte": now}})
             await self._collection.insert_one(_dead_letter_document(letter))
         except DuplicateKeyError:
             return Parked.ALREADY
@@ -1106,6 +1160,7 @@ class _MongoDeadLetters:
                     "processor": processor,
                     "key": key,
                     "reason": {"$ne": DeadLetterReason.INVALID.value},
+                    **self._live(),
                 },
                 sort=[("offset", 1), ("_id", 1)],
                 projection={"_id": 1},
@@ -1122,6 +1177,7 @@ class _MongoDeadLetters:
                     "key": key,
                     "reason": {"$ne": DeadLetterReason.INVALID.value},
                     "offset": {"$lt": _position_value(position)},
+                    **self._live(),
                 },
                 sort=[("offset", 1), ("_id", 1)],
                 projection={"_id": 1},
@@ -1139,6 +1195,7 @@ class _MongoDeadLetters:
             "partition": {"$in": [_segment_value(segment) for segment in segments]},
             "reason": {"$ne": DeadLetterReason.INVALID.value},
             "key": {"$exists": True, "$ne": None},
+            **self._live(),
         }
         try:
             documents = await self._collection.find(query, projection={"key": 1}).to_list(length=None)
@@ -1148,7 +1205,7 @@ class _MongoDeadLetters:
 
     async def get(self, letter: str) -> DeadLetter | None:
         try:
-            document = await self._collection.find_one({"_id": letter})
+            document = await self._collection.find_one({"_id": letter, **self._live()})
         except Exception as error:
             raise _failure(error) from error
         return None if document is None else _dead_letter_from_document(document)
@@ -1156,7 +1213,9 @@ class _MongoDeadLetters:
     async def list(self, processor: str | None = None, limit: int | None = None) -> builtins.list[DeadLetter]:
         if limit is not None and int(limit) <= 0:
             return []
-        query: dict[str, Any] = {} if processor is None else {"processor": processor}
+        query: dict[str, Any] = self._live()
+        if processor is not None:
+            query["processor"] = processor
         try:
             found = self._collection.find(query, sort=[("parkedAt", 1), ("_id", 1)])
             if limit is not None:
@@ -1169,7 +1228,7 @@ class _MongoDeadLetters:
     async def summaries(self, processor: str) -> builtins.list[DeadLetterSummary]:
         try:
             documents = await self._collection.find(
-                {"processor": processor},
+                {"processor": processor, **self._live()},
                 projection={"key": 1, "offset": 1, "reason": 1, "parkedAt": 1},
                 sort=[("offset", 1), ("_id", 1)],
             ).to_list(length=None)
@@ -1187,7 +1246,9 @@ class _MongoDeadLetters:
         ]
 
     async def count(self, processor: str | None = None) -> int:
-        query: dict[str, Any] = {} if processor is None else {"processor": processor}
+        query: dict[str, Any] = self._live()
+        if processor is not None:
+            query["processor"] = processor
         try:
             return int(await self._collection.count_documents(query))
         except Exception as error:
@@ -1195,7 +1256,7 @@ class _MongoDeadLetters:
 
     async def delete(self, letter: str) -> bool:
         try:
-            result = await self._collection.delete_one({"_id": letter})
+            result = await self._collection.delete_one({"_id": letter, **self._live()})
         except Exception as error:
             raise _failure(error) from error
         return int(result.deleted_count) > 0
@@ -1203,7 +1264,7 @@ class _MongoDeadLetters:
     async def delete_in(self, letter: str, *, tx: Tx | None = None) -> bool:
         session = self._store._session(tx)
         try:
-            result = await self._collection.delete_one({"_id": letter}, session=session)
+            result = await self._collection.delete_one({"_id": letter, **self._live()}, session=session)
         except Exception as error:
             raise _failure(error) from error
         return int(result.deleted_count) > 0
@@ -1211,7 +1272,7 @@ class _MongoDeadLetters:
     async def record_failure(self, letter: str, error: DeadLetterError, now_ms: int) -> bool:
         try:
             result = await self._collection.update_one(
-                {"_id": letter},
+                {"_id": letter, **self._live()},
                 {
                     "$inc": {"attempts": 1},
                     "$set": {
@@ -1921,6 +1982,8 @@ class _MongoDispatch:
             raise _failure(error) from error
 
     async def claim_lease(self, saga_id: str, owner: str, now_ms: int, until_ms: int) -> bool:
+        if not owner:
+            raise InvalidMessage("the MongoDB message store needs a non-empty claim owner")
         try:
             await self._leases.update_one(
                 {"_id": saga_id, "until": {"$lt": _datetime(now_ms)}},
@@ -1934,6 +1997,8 @@ class _MongoDispatch:
         return True
 
     async def renew_lease(self, saga_id: str, owner: str, until_ms: int) -> bool:
+        if not owner:
+            raise InvalidMessage("the MongoDB message store needs a non-empty claim owner")
         try:
             result = await self._leases.update_one(
                 {"_id": saga_id, "owner": owner},
@@ -1944,6 +2009,8 @@ class _MongoDispatch:
         return int(result.matched_count) == 1
 
     async def release_lease(self, saga_id: str, owner: str) -> None:
+        if not owner:
+            raise InvalidMessage("the MongoDB message store needs a non-empty claim owner")
         try:
             await self._leases.delete_one({"_id": saga_id, "owner": owner})
         except Exception as error:
@@ -2079,6 +2146,8 @@ class _MongoDeadlines:
         return int(result.modified_count) == 1
 
     async def claim_due(self, owner: str, now_ms: int, claimed_until_ms: int) -> DeadlineDocument | None:
+        if not owner:
+            raise InvalidMessage("the MongoDB message store needs a non-empty claim owner")
         at = _datetime(now_ms)
         try:
             document = await self._collection.find_one_and_update(

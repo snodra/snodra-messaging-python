@@ -1,4 +1,4 @@
-"""The message-store conformance kit: the nine level-2, eight level-3 and eleven level-4 store checks, each named as
+"""The message-store conformance kit: the nine level-2, nine level-3 and twelve level-4 store checks, each named as
 in the reference kit.
 
 An add-on's own test hands the kit a factory over a store whose schema is ready and which holds nothing::
@@ -12,12 +12,12 @@ An add-on's own test hands the kit a factory over a store whose schema is ready 
   processors and keys of its own. The outbox checks claim the whole outbox, so each first relays whatever another check
   left pending and leaves nothing pending itself: the store must be the kit's alone while it runs.
 - **Every check is public**, so a failing one can be run by itself: it takes the :class:`~snodra._store.MessageStore`.
-  :data:`MESSAGE_STORE_CHECKS` holds the nine level-2 checks, :data:`MESSAGE_STORE_L3_CHECKS` the eight level-3 ones
-  and :data:`MESSAGE_STORE_L4_CHECKS` the eleven level-4 ones.
+  :data:`MESSAGE_STORE_CHECKS` holds the nine level-2 checks, :data:`MESSAGE_STORE_L3_CHECKS` the nine level-3 ones and
+  :data:`MESSAGE_STORE_L4_CHECKS` the twelve level-4 ones.
 - **The runner's level** is ``level=2`` by default, running only the level-2 checks, so a level-2 third-party add-on
   keeps the published entry point. ``level=3`` runs the level-2 and level-3 sets and ``level=4`` all three, in the
   reference kit's order; :func:`run_store_l3_conformance` and :func:`run_store_l4_conformance` are the named aliases.
-- **The ids are the reference kit's**, one to one; ``store_checks.txt`` lists all 28 in its order. This module holds the
+- **The ids are the reference kit's**, one to one; ``store_checks.txt`` lists all 30 in its order. This module holds the
   checks, the helpers they share and the runner. It uses only the standard library: ``snodra.testing`` imports no test
   framework and no store client.
 - The kit waits at most a minute for a lease to pass (its expired-lease check sleeps :data:`LEASE` plus
@@ -769,6 +769,44 @@ async def dead_letters_sequence_per_key(store: MessageStore) -> None:
     assert await letters.count(processor) == 0
 
 
+async def an_expired_dead_letter_does_not_block_its_key(store: MessageStore) -> None:
+    """A letter whose ``expireAt`` passed is gone for every read and write (head, earlier, keys, list, summaries,
+    count, get, record failure, delete) before the database's own expiry removes it; its id is free to park again."""
+    letters = store.dead_letters
+    processor = _fresh_processor()
+    now = now_ms()
+    expired = replace(
+        _letter(processor, "0", "3", "k1", DeadLetterReason.HANDLER_FAILED, now - 48 * 3_600_000),
+        expire_at_ms=now - 60_000,
+    )
+    live = replace(
+        _letter(processor, "0", "5", "k1", DeadLetterReason.SEQUENCED, now),
+        expire_at_ms=now + 86_400_000,
+    )
+    live = replace(live, blocked_by=expired.id, error=DeadLetterError.sequenced(expired.id))
+    expired_alone = replace(
+        _letter(processor, "1", "4", "k2", DeadLetterReason.HANDLER_FAILED, now - 48 * 3_600_000),
+        expire_at_ms=now - 60_000,
+    )
+    for letter in (expired, live, expired_alone):
+        assert await letters.park(letter) is Parked.NEW, letter.id
+    assert await letters.head(processor, "k1") == live.id, "the expired head no longer blocks its key"
+    assert await letters.head(processor, "k2") is None
+    assert await letters.earlier(processor, "k1", "5") is None
+    assert await letters.get(expired.id) is None
+    assert await letters.parked_keys(processor, TOPIC, ("0", "1")) == {"k1"}
+    assert await letters.count(processor) == 1
+    assert [row.id for row in await letters.list(processor)] == [live.id]
+    assert [row.id for row in await letters.summaries(processor)] == [live.id]
+    assert not await letters.record_failure(expired.id, DeadLetterError.new("Boom", "gone"), now)
+    assert not await letters.delete(expired.id)
+    anew = replace(expired, expire_at_ms=now + 86_400_000)
+    assert await letters.park(anew) is Parked.NEW, "the id is free again"
+    assert await letters.head(processor, "k1") == expired.id
+    for gone in (expired.id, live.id, expired_alone.id):
+        await letters.delete(gone)
+
+
 async def dead_letter_parked_inside_rolled_back_transaction_is_kept(store: MessageStore) -> None:
     """A dead letter commits on its own: parked, or its failure recorded, while a transaction that is then rolled
     back is open, it stays."""
@@ -1323,6 +1361,53 @@ async def saga_dispatch_store_refuses_an_event_the_outbox_would_refuse(store: Me
         await sagas.dispatch.mark_dispatched(command.id, now)
 
 
+async def an_empty_claim_owner_is_refused(store: MessageStore) -> None:
+    """An empty owner is invalid for an outbox claim, a saga dispatch lease's claim, renewal and release, and a
+    deadline's claim, and nothing is held."""
+    outbox = store.outbox
+    sagas = store.sagas
+    await _drain(outbox)
+    now = now_ms()
+    entry = _entry("conformance.Owned", now, 1)
+    await outbox.append(entry)
+    saga_id = str(uuid.uuid4())
+    deadline = _deadline_document(
+        deadline_id=str(uuid.uuid4()),
+        saga_type="conformance.Owned",
+        saga_id=saga_id,
+        name=f"owned-{uuid.uuid4().hex}",
+        due_at_ms=now - 5_000,
+    )
+    async with store.transaction():
+        await sagas.deadlines.insert(deadline)
+
+    async def refused(what: str, awaitable: Awaitable[object]) -> None:
+        caught: str | None = None
+        try:
+            await awaitable
+        except InvalidMessage as error:
+            caught = str(error)
+        if caught is None:
+            raise AssertionError(f"{what} with an empty owner was accepted")
+        assert "owner" in caught, f"{what} with an empty owner: {caught}"
+
+    await refused("outbox claim", outbox.claim("", LONG_LEASE, 10))
+    await refused("dispatch lease claim", sagas.dispatch.claim_lease(saga_id, "", now, now + 30_000))
+    await refused("dispatch lease renewal", sagas.dispatch.renew_lease(saga_id, "", now + 30_000))
+    await refused("dispatch lease release", sagas.dispatch.release_lease(saga_id, ""))
+    await refused("deadline claim", sagas.deadlines.claim_due("", now, now + 30_000))
+    claimed = await outbox.claim("relay", LONG_LEASE, 10)
+    assert _ids(claimed) == [entry.id], f"nothing was held by the refused claim: {_ids(claimed)}"
+    assert await sagas.dispatch.claim_lease(saga_id, "relay", now, now + 30_000), "the saga lease is free"
+    await sagas.dispatch.release_lease(saga_id, "relay")
+    found = await _claim_mine(sagas.deadlines, "scheduler", now, now + 30_000, saga_id)
+    assert found is not None, "the deadline is free"
+    assert found.id == deadline.id
+    async with store.transaction():
+        await sagas.deadlines.cancel_all(saga_id, now)
+    await outbox.mark_sent(_ids(claimed))
+
+
 async def due_deadline_is_claimed_once_until_its_lease_passes(store: MessageStore) -> None:
     """A due deadline is claimed by one scheduler at a time, earliest first, until its claim passes; one not due,
     fired or cancelled never is. The overdue count counts the due SCHEDULED deadlines per name, claimed or not."""
@@ -1638,6 +1723,7 @@ MESSAGE_STORE_CHECKS: tuple[StoreCheck, ...] = (
 MESSAGE_STORE_L3_CHECKS: tuple[StoreCheck, ...] = (
     delete_markers_removes_only_the_range,
     dead_letters_sequence_per_key,
+    an_expired_dead_letter_does_not_block_its_key,
     dead_letter_parked_inside_rolled_back_transaction_is_kept,
     dead_letter_deleted_in_a_transaction_goes_with_it,
     control_lock_is_exclusive_until_lease_expires,
@@ -1655,6 +1741,7 @@ MESSAGE_STORE_L4_CHECKS: tuple[StoreCheck, ...] = (
     two_transactions_starting_one_saga_key_leave_one_live_saga,
     two_transactions_updating_one_saga_version_commit_once,
     saga_dispatch_store_refuses_an_event_the_outbox_would_refuse,
+    an_empty_claim_owner_is_refused,
     due_deadline_is_claimed_once_until_its_lease_passes,
     an_empty_deadline_correlation_id_reads_as_absent,
     two_schedulers_claim_each_due_deadline_once,
@@ -1687,7 +1774,7 @@ async def run_store_conformance(
 ) -> None:
     """Runs the checks of ``level`` by name on the store ``open_store`` returns (called once); the first failing check
     raises :class:`AssertionError` naming itself and the store. ``level=2`` runs the nine level-2 checks; ``level=3``
-    runs them and the eight level-3 control and dead-letter checks; ``level=4`` runs both and the eleven level-4 saga
+    runs them and the nine level-3 control and dead-letter checks; ``level=4`` runs both and the twelve level-4 saga
     and external-call checks. See the module docstring."""
     if level not in (2, 3, 4):
         raise ValueError(f"the store kit runs level 2, 3 or 4, not {level}")
@@ -1703,12 +1790,12 @@ async def run_store_conformance(
 
 
 async def run_store_l3_conformance(open_store: Callable[[], MessageStore]) -> None:
-    """The level-3 form of :func:`run_store_conformance` (the nine level-2 checks and the eight level-3 checks). Kept
+    """The level-3 form of :func:`run_store_conformance` (the nine level-2 checks and the nine level-3 checks). Kept
     as the named entry point; ``level=3`` is the same run."""
     await run_store_conformance(open_store, level=3)
 
 
 async def run_store_l4_conformance(open_store: Callable[[], MessageStore]) -> None:
-    """The level-4 form of :func:`run_store_conformance` (level 2 and 3 and the eleven level-4 checks). Kept as the
+    """The level-4 form of :func:`run_store_conformance` (level 2 and 3 and the twelve level-4 checks). Kept as the
     named entry point; ``level=4`` is the same run."""
     await run_store_conformance(open_store, level=4)
