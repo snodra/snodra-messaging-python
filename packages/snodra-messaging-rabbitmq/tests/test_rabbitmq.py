@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import time
 import uuid
+from collections import deque
 from collections.abc import Awaitable, Callable
 from typing import Any, cast
 
@@ -36,7 +37,7 @@ from snodra import (
     Unsupported,
 )
 from snodra.testing import run_event_store_conformance
-from snodra_rabbitmq import RabbitMQEventStore, RabbitMQSubscription, decode_message, partition_for
+from snodra_rabbitmq import RabbitMQConfig, RabbitMQEventStore, RabbitMQSubscription, decode_message, partition_for
 from snodra_rabbitmq.rabbitmq import _Layout, _Part
 from support import (
     Broker,
@@ -656,6 +657,44 @@ class _FakeStreamClient:
 class _FakeStore:
     async def _request(self, what: str, call: Awaitable[Any]) -> Any:
         return await call
+
+
+async def test_ack_and_redeliver_ignore_a_position_not_handed_out() -> None:
+    store = RabbitMQEventStore(RabbitMQConfig())
+    try:
+        subscription = RabbitMQSubscription(
+            store,
+            SubscriptionSpec(name="orders-service.handed", source="snodra.events"),
+            _Layout(streams=("s",), segments=("0",), super=False),
+            "member",
+        )
+        client = cast(Any, _FakeStreamClient(stored=None))
+        ready = deque(
+            Delivery(segment="0", position=str(position), key=None, headers={}, payload=b"{}", timestamp_ms=0)
+            for position in range(4)
+        )
+        part = _Part(segment="0", stream="s", client=client, active=True, next=4, head=4, ready=ready)
+        subscription._parts.append(part)
+
+        await subscription.ack("0", "0")  # nothing handed out yet: ignored
+        assert part.acked is None
+        first, second = await subscription.next(), await subscription.next()
+        assert isinstance(first, Delivery)
+        assert isinstance(second, Delivery)
+        assert (first.position, second.position) == ("0", "1")
+        assert part.handed == 2
+        await subscription.ack("0", "1")
+        assert part.acked == 2
+        await subscription.ack("0", "2")  # received but not handed out yet: ignored
+        assert part.acked == 2
+        before = [delivery.position for delivery in part.ready]
+        await subscription.redeliver("0", "2")  # the next position itself: no-op
+        assert [delivery.position for delivery in part.ready] == before
+        with pytest.raises(Invalid, match="ahead of the next position 2"):
+            await subscription.redeliver("0", "3")
+        assert [delivery.position for delivery in part.ready] == before
+    finally:
+        await store.close()
 
 
 async def test_reactivation_keeps_the_greater_known_head() -> None:

@@ -1301,6 +1301,8 @@ class RabbitMQSubscription:
         next_offset = offset + 1
         if part.acked is not None and part.acked >= next_offset:
             return
+        if part.handed is None or offset >= part.handed:
+            return
         if part.stored is not None and offset < part.stored:
             return
         part.acked = next_offset
@@ -1336,6 +1338,8 @@ class RabbitMQSubscription:
                 "a redelivery only moves back"
             )
         if next_position is not None and from_offset == next_position:
+            return
+        if part.handed is None or from_offset >= part.handed:
             return
         again = [delivery for delivery in part.inflight if parse_position(delivery.position) >= from_offset]
         part.inflight = [delivery for delivery in part.inflight if parse_position(delivery.position) < from_offset]
@@ -1648,8 +1652,6 @@ class RabbitMQSubscription:
                     )
                 )
                 part.next = offset + 1
-                if part.handed is None or part.next > part.handed:
-                    part.handed = part.next
             if part.head is None or head > part.head:
                 part.head = head
             self._signal()
