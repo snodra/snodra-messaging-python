@@ -110,8 +110,8 @@ def test_every_scalar_both_ways() -> None:
     assert json.loads(data) == {
         "flag": True,
         "ratio": 2.5,
-        "colour": "green",
-        "level": 2,
+        "colour": "GREEN",
+        "level": "HIGH",
         "ident": "12345678-1234-5678-1234-567812345678",
         "tags": {"a": [1, 2]},
         "blob": "AP8=",
@@ -237,25 +237,27 @@ def test_malformed_documents() -> None:
 
 
 def test_enum_values() -> None:
+    @dataclass
+    class E:
+        colour: Colour
+        level: Level
+
     c = JsonCodec()
-    assert (
-        c.decode(
-            b'{"flag":true,"ratio":1,"colour":"red","level":1,"ident":"12345678-1234-5678-1234-567812345678",'
-            b'"tags":{}}',
-            Everything,
-        ).colour
-        is Colour.RED
-    )
-    for bad in (b'"purple"', b"1", b"true"):
+    assert c.encode(E(Colour.GREEN, Level.HIGH)) == b'{"colour":"GREEN","level":"HIGH"}'
+    assert c.decode(b'{"colour":"RED","level":"LOW"}', E) == E(Colour.RED, Level.LOW)
+    assert c.decode(b'{"colour":"GREEN","level":"HIGH"}', E) == E(Colour.GREEN, Level.HIGH)
+    for bad in (
+        b'{"colour":"red","level":"HIGH"}',
+        b'{"colour":"Red","level":"HIGH"}',
+        b'{"colour":"purple","level":"HIGH"}',
+        b'{"colour":1,"level":"HIGH"}',
+        b'{"colour":"RED","level":"high"}',
+        b'{"colour":"RED","level":2}',
+        b'{"colour":"RED","level":"2"}',
+        b'{"colour":"RED","level":true}',
+    ):
         with pytest.raises(DecodeError):
-            c.decode(b'{"flag":true,"ratio":1,"colour":' + bad + b',"level":1,"ident":"x","tags":{}}', Everything)
-    # a bool never reads as the enum member 1
-    with pytest.raises(DecodeError):
-        c.decode(
-            b'{"flag":true,"ratio":1,"colour":"red","level":true,"ident":"12345678-1234-5678-1234-567812345678",'
-            b'"tags":{}}',
-            Everything,
-        )
+            c.decode(bad, E)
 
 
 def test_camel_case_names() -> None:
@@ -419,11 +421,20 @@ def test_timestamps_bytes_and_enums_follow_the_case_table() -> None:
     class B:
         b: bytes
 
+    @dataclass
+    class E:
+        colour: Colour
+        level: Level
+        colours: set[Colour]
+        tags: set[str]
+
     c = JsonCodec()
     with pytest.raises(DecodeError):
         c.decode(b'{"at":"2026-10-28T14:03:22.1234567891Z"}', D)
     with pytest.raises(DecodeError):
         c.decode(b'{"at":"2026-10-28T14:03:22,123Z"}', D)
+    with pytest.raises(DecodeError):
+        c.decode(b'{"at":"2026-10-28 14:03:22Z"}', D)
     with pytest.raises(DecodeError):
         c.decode(b'{"at":1761660202}', D)
     assert c.decode(b'{"at":"2026-10-28T14:03:22.123456Z"}', D).at.microsecond == 123456
@@ -433,3 +444,32 @@ def test_timestamps_bytes_and_enums_follow_the_case_table() -> None:
     for bad in (b'{"b":"AQIDBA"}', b'{"b":"AQID BA=="}', b'{"b":"-_-_"}', b'{"b":[1,2,3,4]}'):
         with pytest.raises(DecodeError):
             c.decode(bad, B)
+    # Enum names are exact, case included; a number is never read as a member (IntEnum included).
+    decoded = c.decode(b'{"colour":"RED","level":"LOW","colours":["RED","GREEN"],"tags":["A","a"]}', E)
+    assert decoded == E(Colour.RED, Level.LOW, {Colour.RED, Colour.GREEN}, {"A", "a"})
+    assert c.encode(E(Colour.GREEN, Level.HIGH, {Colour.RED}, {"A", "a"})) == (
+        b'{"colour":"GREEN","level":"HIGH","colours":["RED"],"tags":["A","a"]}'
+    )
+    for bad in (
+        b'{"colour":"red","level":"LOW","colours":[],"tags":[]}',
+        b'{"colour":"RED","level":"low","colours":[],"tags":[]}',
+        b'{"colour":"RED","level":1,"colours":[],"tags":[]}',
+        b'{"colour":"RED","level":"LOW","colours":["red"],"tags":[]}',
+        b'{"colour":"RED","level":"LOW","colours":["RED","RED"],"tags":[]}',
+    ):
+        with pytest.raises(DecodeError):
+            c.decode(bad, E)
+
+
+def test_a_space_instead_of_t_in_a_timestamp_is_refused() -> None:
+    @dataclass
+    class D:
+        at: datetime
+
+    for bad in (
+        b'{"at":"2026-10-28 14:03:22Z"}',
+        b'{"at":"2026-10-28 14:03:22.123Z"}',
+        b'{"at":"2026-10-28 14:03:22+02:00"}',
+    ):
+        with pytest.raises(DecodeError):
+            JsonCodec().decode(bad, D)

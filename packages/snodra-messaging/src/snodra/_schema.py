@@ -217,22 +217,8 @@ class _Generator:
         )
 
     def _enum(self, hint: type[enum.Enum], path: list[str]) -> dict[str, Any]:
-        values: list[str] = []
-        for name, member in hint.__members__.items():
-            if type(member.value) is not str:
-                self._refuse(
-                    path,
-                    f"has the enum {_describe(hint)}, whose member {name} has the value {member.value!r}: "
-                    "an enum is described only when every value is a string",
-                )
-            if member.value in values:
-                self._refuse(
-                    path,
-                    f"has the enum {_describe(hint)}, whose member {name} repeats the value {member.value!r}: "
-                    "the values of an enum are described only when they are unique",
-                )
-            values.append(member.value)
-        return {"type": "string", "enum": values}
+        # The codec writes each constant's name, whatever the member values hold (IntEnum included).
+        return {"type": "string", "enum": list(hint.__members__)}
 
     def _object(self, cls: type, path: list[str]) -> dict[str, Any]:
         if cls in self._stack:

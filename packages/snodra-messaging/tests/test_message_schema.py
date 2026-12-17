@@ -217,15 +217,15 @@ class Shade(enum.StrEnum):
     DARK = "dark"
 
 
-def test_a_set_adds_unique_items_and_an_enum_lists_its_values_in_declaration_order() -> None:
+def test_a_set_adds_unique_items_and_an_enum_lists_its_names_in_declaration_order() -> None:
     properties = json.loads(schema_of(Paint, "fixtures.Paint"))["properties"]
     assert properties["shades"] == {"type": "array", "items": {"type": "string"}, "uniqueItems": True}
     assert properties["frozen"] == {"type": "array", "items": {"type": "integer"}, "uniqueItems": True}
-    assert properties["colour"] == {"type": "string", "enum": ["red", "green", "blue"]}
+    assert properties["colour"] == {"type": "string", "enum": ["RED", "GREEN", "BLUE"]}
     assert properties["seed"] == {"type": "string", "format": "uuid"}
     assert properties["raw"] == {"type": "string", "contentEncoding": "base64"}
     assert properties["pair"] == {"type": "array", "items": {"type": "string"}}
-    assert schema_of(Shade, "t") == canon(f'{{{DIALECT},"title":"t","type":"string","enum":["dark"]}}')
+    assert schema_of(Shade, "t") == canon(f'{{{DIALECT},"title":"t","type":"string","enum":["DARK"]}}')
 
 
 def test_a_top_level_any_json_payload_has_only_the_schema_and_the_title() -> None:
@@ -411,7 +411,7 @@ def test_what_the_codec_refuses_the_generator_refuses_too() -> None:
     assert "string keys" in _refused(dict[int, str])
     assert "string keys" in _refused(dict[Colour, str])
     assert "string keys" in _refused(dict[Shade, str])
-    assert "member ONE" in _refused(Number)
+    assert schema_of(Number, "t") == canon(f'{{{DIALECT},"title":"t","type":"string","enum":["ONE"]}}')
     assert "union" in _refused(int | str)
     assert "union" in _refused(int | str | None)
     assert "outside the supported field types" in _refused(Strange)
@@ -419,16 +419,13 @@ def test_what_the_codec_refuses_the_generator_refuses_too() -> None:
     assert "collection type" in _refused(range)
 
 
-def test_the_values_of_an_enum_are_unique() -> None:
+def test_an_enum_with_repeated_values_lists_each_member_name() -> None:
     class Twin(enum.Enum):
         FIRST = "same"
         SECOND = "same"
         THIRD = "other"
 
-    message = _refused(Twin)
-    assert "member SECOND" in message
-    assert "repeats the value 'same'" in message
-    assert "unique" in message
+    assert schema_of(Twin, "t") == canon(f'{{{DIALECT},"title":"t","type":"string","enum":["FIRST","SECOND","THIRD"]}}')
 
 
 def test_a_duck_typed_model_is_refused_unless_overridden() -> None:
@@ -541,7 +538,7 @@ def holder_of_enum(values: list[str]) -> type:
     class Holds:
         f: Any
 
-    Holds.__annotations__["f"] = enum.Enum("Many", {f"M{i}": value for i, value in enumerate(values)})
+    Holds.__annotations__["f"] = enum.Enum("Many", {value: value for value in values})
     return Holds
 
 

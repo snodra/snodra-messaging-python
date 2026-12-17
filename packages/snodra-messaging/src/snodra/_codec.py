@@ -59,8 +59,8 @@ class JsonCodec:
     A dataclass is an object whose field names are camelCase (``order_id`` is ``orderId``; a field's
     ``metadata={"json": "orderID"}`` names it exactly). Nested dataclasses, ``list``, ``dict[str, X]``, ``X | None``,
     ``str``, ``int``, ``float``, ``bool``, ``bytes`` (standard base64 with padding), ``datetime`` (ISO 8601 UTC),
-    ``uuid.UUID`` and ``enum.Enum`` are read and written; an enum is written by its member value, which another
-    service reads as an enum only when it is the name of one of its constants. Nothing is coerced: an integer field
+    ``uuid.UUID`` and ``enum.Enum`` are read and written; an enum is written by its member name, and read only from
+    that exact name (letter case included; a number is refused, IntEnum included). Nothing is coerced: an integer field
     takes a whole JSON number (``1.0`` and ``1e2`` are whole, read exactly) in the signed 64-bit range, never a
     fraction or string; a set refuses a repeated item. ``None`` fields are written as ``null``, unknown fields are
     ignored on read, an absent field takes its default, reads as ``None`` when it is optional (``X | None``) and
@@ -210,11 +210,11 @@ def _has_model_protocol(cls: type) -> bool:
 
 
 def _to_json(value: Any) -> Any:
-    if value is None or isinstance(value, bool | int | float | str):
-        # an IntEnum or StrEnum member is an int or str, but written as its value
-        return value.value if isinstance(value, enum.Enum) else value
     if isinstance(value, enum.Enum):
-        return _to_json(value.value)
+        # Before int/str: an IntEnum or StrEnum member is written as its constant's name.
+        return value.name
+    if value is None or isinstance(value, bool | int | float | str):
+        return value
     if isinstance(value, RawJson):
         return value.value
     if isinstance(value, dt.datetime):
@@ -409,10 +409,11 @@ def _from_json(value: Any, hint: Any, path: str) -> Any:
         except (binascii.Error, ValueError):
             raise _Bad(path, "expected standard base64 with padding") from None
     if issubclass(hint, enum.Enum):
-        for member in hint:
-            if type(member.value) is type(value) and member.value == value:
+        if isinstance(value, str):
+            member = hint.__members__.get(value)
+            if member is not None:
                 return member
-        raise _Bad(path, f"not a value of {hint.__qualname__}")
+        raise _Bad(path, f"not a constant name of {hint.__qualname__}")
     if hint is dt.datetime:
         parsed = _parse_datetime(value) if isinstance(value, str) else None
         if parsed is None:
