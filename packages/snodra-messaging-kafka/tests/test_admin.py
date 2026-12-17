@@ -194,7 +194,7 @@ async def test_the_admin_timeout_bounds_the_acknowledgement_commit() -> None:
     slow = _subscription(admin_timeout=0.05)
     slow._consumer = SlowCommitConsumer()
     slow._assigned = {0}
-    with pytest.raises(Failed, match=r"acknowledgement was not committed within 0\.05 s"):
+    with pytest.raises(Failed, match=r"acknowledgement was not committed within 50ms"):
         await asyncio.wait_for(slow.ack("0", "0"), 1.0)
     assert slow._acked == {}
 
@@ -204,12 +204,12 @@ async def test_the_admin_timeout_bounds_the_status_refresh_offset_reads() -> Non
     slow_ends._consumer = SlowEndOffsetsConsumer()
     await asyncio.wait_for(slow_ends._refresh_once([0]), 1.0)
     assert slow_ends._error is not None
-    assert "end offsets were not read within 0.05 s" in slow_ends._error
+    assert "end offsets were not read within 50ms" in slow_ends._error
     assert slow_ends._ends == {}
 
     slow_committed = _subscription(admin_timeout=0.05)
     slow_committed._consumer = SlowCommittedConsumer()
     await asyncio.wait_for(slow_committed._refresh_once([0]), 1.0)
     assert slow_committed._error is not None
-    assert "committed offsets were not read within 0.05 s" in slow_committed._error
+    assert "committed offsets were not read within 50ms" in slow_committed._error
     assert slow_committed._committed == {}

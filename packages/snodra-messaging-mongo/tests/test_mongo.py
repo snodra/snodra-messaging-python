@@ -471,7 +471,7 @@ async def test_two_instances_preparing_one_operation_both_hold_the_lock(store: M
 async def test_blank_optional_dead_letter_fields_stay_absent(store: MongoStore) -> None:
     """The writer follows the layout: a blank eventId/eventType/blockedBy and an empty payload are absent, never an
     empty string or an empty binary; an empty key is still a key."""
-    t0 = 1_762_250_000_000
+    t0 = 1_900_000_000_000
     letter = DeadLetter(
         id="orders:snodra.events:3:44",
         processor="orders",

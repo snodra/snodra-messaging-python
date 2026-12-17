@@ -178,13 +178,17 @@ async def test_a_redelivery_only_moves_back_and_ack_is_below_the_head(
     try:
         first = (await read_deliveries(subscription, 1, ack=False))[0]
         assert first.position == "0"
+        await wait_for(
+            "the subscription knows the stream head",
+            lambda: bool(subscription.segments()) and subscription.segments()[0].head == "3",
+        )
         with pytest.raises(Invalid, match="ahead of the next position 1"):
             await subscription.redeliver("0", "2")
         with pytest.raises(Invalid, match="at or past the head"):
             await subscription.redeliver("0", "3")
         with pytest.raises(Invalid, match="at or past the head"):
             await subscription.ack("0", "3")
-        await subscription.redeliver("0", "0")  # the next position itself: no-op
+        await subscription.redeliver("0", "1")  # the next position itself: no-op
         assert (await read_deliveries(subscription, 1, ack=False))[0].position == "1"
     finally:
         await subscription.close()

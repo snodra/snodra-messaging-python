@@ -1062,15 +1062,16 @@ class KafkaSubscription(ConsumerRebalanceListener):  # type: ignore[misc]  # aio
         refreshed cache is what keeps the head and the lag honest."""
         cached = self._ends.get(partition)
         consumer = self._consumer
-        if consumer is not None:
+        highwater = getattr(consumer, "highwater", None) if consumer is not None else None
+        if callable(highwater):
             try:
-                highwater = consumer.highwater(TopicPartition(self._source, partition))
+                value = highwater(TopicPartition(self._source, partition))
             except (AssertionError, IllegalStateError):
-                highwater = None
+                value = None
             except KafkaError as error:
                 raise Failed(f"kafka: the head of {partition} was not read: {error}") from error
-            if highwater is not None:
-                head = int(highwater)
+            if value is not None:
+                head = int(value)
                 return head if cached is None else max(head, cached)
         return cached
 
