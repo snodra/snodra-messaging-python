@@ -18,8 +18,8 @@ Segments and positions are opaque strings that only the event store reads, at mo
 the core orders them. Payloads are JSON bytes, carried as given. A new subscription name starts at the earliest
 position of every segment.
 
-This library declares no event browser and no add-on declares ``browse`` at these levels; the interface stops at
-:meth:`EventStore.admin`, and an add-on that needs a browser is out of scope here.
+This library has no event browser interface; the event-store add-ons (memory, Kafka and RabbitMQ) declare ``browse``
+as the Kotlin library's capability set does, and the interface stops at :meth:`EventStore.admin`.
 
 The ports, their values and their errors are re-exported from :mod:`snodra` for add-ons: import ``EventStore``,
 ``EventStoreSubscription``, ``Assigned``, ``Rejected`` and the rest from ``snodra``, never from this private module.
@@ -128,7 +128,7 @@ class Capability(StrEnum):
     """Reset to earliest, latest, a time or explicit positions: reset handlers and replay ranges."""
 
     BROWSE = "browse"
-    """The event store can be read by an event browser; no add-on of this library declares it."""
+    """The event store can be read by an event browser; the memory, Kafka and RabbitMQ add-ons declare it."""
 
     LAG = "lag"
     """How far a subscription is behind, per segment (:attr:`SegmentStatus.lag`)."""
