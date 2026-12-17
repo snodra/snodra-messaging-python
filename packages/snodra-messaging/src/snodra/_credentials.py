@@ -47,10 +47,6 @@ _CLIP: Final = 200
 _SLICE: Final = 5.0
 """The renewal looks at the clocks at least this often (a suspended machine stops the monotonic one)."""
 
-MIN_RENEWAL_INTERVAL: Final = 1.0
-"""The shortest time between two fetches of the renewal: a shorter-lived token is renewed at that pace, not in a
-loop (a stream's own fetch after a refusal is not held back)."""
-
 
 @dataclass(frozen=True)
 class Token:
@@ -420,9 +416,10 @@ class TokenProvider:
     one: callers that arrive while a fetch runs wait for that one (a waiter that is cancelled leaves it to the others),
     and its failure is theirs too. A fetch (task ``snodra:token``) asks the source, at most ``token_fetch_timeout``.
     After the first fetch, ``snodra:token-renewal`` renews the token when it stops being fresh and publishes each new
-    one (:attr:`published`, the listeners called), at most once a second whatever the lifetime; a renewal that fails
-    keeps the current token and is tried again after the first ``token_retry``, doubling (jittered) up to the second,
-    one warning per distinct error. A token a hub refused (:meth:`invalidate`) is never handed out again."""
+    one (:attr:`published`, the listeners called), however short the lifetime (no other least wait between
+    renewals); a renewal that fails keeps the current token and is tried again after the first ``token_retry``,
+    doubling (jittered) up to the second, one warning per distinct error. A token a hub refused
+    (:meth:`invalidate`) is never handed out again."""
 
     def __init__(self, source: TokenSource, timings: Timings) -> None:
         self._source = source
@@ -549,12 +546,11 @@ class TokenProvider:
         renewed = previous is None or previous.value != token.value
         if renewed:
             self._generation += 1
-        # TODO(spec-gap): SG-11
         issued = _Issued(
             token.value,
             self._generation,
             lifetime,
-            max(refresh_at(lifetime, self._min_margin), MIN_RENEWAL_INTERVAL),
+            refresh_at(lifetime, self._min_margin),
         )
         self._current = self._published = issued
         log.debug(

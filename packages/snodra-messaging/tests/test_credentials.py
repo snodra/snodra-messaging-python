@@ -407,33 +407,32 @@ async def test_a_connect_waits_for_the_read_under_way(tmp_path: Path, monkeypatc
     await credentials.close()
 
 
-async def test_short_lived_tokens_are_renewed_at_most_once_a_second(hub: FakeHub) -> None:
-    assert _credentials.MIN_RENEWAL_INTERVAL == 1.0  # the shipped floor, not just its effect below
+async def test_a_short_lived_token_is_renewed_at_its_margin_without_a_floor(hub: FakeHub) -> None:
     calls = 0
 
     class Source:
         async def token(self) -> AccessToken:
             nonlocal calls
             calls += 1
-            return AccessToken(f"own-{calls}", time.time() + 0.05)
+            return AccessToken(f"own-{calls}", time.time() + 0.15)
 
     await start_app(hub, credentials=Source())
     s, r = await _registered(hub, interval_ms=100)
     assert r.credentials.jwt == "own-1"
-    sent: list[float] = []
-    started = time.monotonic()
-    deadline = started + 1.6
-    while (left := deadline - time.monotonic()) > 0:
+    # A 0.15 s lifetime renews at half of it (0.075 s), not at a 1 s floor: several fetches and credentials at once.
+    sent: list[str] = []
+    deadline = time.monotonic() + 1.2
+    while len(sent) < 3 and time.monotonic() < deadline:
         try:
-            m = await s.recv(within=left)
+            m = await s.recv(within=max(0.01, deadline - time.monotonic()))
         except AssertionError as e:
             if "no frame" not in str(e):
                 raise
             break
         if m.WhichOneof("message") == "credentials":
-            sent.append(time.monotonic() - started)
-    assert 1 <= len(sent) <= 2, sent  # not one every 25 ms
-    assert calls <= 3, calls
+            sent.append(m.credentials.jwt)
+    assert len(sent) >= 3, sent  # renewed at its margin, far below one second
+    assert calls >= 4, calls
 
 
 async def test_each_renewal_goes_to_every_stream(hub: FakeHub, hub2: FakeHub, token_endpoint: TokenEndpoint) -> None:
