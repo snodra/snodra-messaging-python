@@ -80,8 +80,57 @@ def test_a_hub_address_with_another_scheme_is_refused(address: str) -> None:
 
 
 def test_accepted_hub_addresses() -> None:
-    for hubs in (("h:7000",), ("static://h:7000", "h2:7000"), ("dns:///hubs.internal:7000",), ("[::1]:7000",)):
+    for hubs in (
+        ("h:7000",),
+        ("static://a:1", "b:65535"),
+        ("static://h:7000", "h2:7000"),
+        ("dns:///hubs.internal:7000",),
+        ("[::1]:7000",),
+    ):
         assert Settings(service_name="orders-service", hub_address=hubs).hub_address == hubs
+
+
+@pytest.mark.parametrize(
+    ("address", "expected"),
+    [
+        ("h:7000", ("h:7000",)),
+        ("static://a:1,b:65535", ("static://a:1", "b:65535")),
+        ("dns:///h:7000", ("dns:///h:7000",)),
+        ("[::1]:7000", ("[::1]:7000",)),
+    ],
+)
+def test_valid_hub_addresses_from_env(address: str, expected: tuple[str, ...]) -> None:
+    settings = Settings.from_env({"SNODRA_SERVICE_NAME": "orders-service", "SNODRA_SERVER_ADDRESS": address})
+    assert settings.hub_address == expected
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "h",
+        "h:0",
+        "h:70000",
+        "h:abc",
+        "::1",
+        "[::1]:0",
+        "h:7000/path",
+        "h:7000?q=1",
+        "static://h",
+        "static://h:0",
+        "http://h:7000",
+        "grpc://h:7000",
+        "dns:///h",
+        "dns:///h:0",
+    ],
+)
+def test_invalid_hub_addresses_from_env_fail_at_startup(address: str) -> None:
+    with pytest.raises(ConfigurationError) as raised:
+        Settings.from_env({"SNODRA_SERVICE_NAME": "orders-service", "SNODRA_SERVER_ADDRESS": address})
+    text = str(raised.value)
+    assert "SNODRA_SERVER_ADDRESS" in text
+    assert "hub_address" in text
+    assert address in text
+    assert "hubs" not in text
 
 
 def test_settings_defaults() -> None:
@@ -253,6 +302,12 @@ def test_the_sending_settings_from_env() -> None:
         }
     )
     assert s.retry == RetryPolicy(max_attempts=4, initial_backoff=0.05, multiplier=1.5, max_backoff=0.8)
+    for multiplier in ("2.0", "1e2", "+2", "2."):
+        s = Settings.from_env(
+            base | {"SNODRA_SERVER_RETRY_ENABLED": "true", "SNODRA_SERVER_RETRY_MULTIPLIER": multiplier}
+        )
+        assert s.retry is not None
+        assert s.retry.multiplier == float(multiplier)
 
 
 def test_the_streaming_settings() -> None:
@@ -309,7 +364,11 @@ def test_the_status_interval() -> None:
         ("SNODRA_SERVER_RETRY_INITIAL_BACKOFF_MS", "-5"),
         ("SNODRA_SERVER_RETRY_MULTIPLIER", "0.5"),
         ("SNODRA_SERVER_RETRY_MULTIPLIER", "inf"),
+        ("SNODRA_SERVER_RETRY_MULTIPLIER", "Infinity"),
+        ("SNODRA_SERVER_RETRY_MULTIPLIER", "nan"),
         ("SNODRA_SERVER_RETRY_MULTIPLIER", "two"),
+        ("SNODRA_SERVER_RETRY_MULTIPLIER", "1_0"),
+        ("SNODRA_SERVER_RETRY_MULTIPLIER", "0x1p3"),
         ("SNODRA_SERVER_RETRY_MAX_BACKOFF_MS", "x"),
         ("SNODRA_SERVER_PRIORITIES", "orders.PlaceOrder"),
         ("SNODRA_SERVER_PRIORITIES", "orders.PlaceOrder=high"),

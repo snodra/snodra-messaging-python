@@ -730,11 +730,8 @@ def _env_retry(env: Mapping[str, str]) -> RetryPolicy | None:
         fields["max_attempts"] = n
     if (d := _env.duration(env, "SNODRA_SERVER_RETRY_INITIAL_BACKOFF_MS")) is not None:
         fields["initial_backoff"] = d
-    if (v := _env.value(env, "SNODRA_SERVER_RETRY_MULTIPLIER")) is not None:
-        try:
-            fields["multiplier"] = float(v)
-        except ValueError:
-            raise ConfigurationError(f"SNODRA_SERVER_RETRY_MULTIPLIER must be a number, got {v!r}") from None
+    if (multiplier := _env.number(env, "SNODRA_SERVER_RETRY_MULTIPLIER")) is not None:
+        fields["multiplier"] = multiplier
     if (d := _env.duration(env, "SNODRA_SERVER_RETRY_MAX_BACKOFF_MS")) is not None:
         fields["max_backoff"] = d
     try:

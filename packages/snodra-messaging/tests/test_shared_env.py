@@ -1,6 +1,6 @@
 import pytest
 from snodra import ConfigurationError
-from snodra.env import Rename, duration, flag, integer, mapping, read_duration, refuse_old_names, value
+from snodra.env import Rename, duration, flag, integer, mapping, number, read_duration, refuse_old_names, value
 
 
 def test_a_blank_value_is_unset() -> None:
@@ -41,6 +41,21 @@ def test_a_too_long_integer_is_refused_naming_the_variable_and_value() -> None:
         integer({"N": text}, "N")
     assert "N is" in str(raised.value)
     assert text in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [("2.0", 2.0), ("1e2", 100.0), ("+2", 2.0), (".5", 0.5), ("2.", 2.0), ("-1.5e-2", -0.015), ("0", 0.0)],
+)
+def test_a_number_is_a_decimal_number(text: str, expected: float) -> None:
+    assert number({"N": text}, "N") == expected
+
+
+def test_a_blank_number_is_unset_and_another_form_is_refused_naming_the_variable() -> None:
+    assert number({"N": " "}, "N") is None
+    for bad in ("1_0", "0x1p3", "0x10", "0b10", "nan", "NaN", "inf", "Infinity", "1e999", "two", "1,5"):
+        with pytest.raises(ConfigurationError, match="N"):
+            number({"N": bad}, "N")
 
 
 @pytest.mark.parametrize(

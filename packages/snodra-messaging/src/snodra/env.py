@@ -4,6 +4,8 @@
 
 - A variable whose value is empty or only white space is unset.
 - A boolean is ``true``/``false``, ``on``/``off``, ``yes``/``no`` or ``1``/``0``, in any case.
+- A number is a decimal number: an optional sign, digits with an optional fraction and an optional exponent (no hex,
+  binary, underscores, ``NaN`` or ``inf``).
 - A duration is ``<NAME>_MS`` (a whole number of milliseconds) or its unit form ``<NAME>`` (an integer and ``ms``,
   ``s``, ``m``, ``h`` or ``d``; a bare integer is milliseconds). Both set is refused naming both, even when they agree.
   In code a duration is float seconds.
@@ -16,6 +18,7 @@ Every refusal is a :class:`~snodra.ConfigurationError` naming the variable, and 
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Iterable, Mapping
 from typing import Final, NamedTuple
@@ -29,6 +32,7 @@ __all__ = [
     "flag",
     "integer",
     "mapping",
+    "number",
     "parse_flag",
     "read_duration",
     "refuse_old_names",
@@ -41,6 +45,7 @@ _FALSE: Final = frozenset({"false", "off", "no", "0"})
 _UNITS: Final = {"": 0.001, "ms": 0.001, "s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0}
 _UNIT_DURATION: Final = re.compile(r"([0-9]+)(ms|s|m|h|d)?")
 _DIGITS: Final = re.compile(r"[0-9]+")
+_DECIMAL: Final = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 
 
 class Rename(NamedTuple):
@@ -94,6 +99,20 @@ def integer(env: Mapping[str, str], name: str, *, minimum: int = 0, maximum: int
     if n < minimum or (maximum is not None and n > maximum):
         bound = f"from {minimum} to {maximum}" if maximum is not None else f"at least {minimum}"
         raise ConfigurationError(f"{name} must be {bound}, got {n}")
+    return n
+
+
+def number(env: Mapping[str, str], name: str) -> float | None:
+    """The variable ``name`` as a decimal number (optional sign, fraction and exponent; no hex, binary,
+    underscores, NaN or infinity), None when unset."""
+    text = value(env, name)
+    if text is None:
+        return None
+    if _DECIMAL.fullmatch(text) is None:
+        raise ConfigurationError(f"{name} is {text!r}: not a decimal number")
+    n = float(text)
+    if not math.isfinite(n):
+        raise ConfigurationError(f"{name} is {text!r}: not a finite decimal number")
     return n
 
 

@@ -37,6 +37,11 @@ def test_parse_a_static_list() -> None:
     assert not any(t.dns for t in targets)
 
 
+def test_parse_a_static_list_takes_port_bounds_ipv6_and_repeats_by_target() -> None:
+    targets = parse_targets(("static://a:1", "b:65535", "[::1]:7000", "a:1"))
+    assert targets == [Target("a:1"), Target("b:65535"), Target("[::1]:7000")]
+
+
 def test_parse_one_dns_target() -> None:
     (target,) = parse_targets(("dns:///hubs.internal:7000",))
     assert (target.address, target.name, target.port, target.dns) == ("hubs.internal:7000", "hubs.internal", 7000, True)
@@ -55,9 +60,36 @@ def test_parse_one_dns_target() -> None:
         ("dns:///hubs.internal:0",),
         ("dns:///hubs.internal:65536",),
         ("dns://resolver/hubs.internal:7000",),
+        ("dns:///hubs.internal/path:7000",),
         ("http://hub-1:7000",),
+        ("h",),
+        ("h:0",),
+        ("h:70000",),
+        ("h:abc",),
+        ("::1",),
+        ("[::1]",),
+        (":7000",),
+        ("h:",),
+        ("h:7000/path",),
+        ("h:7000?q=1",),
+        ("h:7000#fragment",),
+        ("user@h:7000",),
+        ("h :7000",),
+        ("static://h",),
+        ("static://h:0",),
+        ("static://h:7000/path",),
     ],
 )
 def test_parse_refuses_what_is_not_accepted(addresses: tuple[str, ...]) -> None:
     with pytest.raises(ConfigurationError, match="SNODRA_SERVER_ADDRESS"):
         parse_targets(addresses)
+
+
+def test_a_refused_hub_address_names_the_field_setting_and_entry() -> None:
+    with pytest.raises(ConfigurationError) as raised:
+        parse_targets(("h:70000",))
+    text = str(raised.value)
+    assert "hub_address" in text
+    assert "SNODRA_SERVER_ADDRESS" in text
+    assert "h:70000" in text
+    assert "hubs" not in text
