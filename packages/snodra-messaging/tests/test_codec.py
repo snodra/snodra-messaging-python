@@ -260,6 +260,22 @@ def test_enum_values() -> None:
             c.decode(bad, E)
 
 
+def test_an_enum_alias_is_not_a_wire_name() -> None:
+    class Alias(enum.Enum):
+        RED = "red"
+        CRIMSON = "red"
+
+    @dataclass
+    class E:
+        colour: Alias
+
+    c = JsonCodec()
+    assert c.encode(E(Alias.RED)) == b'{"colour":"RED"}'
+    assert c.decode(b'{"colour":"RED"}', E) == E(Alias.RED)
+    with pytest.raises(DecodeError):
+        c.decode(b'{"colour":"CRIMSON"}', E)
+
+
 def test_camel_case_names() -> None:
     @dataclass
     class N:

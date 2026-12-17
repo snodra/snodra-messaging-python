@@ -419,13 +419,13 @@ def test_what_the_codec_refuses_the_generator_refuses_too() -> None:
     assert "collection type" in _refused(range)
 
 
-def test_an_enum_with_repeated_values_lists_each_member_name() -> None:
+def test_an_enum_alias_is_not_listed() -> None:
     class Twin(enum.Enum):
         FIRST = "same"
         SECOND = "same"
         THIRD = "other"
 
-    assert schema_of(Twin, "t") == canon(f'{{{DIALECT},"title":"t","type":"string","enum":["FIRST","SECOND","THIRD"]}}')
+    assert schema_of(Twin, "t") == canon(f'{{{DIALECT},"title":"t","type":"string","enum":["FIRST","THIRD"]}}')
 
 
 def test_a_duck_typed_model_is_refused_unless_overridden() -> None:

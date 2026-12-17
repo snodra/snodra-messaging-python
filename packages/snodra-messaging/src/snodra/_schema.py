@@ -217,8 +217,8 @@ class _Generator:
         )
 
     def _enum(self, hint: type[enum.Enum], path: list[str]) -> dict[str, Any]:
-        # The codec writes each constant's name, whatever the member values hold (IntEnum included).
-        return {"type": "string", "enum": list(hint.__members__)}
+        # The codec writes each canonical member's name (aliases are neither listed nor decoded).
+        return {"type": "string", "enum": [member.name for member in hint]}
 
     def _object(self, cls: type, path: list[str]) -> dict[str, Any]:
         if cls in self._stack:

@@ -410,9 +410,9 @@ def _from_json(value: Any, hint: Any, path: str) -> Any:
             raise _Bad(path, "expected standard base64 with padding") from None
     if issubclass(hint, enum.Enum):
         if isinstance(value, str):
-            member = hint.__members__.get(value)
-            if member is not None:
-                return member
+            for member in hint:
+                if member.name == value:
+                    return member
         raise _Bad(path, f"not a constant name of {hint.__qualname__}")
     if hint is dt.datetime:
         parsed = _parse_datetime(value) if isinstance(value, str) else None
