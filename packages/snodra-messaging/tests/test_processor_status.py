@@ -79,7 +79,7 @@ async def test_every_tick_carries_one_status_per_processor_with_its_fields(hub: 
         assert row.subscription == f"orders-service.{name}"
         assert row.source == "snodra.events"
         assert row.event_store == "memory"
-        assert list(row.capabilities) == ["lag", "replay"]
+        assert list(row.capabilities) == ["browse", "lag", "replay"]
         assert row.state == hub_pb2.PROCESSOR_RUNNING
         assert [segment.segment for segment in row.segments] == ["0", "1"]  # the hub's segment order
         assert [segment.head for segment in row.segments] == heads

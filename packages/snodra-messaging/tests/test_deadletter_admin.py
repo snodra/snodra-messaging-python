@@ -38,6 +38,7 @@ CLOCK = 1_793_700_000_000
 
 
 def _admin(app: App, store: MemoryStore, *, processors: tuple[str, ...] = ("default", "mail")) -> DeadLetters:
+    store.use_clock(lambda: CLOCK)
     return DeadLetters("collection", store, app._events, app._codec, set(processors), lambda: CLOCK)
 
 
@@ -349,7 +350,7 @@ async def test_get_refuses_a_letter_of_a_processor_that_does_not_run_here() -> N
 
 async def _started_app(hub: FakeHub, store: MemoryStore, handler: Callable[[OrderPlaced], Awaitable[None]]) -> App:
     """A started app on ``store``: its ``default`` processor runs ``handler``, its ``mail`` processor a no-op."""
-    app = new_app(hub, store=store, event_store=MemoryEventStore(), outbox_enabled=False)
+    app = new_app(hub, store=store, event_store=MemoryEventStore(), outbox_enabled=False, _clock=lambda: CLOCK)
     app.event_handler(handler)
 
     @app.event_handler(processing_group="mail")

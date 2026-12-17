@@ -893,9 +893,13 @@ class App:
 
     async def _prepare_store(self) -> None:
         """Hands the message store its clock, then prepares or checks its schema when it implements the lifecycle."""
-        if self._store is None or not isinstance(self._store, StoreLifecycle):
+        if self._store is None:
             return
-        self._store.use_clock(self._clock)
+        use_clock = getattr(self._store, "use_clock", None)
+        if callable(use_clock):
+            use_clock(self._clock)
+        if not isinstance(self._store, StoreLifecycle):
+            return
         prepare = self._settings.store_init_schema
         what = "prepare" if prepare else "check"
         try:

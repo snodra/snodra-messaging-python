@@ -62,7 +62,7 @@ def _letter(
 
 
 async def test_park_is_idempotent_and_reads_keep_every_field() -> None:
-    store: MessageStore = MemoryStore()
+    store: MessageStore = MemoryStore(clock=lambda: 0)
     letter = _letter("3")
     assert await store.dead_letters.park(letter) is Parked.NEW
     assert await store.dead_letters.park(letter) is Parked.ALREADY
@@ -74,7 +74,7 @@ async def test_park_is_idempotent_and_reads_keep_every_field() -> None:
 
 
 async def test_head_and_earlier_ignore_invalid_letters_and_order_positions() -> None:
-    store = MemoryStore()
+    store = MemoryStore(clock=lambda: 0)
     head = _letter("9", parked_at_ms=3_000)
     earlier = _letter("4", parked_at_ms=2_000)
     invalid_small = _letter("1", reason=DeadLetterReason.INVALID, parked_at_ms=1_000)
@@ -89,7 +89,7 @@ async def test_head_and_earlier_ignore_invalid_letters_and_order_positions() -> 
 
 
 async def test_parked_keys_names_the_keys_of_the_given_segments_outside_invalid() -> None:
-    store = MemoryStore()
+    store = MemoryStore(clock=lambda: 0)
     for letter in (
         _letter("1", segment="0", key="a"),
         _letter("2", segment="1", key="b"),
@@ -103,7 +103,7 @@ async def test_parked_keys_names_the_keys_of_the_given_segments_outside_invalid(
 
 
 async def test_list_summaries_and_delete() -> None:
-    store = MemoryStore()
+    store = MemoryStore(clock=lambda: 0)
     first = _letter("2", parked_at_ms=1_000)
     second = _letter("1", parked_at_ms=2_000)
     await store.dead_letters.park(first)
@@ -120,7 +120,7 @@ async def test_list_summaries_and_delete() -> None:
 
 
 async def test_delete_in_joins_the_transaction_and_rolls_back() -> None:
-    store = MemoryStore()
+    store = MemoryStore(clock=lambda: 0)
     letter = _letter("7")
     await store.dead_letters.park(letter)
 
@@ -140,7 +140,7 @@ async def test_delete_in_joins_the_transaction_and_rolls_back() -> None:
 
 
 async def test_record_failure_updates_the_letter() -> None:
-    store = MemoryStore()
+    store = MemoryStore(clock=lambda: 0)
     letter = _letter("5", reason=DeadLetterReason.SEQUENCED)
     await store.dead_letters.park(replace(letter, blocked_by="head"))
     error = DeadLetterError.new("IllegalStateException", "still down")
@@ -153,7 +153,7 @@ async def test_record_failure_updates_the_letter() -> None:
 
 
 async def test_the_control_document_is_per_processor_and_not_paused_by_default() -> None:
-    store = MemoryStore()
+    store = MemoryStore(clock=lambda: 0)
     state = await store.control.get(PROCESSOR)
     assert state == ProcessorControlState(PROCESSOR)
     assert state.paused is False
@@ -175,7 +175,7 @@ async def test_the_control_document_is_per_processor_and_not_paused_by_default()
 
 
 async def test_the_lock_is_exclusive_renewable_and_expires() -> None:
-    store = MemoryStore()
+    store = MemoryStore(clock=lambda: 0)
     assert await store.control.lock(PROCESSOR, "op-1", 4_000, 1_000) == Locked.was_taken()
     held = await store.control.lock(PROCESSOR, "op-2", 9_000, 1_000)
     assert held.taken is False
@@ -198,7 +198,7 @@ async def test_the_lock_is_exclusive_renewable_and_expires() -> None:
 
 
 async def test_replay_ranges_are_replaced_and_removed_exactly() -> None:
-    store = MemoryStore()
+    store = MemoryStore(clock=lambda: 0)
     first = ReplayRange(SOURCE, "0", "1", "9")
     second = ReplayRange(SOURCE, "1", "3", "4")
     await store.control.set_replay(PROCESSOR, [first, second], 1_000)
@@ -209,7 +209,7 @@ async def test_replay_ranges_are_replaced_and_removed_exactly() -> None:
 
 
 async def test_delete_markers_removes_only_the_processors_stage_one_in_the_ranges() -> None:
-    store = MemoryStore()
+    store = MemoryStore(clock=lambda: 0)
 
     def marker(marker_id: str, processor: str, segment: str, position: str | None) -> ProcessedMarker:
         return ProcessedMarker(
@@ -240,7 +240,7 @@ async def test_delete_markers_removes_only_the_processors_stage_one_in_the_range
 
 
 async def test_get_returns_a_copy_the_caller_cannot_change_behind_the_store() -> None:
-    store = MemoryStore()
+    store = MemoryStore(clock=lambda: 0)
     letter = _letter("6")
     await store.dead_letters.park(letter)
     found = await store.dead_letters.get(letter.id)
