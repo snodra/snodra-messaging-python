@@ -405,9 +405,13 @@ class Dispatcher:
     def _info(request: hub_pb2.Request) -> MessageInfo:
         """What a handler of request reads as ``current_message()``."""
         headers = dict(request.headers)
-        # An empty correlationId is one the request carries: kept as it is.
-        # TODO(spec-gap): SG-9
-        return MessageInfo(request.id, request.type, headers.get(CORRELATION_ID, request.id), MappingProxyType(headers))
+        # A present but empty correlationId is no correlation id: the request's own id stands in.
+        return MessageInfo(
+            request.id,
+            request.type,
+            headers.get(CORRELATION_ID) or request.id,
+            MappingProxyType(headers),
+        )
 
     async def _call(
         self, handler: Handler, request: hub_pb2.Request, message: object, caller: Caller | None

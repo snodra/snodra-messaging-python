@@ -488,7 +488,7 @@ class SagaDispatchRelay:
             reason=entry.failure_reason.value,
             message=entry.failure_message or "",
         )
-        headers = {"correlation-id": entry.headers.get("correlation-id", entry.id)}
+        headers = {"correlation-id": entry.headers.get("correlation-id") or entry.id}
         failure: BaseException | None = None
         try:
             taken = await self._notice(notice, headers)

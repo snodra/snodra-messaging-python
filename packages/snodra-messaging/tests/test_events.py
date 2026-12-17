@@ -79,7 +79,7 @@ async def test_an_event_without_a_correlation_id_uses_its_own_id() -> None:
     assert entry.headers[EventHeaders.CORRELATION_ID] == "e-1"
 
 
-async def test_an_empty_handled_correlation_id_gets_a_fresh_one() -> None:
+async def test_an_empty_handled_correlation_id_uses_the_events_own_id() -> None:
     info = event_message(
         "e-1",
         "orders.OrderPlaced",
@@ -89,11 +89,10 @@ async def test_an_empty_handled_correlation_id_gets_a_fresh_one() -> None:
             EventHeaders.CORRELATION_ID: "",
         },
     )
+    assert info.correlation_id == "e-1"
     with event_handling(info, ""):
         entry = build_entry(OrderShipped(order_id="o-1"), key=None, seq=1, codec=JsonCodec())
-    correlation = entry.headers[EventHeaders.CORRELATION_ID]
-    assert correlation != ""
-    uuid.UUID(correlation)
+    assert entry.headers[EventHeaders.CORRELATION_ID] == "e-1"
 
 
 async def test_a_published_event_carries_the_callers_user_and_the_requests_correlation(hub: FakeHub) -> None:

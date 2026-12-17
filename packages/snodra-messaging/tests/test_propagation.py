@@ -77,9 +77,9 @@ async def test_the_handled_id_stands_in_for_a_missing_correlation_id(hub: FakeHu
     assert (headers["correlationId"], headers["x-tenant"]) == ("r-9", "t-1")
 
 
-async def test_an_empty_correlation_id_is_carried_on_as_it_is(hub: FakeHub) -> None:
+async def test_an_empty_correlation_id_reads_as_absent(hub: FakeHub) -> None:
     _, s = await _relaying(hub)
-    assert (await _nested(s, "r-10", {"correlationId": ""}))["correlationId"] == ""
+    assert (await _nested(s, "r-10", {"correlationId": ""}))["correlationId"] == "r-10"
 
 
 async def test_outside_any_handling_the_correlation_id_is_fresh(hub: FakeHub) -> None:

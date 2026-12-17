@@ -85,11 +85,12 @@ def event_timestamp(created_at_ms: int) -> str:
 
 def event_message(event_id: str, type_name: str, headers: Mapping[str, str]) -> MessageInfo:
     """What an event handler reads as :func:`snodra.current_message`."""
+    # A present but empty correlationId is no correlation id: the event's own id stands in.
     correlation_id = headers.get(EventHeaders.CORRELATION_ID)
     return MessageInfo(
         event_id,
         type_name,
-        event_id if correlation_id is None else correlation_id,
+        correlation_id or event_id,
         # A fresh mapping: the delivery's headers are never exposed for writing.
         MappingProxyType(dict(headers)),
     )
@@ -306,7 +307,7 @@ def event_headers(*, telemetry: Telemetry | None = None) -> dict[str, str]:
     carries one, its valid trace context.
 
     The correlation id is the handled message's, or a fresh UUID when there is none or it is empty; a published event
-    never carries an empty ``correlationId`` (SG-9). The user id is the verified caller's subject for a command or a
+    never carries an empty ``correlationId``. The user id is the verified caller's subject for a command or a
     query and the handled event's ``userId`` inside an event handler; a token never crosses into an event.
     """
     info = current_message()

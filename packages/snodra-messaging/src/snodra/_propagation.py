@@ -57,15 +57,15 @@ def outgoing_headers(
     telemetry: Telemetry | None = None,
 ) -> dict[str, str]:
     """The headers of a request sent now: the caller's own (checked by :func:`check_own`), then the ``correlationId``
-    of the request being handled (its id when it carries none, an empty one as it is; a new UUID outside any
-    handling), its ``authorization`` (``Bearer <token>``) when ``forward_jwt``, and its ``traceparent`` when it is a
+    of the request being handled (its id when it carries none or an empty one; a new UUID outside any handling), its
+    ``authorization`` (``Bearer <token>``) when ``forward_jwt``, and its ``traceparent`` when it is a
     valid one. If telemetry is provided, it may inject child trace context."""
     headers = check_own(own)
     info = current_message()
     if info is None:
         headers[CORRELATION_ID] = new_id()
     else:
-        headers[CORRELATION_ID] = info.correlation_id
+        headers[CORRELATION_ID] = info.correlation_id or info.id
         if forward_jwt and (authorization := info.headers.get(AUTHORIZATION)) is not None:
             token = bearer_token(authorization)
             if token is not None:
