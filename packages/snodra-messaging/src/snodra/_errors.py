@@ -218,7 +218,6 @@ def no_handler_detail(message: str) -> str | None:
     return message if _LIVE_VERSIONS in message else None
 
 
-# TODO(spec-gap): SG-1
 def error_from_wire(e: hub_pb2.Error, type_: str, *, subscription: bool = False) -> HubError:
     """The error a caller reads for a hub ``Error``; a code this library does not know reads as ``HANDLER_ERROR``.
 
@@ -229,12 +228,13 @@ def error_from_wire(e: hub_pb2.Error, type_: str, *, subscription: bool = False)
         code = ErrorCode(int(e.code))
     except ValueError:
         code = ErrorCode.HANDLER_ERROR
-    message = e.message
+    hub_message = _one_line(e.message)
+    message = hub_message
     detail: str | None = None
     match code:
         case ErrorCode.NO_HANDLER:
             message = f"No handler registered for '{type_}'"
-            detail = no_handler_detail(e.message)
+            detail = no_handler_detail(hub_message)
             if detail is not None:
                 message += f": {detail}"
         case ErrorCode.TIMEOUT:
@@ -258,7 +258,6 @@ def _one_line(text: str) -> str:
     return _LINE_BREAK.sub(" ", text)
 
 
-# TODO(spec-gap): SG-1
 def error_to_wire(request_id: str, exc: BaseException, codec: "Codec") -> hub_pb2.Error:
     """The ``Error`` a handler's exception is answered with: a message of one line, never a traceback.
 
@@ -273,7 +272,8 @@ def error_to_wire(request_id: str, exc: BaseException, codec: "Codec") -> hub_pb
     elif isinstance(exc, PermissionDenied):
         code, message = ErrorCode.PERMISSION_DENIED, text or "access denied"
     elif isinstance(exc, InvalidRequest):
-        code, message = ErrorCode.INVALID_REQUEST, text or "invalid request"
+        # A validation error the handler raises is the handler's failure, never the library's INVALID_REQUEST.
+        message = text or "invalid request"
     elif is_retryable(exc):
         message = text or "the external call failed and may be retried"
         details = RETRYABLE

@@ -80,7 +80,7 @@ async def test_own_types_are_answered_in_process(hub: FakeHub) -> None:
     with pytest.raises(HubError) as raised:
         await app.commands.send(PlaceOrder("invalid", []), Placed)
     assert (raised.value.code, raised.value.message, raised.value.details) == (
-        ErrorCode.INVALID_REQUEST,
+        ErrorCode.HANDLER_ERROR,
         "no lines",
         b"",
     )

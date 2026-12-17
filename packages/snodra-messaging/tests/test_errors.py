@@ -21,7 +21,7 @@ def test_every_code_reads_as_itself() -> None:
     assert error_from_wire(wire(42, "m"), "x.Y").code == snodra.ErrorCode.HANDLER_ERROR
 
 
-def test_the_messages_the_caller_reads() -> None:  # SG-1
+def test_the_messages_the_caller_reads() -> None:
     t = "orders.PlaceOrder"
 
     def msg(c: int, m: str = "hub says") -> str:
@@ -51,7 +51,7 @@ def test_a_hub_error_reads_as_its_message() -> None:
     assert (again.code, again.message, again.details) == (4, "boom", b"[]")
 
 
-def test_handler_failures_map_to_their_codes() -> None:  # SG-1
+def test_handler_failures_map_to_their_codes() -> None:
     def w(exc: BaseException) -> hub_pb2.Error:
         return error_to_wire("r-1", exc, JsonCodec())
 
@@ -67,7 +67,8 @@ def test_handler_failures_map_to_their_codes() -> None:  # SG-1
         w(snodra.Unauthenticated("no token")).code,
         w(snodra.PermissionDenied("no role")).code,
         w(snodra.InvalidRequest("bad")).code,
-    ) == (5, 7, 6)
+    ) == (5, 7, 4)
+    assert (w(snodra.InvalidRequest("bad")).message, w(snodra.InvalidRequest("bad")).details) == ("bad", b"")
     assert w(snodra.Unauthenticated("no token")).details == b""
     nested = error_from_wire(wire(1, "x"), "stock.Reserve")
     assert (w(nested).code, w(nested).message) == (4, "HubError: No handler registered for 'stock.Reserve'")
