@@ -27,7 +27,6 @@ from snodra import (
     ConfigurationError,
     ExternalRecord,
     ExternalSourceProvider,
-    Invalid,
     MemoryEventStore,
     MemoryStore,
     Settings,
@@ -89,9 +88,9 @@ def test_the_bootstrap_servers_come_from_the_environment_without_a_config(monkey
 
 def test_a_source_needs_a_name_a_service_and_a_topic_kafka_can_have() -> None:
     config = ExternalSourceConfig(topic="partner.printer")
-    with pytest.raises(Invalid, match="name"):
+    with pytest.raises(ConfigurationError, match="name"):
         KafkaExternalSource(" ", "orders-service", config)
-    with pytest.raises(Invalid, match="service"):
+    with pytest.raises(ConfigurationError, match="service"):
         KafkaExternalSource("printer", "", config)
     with pytest.raises(ConfigurationError, match="topic"):
         ExternalSourceConfig(topic=" ")

@@ -29,7 +29,7 @@ from types import MappingProxyType
 from typing import Any, Final, Literal
 
 from aiokafka import AIOKafkaConsumer
-from snodra import ConfigurationError, EventStoreSubscription, Failed, Invalid, SubscriptionSpec
+from snodra import ConfigurationError, EventStoreSubscription, Failed, SubscriptionSpec
 
 from snodra_kafka.kafka import _CLIENT_ID_LIMIT, KafkaConfig, KafkaSubscription, _valid_topic_name
 
@@ -164,17 +164,19 @@ class KafkaExternalSource:
     It never creates the partner's topic, whatever the partner's broker allows (see the module). A topic that does not
     exist yet is read once it exists, found within ``config.metadata_max_age_ms``.
 
-    Raises :class:`snodra.Invalid` for a blank ``name`` or ``service``. ``name`` is the name the source is registered
-    under (``app.external_source(name, source)``), which refuses another name and the reserved ones.
+    Raises :class:`snodra.ConfigurationError` for a blank ``name`` or ``service``. ``name`` is the name the source is
+    registered under (``app.external_source(name, source)``), which refuses another name and the reserved ones.
     """
 
     def __init__(
         self, name: str, service: str, config: ExternalSourceConfig, *, kafka: KafkaConfig | None = None
     ) -> None:
         if not name.strip():
-            raise Invalid("an external Kafka source needs a name")
+            raise ConfigurationError("an external Kafka source needs a name")
         if not service.strip():
-            raise Invalid(f"the external Kafka source {name!r} needs the service's name for its consumer group")
+            raise ConfigurationError(
+                f"the external Kafka source {name!r} needs the service's name for its consumer group"
+            )
         own = kafka if kafka is not None else KafkaConfig.from_env()
         # The partner's security is the source's consumer_options: the service's own subset and pass-through are not
         # taken over, as in every official library.

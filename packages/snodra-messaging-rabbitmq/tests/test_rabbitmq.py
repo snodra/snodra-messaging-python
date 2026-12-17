@@ -576,6 +576,30 @@ async def _partition_count_at_least(broker: Broker, source: str, count: int) -> 
     return len(await partition_streams(broker, source)) >= count
 
 
+async def test_bounds_use_stream_statistics_on_an_empty_stream(
+    create_source: CreateSource, make_store: MakeStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = await create_source(1, prefix="statistics")
+    store = make_store()
+    spec = SubscriptionSpec(name=f"orders-service.statistics-{uuid.uuid4().hex}", source=source)
+    admin = store.admin(spec)
+    reads: list[Any] = []
+    original = store._read_chunk
+
+    async def counting(*args: Any, **kwargs: Any) -> Any:
+        reads.append(args)
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(store, "_read_chunk", counting)
+    plan = await admin.plan(Earliest())
+    assert [item.start for item in plan] == ["0"]
+    assert reads == [], "no first chunk from StreamStats: empty with no chunk read"
+    await store.publish(event(source, "k-1", event_id="statistics-1"))
+    plan = await admin.plan(Latest())
+    assert [item.start for item in plan] == ["1"]
+    assert len(reads) == 2, "a non-empty stream reads its first and last chunk"
+
+
 async def test_an_admin_plan_of_a_vanished_stream_is_failed(
     broker: Broker, create_source: CreateSource, make_store: MakeStore
 ) -> None:

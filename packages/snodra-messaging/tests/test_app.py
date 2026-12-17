@@ -38,7 +38,10 @@ from snodra import (
     ClientCredentials,
     ConfigurationError,
     ErrorCode,
+    Failed,
     HubError,
+    MemoryEventStore,
+    MemoryStore,
     NeverSent,
     RegistrationRejected,
     SagaContext,
@@ -738,3 +741,27 @@ async def test_a_wait_in_flight_ends_when_the_app_shuts_down(hub: FakeHub) -> No
     await app.shutdown()
     with pytest.raises(RuntimeError, match="shut down"):
         await waiting
+
+
+async def test_the_event_store_is_opened_at_start_and_a_failure_stops_the_start(hub: FakeHub) -> None:
+    events = MemoryEventStore()
+    opened: list[str] = []
+
+    async def open_ok() -> None:
+        opened.append("opened")
+
+    events.open = open_ok  # type: ignore[attr-defined]
+    app = new_app(hub, store=MemoryStore(), event_store=events)
+    await app.start()
+    assert opened == ["opened"]
+    await app.shutdown()
+
+    failing = MemoryEventStore()
+
+    async def open_fail() -> None:
+        raise Failed("the management API did not answer")
+
+    failing.open = open_fail  # type: ignore[attr-defined]
+    broken = new_app(hub, store=MemoryStore(), event_store=failing)
+    with pytest.raises(Failed, match="management API"):
+        await broken.start()

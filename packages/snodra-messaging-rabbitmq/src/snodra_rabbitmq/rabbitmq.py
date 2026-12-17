@@ -52,6 +52,7 @@ import asyncio
 import base64
 import contextlib
 import json
+import logging
 import os
 import random
 import ssl
@@ -65,7 +66,6 @@ from dataclasses import dataclass, field, fields
 from functools import cmp_to_key
 from typing import Any, Final
 
-# TODO(spec-gap): SG-36
 from rstream import AMQPMessage, schema
 from rstream._pyamqp.message import Properties  # type: ignore[attr-defined]
 from rstream.amqp import amqp_decoder
@@ -118,6 +118,9 @@ from snodra_rabbitmq.routing import (
     routing_key,
     segment_of,
 )
+from snodra_rabbitmq.streamwire import StreamStats, stream_stats
+
+log = logging.getLogger(__name__)
 
 NAME: Final = "rabbitmq-streams"
 """The name this add-on reports as the processors' event store."""
@@ -239,8 +242,12 @@ class RabbitMQConfig:
             raise ConfigurationError(f"the RabbitMQ port must be 0 to 65535, got {self.port}")
         if not self.virtual_host:
             self.virtual_host = "/"
+        self.username = self.username.strip() or "guest"
+        self.password = self.password.strip() or "guest"
         self.password_file = _blank_none(self.password_file)
         self.tls_ca_file = _blank_none(self.tls_ca_file)
+        self.management_username = _blank_none(self.management_username)
+        self.management_password = _blank_none(self.management_password)
         self.management_password_file = _blank_none(self.management_password_file)
         self.management_ca_file = _blank_none(self.management_ca_file)
         if self.tls and self.tls_ca_file is None:
@@ -530,6 +537,9 @@ class RabbitMQEventStore:
         self._next_publishing_id = 1
         self._live: set[tuple[str, str, str]] = set()
         self._management: _Management | None = None
+        self._opened = False
+        self._metrics_disabled = False
+        self._eventless: dict[tuple[str, int, str], tuple[int, int]] = {}
         if self._config.management_url is not None:
             management_password = (
                 self._password if self._config.management_password is None else self._config.management_password
@@ -562,9 +572,38 @@ class RabbitMQEventStore:
 
     @property
     def capabilities(self) -> frozenset[Capability]:
-        if self._management is not None:
+        if self._management is not None and not self._metrics_disabled:
             return _CAPABILITIES | {Capability.REPLAY}
         return _CAPABILITIES
+
+    async def open(self) -> None:
+        """Asks the management API's overview once when one is configured.
+
+        A failing answer fails the open (the service does not start). When the overview says metrics collection is
+        off (``disable_stats`` or ``disable_metrics_collector`` true), the store declares no ``replay`` and logs a
+        warning: the consumer list would be empty whoever reads, so a reset could not see the members. Without a
+        management API, or when already opened, this does nothing.
+        """
+        if self._management is None or self._opened:
+            return
+        overview = await self._management.overview()
+        if not isinstance(overview, Mapping):
+            raise Failed("rabbitmq: the management API's overview is not an object")
+        disabled = False
+        for switch in ("disable_stats", "disable_metrics_collector"):
+            value = overview.get(switch)
+            if value is not None and not isinstance(value, bool):
+                raise Failed(f"rabbitmq: the management API's overview: {switch} is not a boolean")
+            if value is True:
+                disabled = True
+        self._opened = True
+        if disabled:
+            self._metrics_disabled = True
+            log.warning(
+                "rabbitmq: the management API's metrics collection is off (disable_stats or "
+                "disable_metrics_collector is true): the store opens without replay, as the consumer list would be "
+                "empty whoever reads"
+            )
 
     def supports(self, capability: Capability) -> bool:
         return capability in self.capabilities
@@ -692,6 +731,7 @@ class RabbitMQEventStore:
             await connection.close()
         self._layouts.clear()
         self._leaders.clear()
+        self._eventless.clear()
 
     def _member_id(self) -> str:
         """A random id per subscription instance, the ``snodra-member`` property."""
@@ -921,27 +961,35 @@ class RabbitMQEventStore:
             with contextlib.suppress(Exception):
                 await client.close()
 
+    async def _stream_stats(self, address: tuple[str, int], stream: str) -> StreamStats:
+        """The stream's statistics, read on its leader connection."""
+        client = await self._dial(address)
+        try:
+            return await self._request(f"the statistics of {stream!r}", stream_stats(client, stream))
+        except asyncio.CancelledError:
+            raise
+        except Failed:
+            raise
+        except Exception as error:
+            raise Failed(f"rabbitmq: the statistics of {stream!r}: {error}") from error
+        finally:
+            with contextlib.suppress(Exception):
+                await client.close()
+
     async def _bounds(self, address: tuple[str, int], stream: str) -> tuple[int, int, int, bool]:
         """A stream's first offset, its head, its last chunk's time and whether it is empty.
-        Both reads silent: empty. One silent beside one that answered: a failure, never a
-        shortened stream."""
-        # TODO(spec-gap): SG-38
-        first_read, last_read = await asyncio.gather(
-            self._read_chunk(address, stream, OffsetType.FIRST),
-            self._read_chunk(address, stream, OffsetType.LAST),
+
+        First the stream's statistics (StreamStats on the leader): no first chunk means empty with no read. Then one
+        read of the first chunk and one of the last, each quiet for at most :data:`QUIET`: both quiet is empty (and
+        remembered while the statistics stay the same), one quiet and the other not is a failure."""
+        return await bounds_with(
+            (address[0], address[1], stream),
+            self._eventless,
+            lambda: self._stream_stats(address, stream),
+            lambda: self._read_chunk(address, stream, OffsetType.FIRST),
+            lambda: self._read_chunk(address, stream, OffsetType.LAST),
+            stream,
         )
-        if first_read is None and last_read is None:
-            return 0, 0, 0, True
-        if first_read is None or last_read is None:
-            raise Failed(
-                f"rabbitmq: the bounds of {stream!r} were not read: one read answered, the other did not "
-                f"within {duration_text(QUIET)}"
-            )
-        first = int(first_read.chunk_first_offset)
-        head = int(last_read.chunk_first_offset) + int(last_read.num_records)
-        if head < first:
-            head = first
-        return first, head, int(last_read.timestamp), False
 
     async def _offset_at(self, address: tuple[str, int], stream: str, timestamp_ms: int, first: int, head: int) -> int:
         """The first offset of a chunk written at or after ``timestamp_ms``, else the head."""
@@ -986,6 +1034,45 @@ class RabbitMQEventStore:
                 await client.stop_queue_listener_task(1)
             with contextlib.suppress(Exception):
                 await client.close()
+
+
+async def bounds_with(
+    key: tuple[str, int, str],
+    cache: dict[tuple[str, int, str], tuple[int, int]],
+    stats: Callable[[], Awaitable[StreamStats]],
+    read_first: Callable[[], Awaitable[schema.Deliver | None]],
+    read_last: Callable[[], Awaitable[schema.Deliver | None]],
+    stream: str,
+) -> tuple[int, int, int, bool]:
+    """A stream's bounds over its statistics and two chunk reads, remembering eventless streams (chunks of
+    offset-tracking entries only) while their statistics stay unchanged."""
+    found = await stats()
+    if not found.has_chunk:
+        return 0, 0, 0, True
+    known = (found.first_chunk_id, found.committed_chunk_id)
+    if found.committed_chunk_id >= 0 and cache.get(key) == known:
+        return 0, 0, 0, True
+    first_read, last_read = await asyncio.gather(read_first(), read_last())
+    if first_read is None and last_read is None:
+        if found.committed_chunk_id >= 0:
+            if len(cache) >= 10_000:
+                cache.clear()
+            cache[key] = known
+        return 0, 0, 0, True
+    if first_read is None or last_read is None:
+        raise Failed(
+            f"rabbitmq: the bounds of {stream!r} were not read: one read answered, the other did not "
+            f"within {duration_text(QUIET)}"
+        )
+    cache.pop(key, None)
+    ordered_first, ordered_last = first_read, last_read
+    if int(ordered_first.chunk_first_offset) > int(ordered_last.chunk_first_offset):
+        ordered_first, ordered_last = ordered_last, ordered_first
+    first = int(ordered_first.chunk_first_offset)
+    head = int(ordered_last.chunk_first_offset) + int(ordered_last.num_records)
+    if head < first:
+        head = first
+    return first, head, int(ordered_last.timestamp), False
 
 
 class _PublisherConnection:
@@ -1741,7 +1828,6 @@ class RabbitMQAdmin:
             raise Failed(f"rabbitmq: the reset of {self._spec.name!r}: {error}") from error
 
     async def _apply(self, ranges: Sequence[ReplayRange]) -> None:
-        # TODO(spec-gap): SG-41
         if not ranges:
             return
         members = await self.members()
@@ -1881,18 +1967,11 @@ class _Management:
         self._timeout = timeout
         self._context = context
 
+    async def overview(self) -> Any:
+        """The management API's overview, read once when the store opens."""
+        return await self._get("overview")
+
     async def members(self, name: str, streams: Sequence[str]) -> list[str]:
-        # TODO(spec-gap): SG-40
-        overview = await self._get("overview")
-        if isinstance(overview, Mapping):
-            disabled = overview.get("disable_stats")
-            if disabled is not None and not isinstance(disabled, bool):
-                raise Failed("rabbitmq: the management API's overview: disable_stats is not a boolean")
-            if disabled is True:
-                raise Failed(
-                    "rabbitmq: the management API's metrics collection is off, so it cannot list the subscription's "
-                    "members (management.disable_stats / management_agent.disable_metrics_collector)"
-                )
         body = await self._get("stream/consumers/" + urllib.parse.quote(self._vhost, safe=""))
         consumers = parse_consumers(body)
         known = set(streams)
@@ -1945,8 +2024,7 @@ def parse_consumers(body: Any) -> list[_Consumer]:
     """The management API's consumer list: its array (or a paged answer's ``items``), each with
     ``queue.name``, ``properties.name`` and ``properties.snodra-member``. A consumer without the
     member property falls back to ``<connection name>:<subscription id>`` and is a member too
-    (SG-37). A consumer without a name is an unnamed reader (a browser's), not a subscription's."""
-    # TODO(spec-gap): SG-37
+    A consumer without a name is an unnamed reader (a browser's), not a subscription's."""
     if isinstance(body, list):
         items = body
     elif isinstance(body, Mapping) and isinstance(body.get("items"), list):

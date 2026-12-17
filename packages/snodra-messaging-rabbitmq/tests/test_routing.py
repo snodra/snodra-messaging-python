@@ -5,10 +5,11 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import pytest
-from snodra import ConfigurationError, Invalid, segment_order
+from snodra import Capability, ConfigurationError, Failed, Invalid, segment_order
 from snodra_rabbitmq import (
     HASH_SEED,
     RabbitMQConfig,
+    RabbitMQEventStore,
     committed_offset,
     compare_positions,
     murmur3,
@@ -151,3 +152,66 @@ async def test_an_empty_source_or_name_is_invalid() -> None:
         with pytest.raises(Invalid, match="a subscription needs a name and a source"):
             store.admin(spec)
     await store.close()
+
+
+async def test_open_asks_the_overview_once_and_drops_replay_when_metrics_are_off(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The management overview decides replay: either flag true drops it with a warning; a failed overview fails
+    the open; a second open asks nothing more."""
+    import logging
+
+    store = RabbitMQEventStore(RabbitMQConfig(management_url="http://rabbitmq:15672"))
+    assert store._management is not None
+    seen: list[str] = []
+
+    async def overview() -> object:
+        seen.append("overview")
+        return {"disable_stats": False, "disable_metrics_collector": False}
+
+    monkeypatch.setattr(store._management, "overview", overview)
+    await store.open()
+    await store.open()
+    assert seen == ["overview"]
+    assert Capability.REPLAY in store.capabilities
+
+    for flags in (
+        {"disable_stats": True, "disable_metrics_collector": False},
+        {"disable_stats": False, "disable_metrics_collector": True},
+    ):
+        disabled = RabbitMQEventStore(RabbitMQConfig(management_url="http://rabbitmq:15672"))
+        assert disabled._management is not None
+
+        async def answer(flags: dict[str, bool] = flags) -> object:
+            return flags
+
+        monkeypatch.setattr(disabled._management, "overview", answer)
+        with caplog.at_level(logging.WARNING, logger="snodra_rabbitmq.rabbitmq"):
+            await disabled.open()
+        assert Capability.REPLAY not in disabled.capabilities
+        assert Capability.BROWSE in disabled.capabilities
+        assert any("metrics collection is off" in record.message for record in caplog.records)
+
+    failing = RabbitMQEventStore(RabbitMQConfig(management_url="http://rabbitmq:15672"))
+    assert failing._management is not None
+
+    async def broken() -> object:
+        raise Failed("rabbitmq: the management API (http://rabbitmq:15672): refused")
+
+    monkeypatch.setattr(failing._management, "overview", broken)
+    with pytest.raises(Failed, match="management API"):
+        await failing.open()
+
+    malformed = RabbitMQEventStore(RabbitMQConfig(management_url="http://rabbitmq:15672"))
+    assert malformed._management is not None
+
+    async def wrong() -> object:
+        return {"disable_stats": "yes"}
+
+    monkeypatch.setattr(malformed._management, "overview", wrong)
+    with pytest.raises(Failed, match="disable_stats is not a boolean"):
+        await malformed.open()
+
+    plain = RabbitMQEventStore(RabbitMQConfig())
+    await plain.open()
+    assert plain.capabilities == frozenset({Capability.BROWSE, Capability.LAG, Capability.NATIVE_DEAD_LETTER})

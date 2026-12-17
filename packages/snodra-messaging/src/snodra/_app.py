@@ -863,6 +863,7 @@ class App:
         await self._check_store_ports()
         contracts, event_contracts = declare(self._registry, self._events, self._sagas)
         await self._prepare_store()
+        await self._open_event_store()
         await self._check_external_startup()
         self._saga_runtime = self._build_saga_runtime()
         self._build_local_dispatch()
@@ -904,6 +905,18 @@ class App:
                 await self._store.check_schema()
         except Exception as error:
             raise SnodraError(f"the message store {self._store.name} could not {what} its schema: {error}") from error
+
+    async def _open_event_store(self) -> None:
+        """Opens the event store when it has an asynchronous ``open`` (the RabbitMQ Streams store asks its management
+        API's overview once there); a failure fails the startup."""
+        if self._event_store is None:
+            return
+        opener = getattr(self._event_store, "open", None)
+        if opener is None or not callable(opener):
+            return
+        result = opener()
+        if inspect.isawaitable(result):
+            await result
 
     async def _check_external_startup(self) -> None:
         """Refuses an idempotent handler without a usable external-call port, after the schema is ready."""

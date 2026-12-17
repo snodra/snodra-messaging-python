@@ -374,6 +374,25 @@ def test_a_blank_password_is_unset_and_the_default_applies(monkeypatch: pytest.M
     assert config.management_password_value == "guest"
 
 
+def test_the_constructor_trims_its_secrets_and_applies_the_defaults() -> None:
+    """Like the environment variables: the constructor trims its credentials and treats blank ones as unset."""
+    config = RabbitMQConfig(
+        username="  monitor ",
+        password="  ",
+        management_username="   ",
+        management_password="  ",
+    )
+    assert config.username == "monitor"
+    assert config.password == "guest"
+    assert config.management_username is None
+    assert config.management_password is None
+    trimmed = RabbitMQConfig(password="  stream-secret  ", management_password="  management-secret  ")
+    assert (trimmed.password, trimmed.management_password) == ("stream-secret", "management-secret")
+    assert trimmed.management_password_value == "management-secret"
+    defaults = RabbitMQConfig(username=" ", password="\n")
+    assert (defaults.username, defaults.password) == ("guest", "guest")
+
+
 def test_surrounding_whitespace_is_trimmed_from_the_password_variables(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SNODRA_RABBITMQ_PASSWORD", "  stream-secret  ")
     monkeypatch.setenv("SNODRA_RABBITMQ_MANAGEMENT_PASSWORD", "  management-secret  ")

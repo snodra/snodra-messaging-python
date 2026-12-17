@@ -6,3 +6,4 @@ snodra_rabbitmq/__init__.py
 snodra_rabbitmq/py.typed
 snodra_rabbitmq/rabbitmq.py
 snodra_rabbitmq/routing.py
+snodra_rabbitmq/streamwire.py
