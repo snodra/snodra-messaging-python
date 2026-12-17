@@ -104,7 +104,7 @@ async def test_the_prepare_log_writes_the_lease_as_a_duration_and_the_lock_refus
 ) -> None:
     clock = Clock(NOW)
     app, store, _ = await _app(hub, clock=clock, timings=_timings(processor_control_poll=5.0))
-    await store.control.lock("default", "op-1", NOW + 30_000, NOW)
+    await store.control.lock("default", "op-1", NOW + 30_123, NOW)
 
     @app.event_handler
     async def on_placed(event: OrderPlaced) -> None:
@@ -116,7 +116,7 @@ async def test_the_prepare_log_writes_the_lease_as_a_duration_and_the_lock_refus
     refused = await processors.reset.prepare("default", "op-2", 30_000)
     assert isinstance(refused, ResetRefused)
     assert refused.code == "LOCKED"
-    assert refused.message == f"operation op-1 holds the lock of processor default until {NOW + 30_000}"
+    assert refused.message == "operation op-1 holds the lock of processor default until 2026-11-03T10:00:30.123Z"
     clock.advance(40.0)
     await processors._read_and_apply(initial=False)
     assert processors.statuses()[0].operation_id == ""

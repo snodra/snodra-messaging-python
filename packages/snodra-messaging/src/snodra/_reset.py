@@ -31,6 +31,7 @@ import logging
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from functools import cmp_to_key
 from typing import TYPE_CHECKING, Final
 
@@ -113,6 +114,16 @@ class ResetDone:
 
 type ResetReply = ResetOk | ResetRefused | ResetDone
 """What one reset action answered."""
+
+
+def _instant(ms: int) -> str:
+    """Epoch milliseconds as an ISO-8601 UTC timestamp, as Kotlin's ``Instant`` prints it."""
+    seconds, millis = divmod(ms, 1000)
+    at = datetime.fromtimestamp(seconds, UTC)
+    text = at.strftime("%Y-%m-%dT%H:%M:%S")
+    if millis:
+        text += f".{millis:03d}"
+    return text + "Z"
 
 
 def replaying(
@@ -336,7 +347,8 @@ class ResetMachine:
                 return ResetRefused("LOCKED", f"another operation holds the lock of processor {processor}")
             return ResetRefused(
                 "LOCKED",
-                f"operation {holder.id} holds the lock of processor {processor} until {holder.lease_until_ms}",
+                f"operation {holder.id} holds the lock of processor {processor} until "
+                f"{_instant(holder.lease_until_ms)}",
             )
         self._held[processor] = (operation, lease_ms)
         self._processors.bump(processor)
