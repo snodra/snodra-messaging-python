@@ -35,7 +35,6 @@ from functools import cmp_to_key
 from typing import TYPE_CHECKING, Final
 
 from snodra._durations import duration_text, duration_text_ms
-from snodra._durations import duration_text as _duration_text
 from snodra._eventstore import (
     Capability,
     EventStore,
@@ -197,8 +196,6 @@ class ResetMachine:
         execute_limit: float = EXECUTE_LIMIT,
         lease_extension: float = LEASE_EXTENSION,
         finished_kept: float = FINISHED_KEPT,
-        prepare_bound: float = 8.0,
-        prepare_cancel_after: float = 5.0,
     ) -> None:
         self._processors = processors
         self._store = store
@@ -209,8 +206,6 @@ class ResetMachine:
         self._execute_limit = execute_limit
         self._lease_extension = lease_extension
         self._finished_kept = finished_kept
-        self._prepare_bound = prepare_bound
-        self._prepare_cancel_after = prepare_cancel_after
         self._held: dict[str, tuple[str, int]] = {}  # processor -> (operation id, lease ms)
         self._executing: dict[str, str] = {}
         self._ended: dict[tuple[str, str], float] = {}  # (processor, operation) -> monotonic deadline
@@ -300,7 +295,7 @@ class ResetMachine:
 
         Waits at most the prepare bound (8 s from the request's arrival ``arrived``) for the consumer to stop; a
         handler still running at the bound leaves the lock taken and answers FAILED."""
-        bound_text = _duration_text(self._prepare_bound)
+        bound_text = duration_text(self._processors.prepare_bound)
         operation = operation.strip()
         if not processor or not self._processors.runs(processor):
             return ResetRefused("UNKNOWN_PROCESSOR", f"processor {processor} does not run on this instance")
@@ -341,7 +336,7 @@ class ResetMachine:
                 return ResetRefused("LOCKED", f"another operation holds the lock of processor {processor}")
             return ResetRefused(
                 "LOCKED",
-                f"operation {holder.id} holds the lock of processor {processor} until {holder.lease_until_ms} ms",
+                f"operation {holder.id} holds the lock of processor {processor} until {holder.lease_until_ms}",
             )
         self._held[processor] = (operation, lease_ms)
         self._processors.bump(processor)
@@ -355,11 +350,11 @@ class ResetMachine:
             return self._not_stopped(processor, operation, bound_text)
         await self._processors.converge(processor, initial=False)
         log.info(
-            "Processor %s prepared for reset operation %s: left the subscription %s for %d ms",
+            "Processor %s prepared for reset operation %s: left the subscription %s for %s",
             processor,
             operation,
             self._processors.consumer(processor).subscription.name,
-            lease_ms,
+            duration_text_ms(lease_ms),
         )
         return ResetOk(f"stopped, left the subscription {self._processors.consumer(processor).subscription.name}")
 

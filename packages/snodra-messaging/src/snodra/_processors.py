@@ -112,8 +112,6 @@ class Processors:
             execute_limit=timings.reset_execute_limit,
             lease_extension=timings.reset_lease_extension,
             finished_kept=timings.reset_finished_kept,
-            prepare_bound=timings.prepare_bound,
-            prepare_cancel_after=timings.prepare_cancel_after,
         )
         self._consumer_tasks: dict[str, asyncio.Task[None]] = {}
         self._tasks: list[asyncio.Task[None]] = []
@@ -128,6 +126,11 @@ class Processors:
     def names(self) -> tuple[str, ...]:
         """The processors this instance runs, ``default`` first, then the named ones."""
         return self._names
+
+    @property
+    def prepare_bound(self) -> float:
+        """The longest a reset prepare or a control-poll stop waits for a processor to stop (seconds)."""
+        return self._timings.prepare_bound
 
     @property
     def dead_letters(self) -> DeadLetters:

@@ -9,9 +9,12 @@ https://snodra.damoreira.com/docs/server/processor-control/.
 from __future__ import annotations
 
 import asyncio
+import logging
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 
+import pytest
 from eventhelpers import Clock, OrderPlaced
 from fakehub import FakeHub
 from helpers import SCALED, acknowledged, eventually, new_app, processors_of
@@ -94,6 +97,33 @@ async def _publish(app: App, *ids: str) -> None:
 
 async def _handle_until(seen: list[str], count: int) -> None:
     await eventually(lambda: len(seen) >= count, within=3.0)
+
+
+async def test_the_prepare_log_writes_the_lease_as_a_duration_and_the_lock_refusal_its_timestamp(
+    hub: FakeHub, caplog: pytest.LogCaptureFixture
+) -> None:
+    clock = Clock(NOW)
+    app, store, _ = await _app(hub, clock=clock, timings=_timings(processor_control_poll=5.0))
+    await store.control.lock("default", "op-1", NOW + 30_000, NOW)
+
+    @app.event_handler
+    async def on_placed(event: OrderPlaced) -> None:
+        pass
+
+    await app.start()
+    await eventually(lambda: processors_of(app).statuses()[0].operation_id == "op-1")
+    processors = processors_of(app)
+    refused = await processors.reset.prepare("default", "op-2", 30_000)
+    assert isinstance(refused, ResetRefused)
+    assert refused.code == "LOCKED"
+    assert refused.message == f"operation op-1 holds the lock of processor default until {NOW + 30_000}"
+    clock.advance(40.0)
+    await processors._read_and_apply(initial=False)
+    assert processors.statuses()[0].operation_id == ""
+    with caplog.at_level(logging.INFO, logger="snodra._reset"):
+        assert isinstance(await processors.reset.prepare("default", "op-2", 30_000), ResetOk)
+    messages = [r.getMessage() for r in caplog.records if r.name == "snodra._reset"]
+    assert any(m.endswith("left the subscription orders-service.default for 30s") for m in messages), messages
 
 
 async def test_prepare_takes_the_lock_leaves_the_subscription_and_a_late_renewal_is_refused(hub: FakeHub) -> None:
@@ -1184,6 +1214,159 @@ async def test_a_reader_that_rejoins_between_the_plan_and_the_move_stops_the_res
     assert events.admin_instance is not None
     assert events.admin_instance.applied == 0, "the positions moved while a reader was back"
     assert isinstance(await processors.reset.finish("default", "op-1"), ResetOk)
+
+
+class _SlowPauseControl:
+    """A control store whose pause write waits on a gate before reaching the inner store."""
+
+    def __init__(self, inner: ProcessorControlStore, gate: asyncio.Event) -> None:
+        self._inner = inner
+        self._gate = gate
+        self.entered = asyncio.Event()
+
+    async def set_paused(self, processor: str, paused: bool, by: str, now_ms: int) -> None:
+        self.entered.set()
+        await self._gate.wait()
+        await self._inner.set_paused(processor, paused, by, now_ms)
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._inner, name)
+
+
+async def test_a_foreign_reset_poll_does_not_hold_a_queued_control_request(hub: FakeHub) -> None:
+    """While the poll stops a consumer under a foreign reset lock, a control request queued behind a slow pause is
+    answered within its bound."""
+    store = MemoryStore()
+    gate = asyncio.Event()
+    control = _SlowPauseControl(store.control, gate)
+    store.control = control  # type: ignore[assignment]
+    events = MemoryEventStore(segments=2)
+    app = new_app(
+        hub,
+        store=store,
+        event_store=events,
+        outbox_poll_interval=0.01,
+        _timings=_timings(processor_control_poll=5.0, prepare_bound=0.5, prepare_cancel_after=0.05),
+    )
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    @app.event_handler
+    async def on_placed(event: OrderPlaced) -> None:
+        entered.set()
+        while not release.is_set():
+            try:
+                await asyncio.sleep(0.01)
+            except asyncio.CancelledError:
+                continue
+
+    await app.start()
+    poll: asyncio.Task[None] | None = None
+    try:
+        await _running(app)
+        processors = processors_of(app)
+        await _publish(app, "o-1")
+        await asyncio.wait_for(entered.wait(), 3.0)
+        now = time.time_ns() // 1_000_000
+        await store.control.lock("default", "foreign", now + 60_000, now)
+        s = await acknowledged(hub)
+        await s.send(
+            hub_pb2.ServerMessage(
+                control=hub_pb2.ControlRequest(control_id="p-1", processor="default", pause=hub_pb2.ProcessorPause())
+            )
+        )
+        await asyncio.wait_for(control.entered.wait(), 2.0)
+        await s.send(
+            hub_pb2.ServerMessage(
+                control=hub_pb2.ControlRequest(
+                    control_id="l-1", processor="default", dead_letter_list=hub_pb2.DeadLetterList(limit=10)
+                )
+            )
+        )
+        poll = asyncio.create_task(processors._read_and_apply(initial=False))
+        await eventually(lambda: processors.consumer("default").operation_id == "foreign", within=2.0)
+        await asyncio.sleep(0.05)  # the poll is now waiting for the stuck consumer to stop
+        gate.set()
+        first = await s.recv_control_reply(within=1.0)
+        second = await s.recv_control_reply(within=1.0)
+        assert {first.control_id, second.control_id} == {"p-1", "l-1"}
+        assert not poll.done(), "the queued control requests were answered before the poll's stop bound"
+    finally:
+        release.set()
+        gate.set()
+        if poll is not None:
+            await asyncio.gather(poll, return_exceptions=True)
+        await app.shutdown()
+
+
+async def test_a_prepare_queued_behind_another_action_honours_its_arrival_stamp(hub: FakeHub) -> None:
+    """A prepare queued behind a slow control action measures its 400ms bound from its arrival, not from when the
+    action finished."""
+    store = MemoryStore()
+    gate = asyncio.Event()
+    control = _SlowPauseControl(store.control, gate)
+    store.control = control  # type: ignore[assignment]
+    events = MemoryEventStore(segments=2)
+    app = new_app(
+        hub,
+        store=store,
+        event_store=events,
+        outbox_poll_interval=0.01,
+        _timings=_timings(processor_control_poll=5.0, prepare_bound=0.4, prepare_cancel_after=0.1),
+    )
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    @app.event_handler
+    async def on_placed(event: OrderPlaced) -> None:
+        entered.set()
+        while not release.is_set():
+            try:
+                await asyncio.sleep(0.01)
+            except asyncio.CancelledError:
+                continue
+
+    await app.start()
+    try:
+        await _running(app)
+        await _publish(app, "o-1")
+        await asyncio.wait_for(entered.wait(), 3.0)
+        s = await acknowledged(hub)
+        await s.send(
+            hub_pb2.ServerMessage(
+                control=hub_pb2.ControlRequest(control_id="p-1", processor="default", pause=hub_pb2.ProcessorPause())
+            )
+        )
+        await asyncio.wait_for(control.entered.wait(), 2.0)
+        sent = time.monotonic()
+        await s.send(
+            hub_pb2.ServerMessage(
+                control=hub_pb2.ControlRequest(
+                    control_id="prep-1",
+                    processor="default",
+                    reset_prepare=hub_pb2.ResetPrepare(operation_id="op-1", lease_ms=30_000),
+                )
+            )
+        )
+        await asyncio.sleep(0.32)  # the pause action holds the worker while the prepare's bound runs down
+        gate.set()
+        replies = [await s.recv_control_reply(within=1.0), await s.recv_control_reply(within=1.0)]
+        elapsed = time.monotonic() - sent
+        by_id = {reply.control_id: reply for reply in replies}
+        assert by_id["p-1"].ok.detail == "paused"
+        prepare = by_id["prep-1"]
+        assert prepare.WhichOneof("result") == "refused"
+        assert prepare.refused.code == hub_pb2.CONTROL_REFUSAL_FAILED
+        assert "did not stop within 400ms" in prepare.refused.message
+        assert elapsed < 0.55, f"the prepare waited {elapsed:.2f}s: its arrival stamp was not honoured"
+        state = await store.control.get("default")
+        assert state is not None
+        assert state.operation is not None
+        assert state.operation.id == "op-1", "the failed prepare keeps its lock"
+    finally:
+        release.set()
+        gate.set()
+        await app.shutdown()
 
 
 async def _await_polls(processors: Processors, count: int, within: float = 3.0) -> None:
