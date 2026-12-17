@@ -13,6 +13,7 @@ snodra/_credentials.py
 snodra/_deadletters.py
 snodra/_deadline.py
 snodra/_dispatch.py
+snodra/_durations.py
 snodra/_errors.py
 snodra/_events.py
 snodra/_eventstore.py

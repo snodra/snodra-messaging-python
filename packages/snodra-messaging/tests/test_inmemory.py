@@ -101,7 +101,7 @@ async def test_a_dead_letter_is_read_back_and_awaited() -> None:
 
 async def test_an_in_memory_wait_that_runs_out_says_what_it_saw() -> None:
     async with InMemory("audit") as memory:
-        with pytest.raises(AssertionError, match=r"within 0.05s; saw \[\]"):
+        with pytest.raises(AssertionError, match=r"within 50ms; saw \[\]"):
             await memory.await_published(1, within=0.05)
 
 

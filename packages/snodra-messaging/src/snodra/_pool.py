@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Final
 from snodra._connection import _TYPE_LISTS, HubConnection, Rejection, _Stream, settle
 from snodra._credentials import HubCredentials
 from snodra._dispatch import Dispatcher
+from snodra._durations import duration_text
 from snodra._errors import RegistrationRejected
 from snodra._hubpb import hub_pb2
 from snodra._meta import client_version
@@ -590,7 +591,7 @@ class Pool:
                     for f in acks:
                         await f
             except TimeoutError:
-                log.debug("Not every hub acknowledged the empty Register within %.2f s", t.deregister_wait)
+                log.debug("Not every hub acknowledged the empty Register within %s", duration_text(t.deregister_wait))
         if end_subscriptions is not None:
             end_subscriptions()
         if drain is not None:
@@ -605,7 +606,7 @@ class Pool:
                 for c in self.connections:
                     await c.wait_ended()
         except TimeoutError:
-            log.debug("Not every hub finished its stream within %.2f s of the half-close", t.close_wait)
+            log.debug("Not every hub finished its stream within %s of the half-close", duration_text(t.close_wait))
 
     async def close(self) -> None:
         """Ends every connection and its tasks, all at once; waits for them even when cancelled meanwhile (then

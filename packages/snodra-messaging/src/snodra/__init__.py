@@ -25,6 +25,7 @@ from snodra._connection import Rejection
 from snodra._context import MessageInfo, current_caller, current_message
 from snodra._credentials import AccessToken, ClientCredentials, Token, TokenFile, TokenSource
 from snodra._deadletters import DeadLetters, RetryAllOutcome, RetryOutcome
+from snodra._durations import duration_text, duration_text_ms
 from snodra._errors import (
     ConfigurationError,
     DeadLettersNotKept,
@@ -328,6 +329,8 @@ __all__ = [
     "current_message",
     "current_transaction",
     "dead_letter_source",
+    "duration_text",
+    "duration_text_ms",
     "env",
     "is_retryable",
     "is_unknown_outcome",

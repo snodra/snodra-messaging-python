@@ -36,6 +36,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
 from typing import Final
 
+from snodra._durations import duration_text
 from snodra._store import (
     MAX_PAYLOAD_DEPTH,
     Association,
@@ -1223,7 +1224,7 @@ async def two_transactions_starting_one_saga_key_leave_one_live_saga(store: Mess
             await asyncio.wait_for(sagas.insert(document, tx=tx), START_WAIT)
         except TimeoutError:
             await store.rollback(tx)
-            raise AssertionError(f"the start blocked for more than {START_WAIT:g} s") from None
+            raise AssertionError(f"the start blocked for more than {duration_text(START_WAIT)}") from None
         except Exception as error:
             outcomes[index] = error
             await store.rollback(tx)
@@ -1237,7 +1238,7 @@ async def two_transactions_starting_one_saga_key_leave_one_live_saga(store: Mess
         except TimeoutError:
             with contextlib.suppress(Exception):
                 await store.rollback(tx)
-            raise AssertionError(f"the commit blocked for more than {START_WAIT:g} s") from None
+            raise AssertionError(f"the commit blocked for more than {duration_text(START_WAIT)}") from None
         except Exception as error:
             outcomes[index] = error
     wins = [index for index, outcome in enumerate(outcomes) if outcome is None]

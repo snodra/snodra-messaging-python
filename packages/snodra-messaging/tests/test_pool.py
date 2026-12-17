@@ -499,7 +499,7 @@ async def test_no_new_hop_after_the_deadline(hub: FakeHub, hub2: FakeHub) -> Non
     r2 = await s2.recv_request()
     await asyncio.sleep(0.5)  # the deadline passes while the hub holds the request
     await s2.send(hub_error(r2.id, hub_pb2.NO_HANDLER, "no live instance"))
-    with pytest.raises(NeverSent, match=r"^no hub took the request within 300 ms$"):
+    with pytest.raises(NeverSent, match=r"^no hub took the request within 300ms$"):
         await call
     await s1.nothing(0.2, "request")  # hub-1 was untried, and never saw it
 

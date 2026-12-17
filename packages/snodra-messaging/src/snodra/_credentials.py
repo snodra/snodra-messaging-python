@@ -29,6 +29,7 @@ from typing import Final, Protocol, runtime_checkable
 
 from snodra import _http
 from snodra._backoff import jitter, next_wait
+from snodra._durations import duration_text
 from snodra._errors import ConfigurationError
 from snodra._hubpb import hub_pb2
 from snodra._meta import client_version
@@ -515,7 +516,7 @@ class TokenProvider:
             except TokenError:
                 raise
             except TimeoutError:
-                raise TokenError(f"no access token within {self._timeout:g} s") from None
+                raise TokenError(f"no access token within {duration_text(self._timeout)}") from None
             except Exception as e:
                 raise TokenError(clip(f"the token source failed: {type(e).__name__}: {e}")) from None
             issued = self._publish(token)
@@ -536,7 +537,9 @@ class TokenProvider:
             lifetime = self._default_lifetime
             if not self._no_expiry_warned:
                 self._no_expiry_warned = True
-                log.warning("The access token for the hubs names no expiry: renewed as one of %g s", lifetime)
+                log.warning(
+                    "The access token for the hubs names no expiry: renewed as one of %s", duration_text(lifetime)
+                )
         else:
             lifetime = float(token.expires_at) - time.time()
             if math.isnan(lifetime) or lifetime <= 0:
@@ -554,7 +557,11 @@ class TokenProvider:
             max(refresh_at(lifetime, self._min_margin), MIN_RENEWAL_INTERVAL),
         )
         self._current = self._published = issued
-        log.debug("Access token for the hubs fetched (generation %d), valid for %.0f s", issued.generation, lifetime)
+        log.debug(
+            "Access token for the hubs fetched (generation %d), valid for %s",
+            issued.generation,
+            duration_text(lifetime),
+        )
         if renewed:
             for changed in list(self._listeners):
                 try:
@@ -591,9 +598,9 @@ class TokenProvider:
                 text = str(e)
                 log.log(
                     logging.WARNING if text != logged else logging.DEBUG,
-                    "Renewing the access token for the hubs failed (%s): keeping the current one, retrying in %.2f s",
+                    "Renewing the access token for the hubs failed (%s): keeping the current one, retrying in %s",
                     text,
-                    retry,
+                    duration_text(retry),
                 )
                 logged = text
                 continue
@@ -695,7 +702,9 @@ class ClientCredentialsSource:
                 ) from None
             except TimeoutError:
                 result = "io_error"
-                raise TokenError(f"no answer from the token endpoint {self._host} within {self._timeout:g} s") from None
+                raise TokenError(
+                    f"no answer from the token endpoint {self._host} within {duration_text(self._timeout)}"
+                ) from None
             except Exception as e:
                 result = "io_error"
                 raise TokenError(

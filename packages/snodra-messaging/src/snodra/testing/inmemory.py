@@ -35,6 +35,7 @@ from typing import Any
 
 from snodra._app import App
 from snodra._codec import JsonCodec
+from snodra._durations import duration_text
 from snodra._events import DEFAULT_PROCESSOR, event_timestamp, processor_marker
 from snodra._eventstore import Delivery, EventHeaders, OutgoingEvent
 from snodra._eventstore_memory import MemoryEventStore
@@ -176,7 +177,7 @@ class InMemory:
             if done(seen):
                 return seen
             if time.monotonic() > deadline:
-                raise AssertionError(f"{what} within {within}s; saw {seen!r}")
+                raise AssertionError(f"{what} within {duration_text(within)}; saw {seen!r}")
             await asyncio.sleep(POLL)
 
 

@@ -126,7 +126,7 @@ async def test_no_credit_within_the_bound_ends_with_timeout(hub: FakeHub) -> Non
     end = await s.recv_end(within=3.0)
     assert (end.request_id, end.parts) == ("s#1", 1)
     assert end.HasField("error")
-    assert (end.error.code, end.error.message) == (hub_pb2.TIMEOUT, "no credit within 300 ms")
+    assert (end.error.code, end.error.message) == (hub_pb2.TIMEOUT, "no credit within 300ms")
     await s.nothing(0.2, "part", "end")  # the handler is over: its second item never came, and it ends once
 
 

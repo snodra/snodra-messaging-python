@@ -44,3 +44,28 @@ def test_the_event_timings() -> None:
     assert (t.reset_execute_limit, t.reset_lease_extension, t.reset_finished_kept) == (120.0, 10.0, 60.0)
     assert t.gauge_sample == 5.0
     assert t.saga_gauge_sample == 15.0
+
+
+def test_a_duration_in_a_text_is_the_largest_exact_unit() -> None:
+    from snodra import duration_text, duration_text_ms
+
+    cases = [
+        (0, "0ms"),
+        (0.0004, "0ms"),
+        (0.3, "300ms"),
+        (0.001, "1ms"),
+        (5, "5s"),
+        (90, "90s"),
+        (120, "2m"),
+        (3600, "1h"),
+        (86400, "1d"),
+        (90000, "25h"),
+        (45.001, "45001ms"),
+        (0.0009, "0ms"),
+    ]
+    for seconds, text in cases:
+        assert duration_text(seconds) == text, seconds
+    assert duration_text_ms(300) == "300ms"
+    assert duration_text_ms(5_000) == "5s"
+    assert duration_text_ms(120_000) == "2m"
+    assert duration_text_ms(1_000) == "1s"

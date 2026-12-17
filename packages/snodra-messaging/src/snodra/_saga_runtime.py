@@ -23,6 +23,7 @@ from typing import Final
 from snodra._backoff import jitter
 from snodra._codec import Codec
 from snodra._deadletters import STORE_BOUND
+from snodra._durations import duration_text
 from snodra._errors import NotRunHere
 from snodra._events import EventHeaders
 from snodra._messages import type_name
@@ -569,10 +570,10 @@ class SagaRuntime:
         except TimeoutError:
             # The bound ended the transaction: it rolled back, and the failure is left as it was.
             log.warning(
-                "Saga type %s failed again on parked event %s and could not record it within %.0f s: %s",
+                "Saga type %s failed again on parked event %s and could not record it within %s: %s",
                 failure.saga_type,
                 failure.event_id,
-                STORE_BOUND,
+                duration_text(STORE_BOUND),
                 error,
             )
             return

@@ -21,6 +21,7 @@ from snodra._control import ControlPlane
 from snodra._deadletters import COLLECTION, AdminCalls, DeadLetters, ItemLocks
 from snodra._deadline import DeadlineScheduler
 from snodra._dispatch import Dispatcher
+from snodra._durations import duration_text
 from snodra._errors import ConfigurationError, NotRunHere, RegistrationClosed, SnodraError
 from snodra._events import (
     PUBLISH_NEEDS_EVENT_STORE,
@@ -1152,7 +1153,7 @@ class App:
             async with asyncio.timeout(budget):
                 outcomes = await asyncio.gather(*tasks, return_exceptions=True)
         except TimeoutError:
-            log.warning("the event tasks did not stop within %.2f s: leaving them behind", budget)
+            log.warning("the event tasks did not stop within %s: leaving them behind", duration_text(budget))
             return
         for outcome in outcomes:
             if isinstance(outcome, Exception):
@@ -1243,7 +1244,7 @@ class App:
                                 end_subscriptions=self._dispatcher.end_subscriptions,
                             )
                     except TimeoutError:
-                        log.warning("Leaving the hubs took longer than %.2f s: the streams are cut", budget)
+                        log.warning("Leaving the hubs took longer than %s: the streams are cut", duration_text(budget))
             finally:
                 # After the empty Register, the subscription ends, the handler drain and the stream closes: the event
                 # tasks and the store's background work run through the hub's own steps (a drained handler may still

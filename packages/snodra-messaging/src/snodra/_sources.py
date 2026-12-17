@@ -21,6 +21,7 @@ from typing import Never, Protocol, runtime_checkable
 
 from snodra._backoff import next_wait
 from snodra._codec import Codec
+from snodra._durations import duration_text
 from snodra._errors import DecodeError
 from snodra._eventstore import Assigned, Delivery, EventStoreSubscription, Revoked
 from snodra._ingress import external_headers
@@ -224,10 +225,10 @@ class ExternalSources:
             if reading.delivered or time.monotonic() - started >= self._resubscribe_stable:
                 wait = self._resubscribe_min
             log.warning(
-                "External source %s: the subscription %s failed, subscribing again in %.2f s: %s",
+                "External source %s: the subscription %s failed, subscribing again in %s: %s",
                 source.name,
                 provider.subscription,
-                wait,
+                duration_text(wait),
                 trouble,
             )
             await asyncio.sleep(wait)

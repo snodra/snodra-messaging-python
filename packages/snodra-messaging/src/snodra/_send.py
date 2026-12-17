@@ -16,6 +16,7 @@ from typing import Final, Literal
 
 from snodra._codec import Codec
 from snodra._connection import HubConnection, Lost, OutboundRequest, _Stream
+from snodra._durations import duration_text
 from snodra._errors import ErrorCode, HubError, NeverSent, OutcomeUnknown, SnodraError, error_from_wire
 from snodra._hubpb import hub_pb2
 from snodra._ids import new_id
@@ -393,7 +394,7 @@ class Sender:
                 # Too little of the budget left after the wait for a useful attempt: this error is the answer, now.
                 if deadline - loop.time() - wait < max(policy.initial_backoff, t.retry_min_remaining):
                     raise
-                log.debug("Retrying %s in %.3f s after: %s", template.type, wait, e)
+                log.debug("Retrying %s in %s after: %s", template.type, duration_text(wait), e)
                 await asyncio.sleep(wait)
                 attempt += 1
 
@@ -455,7 +456,7 @@ class Sender:
                     continue
                 # TODO(spec-gap): SG-3
                 text = "no hub connected within" if not tried else "no hub took the request within"
-                raise NeverSent(f"{text} {round(wait * 1000)} ms")
+                raise NeverSent(f"{text} {duration_text(wait)}")
             hop = await self._hop(conn, request, chosen, deadline, entry, queue_wait)
             if isinstance(hop, _NotTaken):
                 tried.add(conn)

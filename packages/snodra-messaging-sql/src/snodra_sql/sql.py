@@ -93,6 +93,7 @@ from snodra import (
     bind_transaction,
     check_outbox_payload,
     current_transaction,
+    duration_text,
     env,
     now_ms,
     unbind_transaction,
@@ -717,7 +718,7 @@ class SqlStore:
                 async with asyncio.timeout(30):
                     await self.purge_expired()
             except TimeoutError:
-                log.warning("the SQL message store's purge did not finish within 30 s")
+                log.warning("the SQL message store's purge did not finish within %s", duration_text(30.0))
             except Exception as error:
                 log.warning("the SQL message store's purge failed: %s", error)
 
@@ -846,8 +847,8 @@ class SqlStore:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + SCHEMA_LOCK_WAIT
         timed_out = MessageStoreFailed(
-            f"the SQL message store timed out after {SCHEMA_LOCK_WAIT:g} s waiting for another instance to apply the "
-            "schema"
+            f"the SQL message store timed out after {duration_text(SCHEMA_LOCK_WAIT)} waiting for another instance to "
+            "apply the schema"
         )
         if self._driver == DIALECT_MYSQL:
             got = await self._fetchval(conn, "SELECT GET_LOCK(?, ?) AS got", (SCHEMA_LOCK_MYSQL, int(SCHEMA_LOCK_WAIT)))

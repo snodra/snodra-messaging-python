@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 
 from snodra import env as _env
 from snodra._credentials import ClientCredentials, Credential, Token, TokenFile, is_token_source
+from snodra._durations import duration_text
 from snodra._errors import ConfigurationError
 from snodra._ids import new_id
 from snodra._outbox import OUTBOX_SEND_TIMEOUT
@@ -275,13 +276,12 @@ class Settings:
         retention = self.dead_letter_retention
         if not _is_number(retention) or not math.isfinite(retention) or retention < 1:
             raise ConfigurationError(
-                "dead_letter_retention (SNODRA_EVENTS_DEAD_LETTER_RETENTION_MS) must be at least 1 s, "
-                f"got {retention!r}"
+                f"dead_letter_retention (SNODRA_EVENTS_DEAD_LETTER_RETENTION_MS) must be at least 1s, got {retention!r}"
             )
         if self.outbox_lease <= OUTBOX_SEND_TIMEOUT:
             raise ConfigurationError(
-                f"outbox_lease (SNODRA_OUTBOX_LEASE_MS) must be longer than a send ({OUTBOX_SEND_TIMEOUT:g} s), "
-                f"got {self.outbox_lease:g} s"
+                f"outbox_lease (SNODRA_OUTBOX_LEASE_MS) must be longer than a send "
+                f"({duration_text(OUTBOX_SEND_TIMEOUT)}), got {duration_text(self.outbox_lease)}"
             )
 
     def _check_sagas(self) -> None:

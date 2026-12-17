@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 
 import grpc
 
+from snodra._durations import duration_text_ms
 from snodra._hubpb import hub_pb2 as pb
 from snodra._hubpb import hub_pb2_grpc
 from snodra._versions import PAYLOAD_HEADER, RESPONSE_HEADER, header_version
@@ -103,7 +104,9 @@ class _Call:
         self.close(reason)
 
     def expired(self) -> None:
-        error = pb.Error(request_id=self.req.id, code=pb.TIMEOUT, message=f"no reply within {self.timeout_ms} ms")
+        error = pb.Error(
+            request_id=self.req.id, code=pb.TIMEOUT, message=f"no reply within {duration_text_ms(self.timeout_ms)}"
+        )
         if self.req.mode == pb.UNARY:
             self.sender.send(pb.ServerMessage(error=error))
             self.close("deadline")

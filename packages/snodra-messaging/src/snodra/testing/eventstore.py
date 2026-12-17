@@ -39,6 +39,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Final, Protocol
 
+from snodra._durations import duration_text
 from snodra._eventstore import (
     MAX_POSITION_BYTES,
     MAX_SEGMENT_BYTES,
@@ -238,7 +239,8 @@ class Reader:
         deadline = loop.time() + WAIT
         while not done(self):
             assert loop.time() < deadline, (
-                f"{self.name}: {what} within {WAIT:g} s (assigned {sorted(self.assigned)}, {len(self.seen)} deliveries)"
+                f"{self.name}: {what} within {duration_text(WAIT)} (assigned {sorted(self.assigned)}, "
+                f"{len(self.seen)} deliveries)"
             )
             await self.pump(SLICE)
 
@@ -308,7 +310,7 @@ async def bounded[T](step: str, call: Awaitable[T]) -> T:
     try:
         return await asyncio.wait_for(call, WAIT)
     except TimeoutError as error:
-        raise AssertionError(f"{step}: no answer within {WAIT:g} s") from error
+        raise AssertionError(f"{step}: no answer within {duration_text(WAIT)}") from error
 
 
 async def all_until(readers: Sequence[Reader], what: str, done: Callable[[Sequence[Reader]], bool]) -> None:
@@ -317,7 +319,7 @@ async def all_until(readers: Sequence[Reader], what: str, done: Callable[[Sequen
     deadline = loop.time() + WAIT
     while not done(readers):
         assert loop.time() < deadline, (
-            f"{what} within {WAIT:g} s (assigned {[sorted(reader.assigned) for reader in readers]}, "
+            f"{what} within {duration_text(WAIT)} (assigned {[sorted(reader.assigned) for reader in readers]}, "
             f"revocations {[reader.revoked for reader in readers]})"
         )
         await asyncio.gather(*(reader.pump(SLICE) for reader in readers))
@@ -329,7 +331,7 @@ async def both_until(a: Reader, b: Reader, what: str, done: Callable[[Reader, Re
     deadline = loop.time() + WAIT
     while not done(a, b):
         assert loop.time() < deadline, (
-            f"{what} within {WAIT:g} s (assigned {sorted(a.assigned)} and {sorted(b.assigned)}, "
+            f"{what} within {duration_text(WAIT)} (assigned {sorted(a.assigned)} and {sorted(b.assigned)}, "
             f"{len(a.seen)} and {len(b.seen)} deliveries)"
         )
         await asyncio.gather(a.pump(SLICE), b.pump(SLICE))

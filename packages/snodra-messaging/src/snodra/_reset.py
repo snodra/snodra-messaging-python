@@ -34,6 +34,7 @@ from dataclasses import dataclass
 from functools import cmp_to_key
 from typing import TYPE_CHECKING, Final
 
+from snodra._durations import duration_text, duration_text_ms
 from snodra._eventstore import (
     Capability,
     EventStore,
@@ -276,7 +277,10 @@ class ResetMachine:
         if not processor or not self._processors.runs(processor):
             return ResetRefused("UNKNOWN_PROCESSOR", f"processor {processor} does not run on this instance")
         if not operation.strip() or lease_ms < MIN_LEASE_MS:
-            return ResetRefused("INVALID", f"a prepare needs an operation id and a lease of at least {MIN_LEASE_MS} ms")
+            return ResetRefused(
+                "INVALID",
+                f"a prepare needs an operation id and a lease of at least {duration_text_ms(MIN_LEASE_MS)}",
+            )
         if not self._events.supports(Capability.REPLAY):
             return self._unsupported(processor)
         if self.ended_recently(processor, operation):
@@ -483,7 +487,7 @@ class ResetMachine:
     async def _lease_lost(self, processor: str, operation: str, lease_ms: int, until: float) -> str | None:
         """``None`` when the lease was extended now and the execute is within its limit; else why it was lost."""
         if self._monotonic() - until >= 0:
-            return f"lease lost: the reset ran longer than {self._execute_limit:g} s"
+            return f"lease lost: the reset ran longer than {duration_text(self._execute_limit)}"
         try:
             renewed = await self._store.control.extend(processor, operation, self._clock() + lease_ms, self._clock())
         except asyncio.CancelledError:

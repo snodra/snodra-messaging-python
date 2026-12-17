@@ -197,7 +197,7 @@ async def test_a_stalled_handshake_is_cut_at_the_deadline() -> None:
 async def test_a_deadline_cut_ends_the_exchange_at_once(jwks: Jwks) -> None:
     jwks.delay = 0.35  # the answer comes after the deadline
     started = asyncio.get_running_loop().time()
-    with pytest.raises(TimeoutError, match=r"^no answer within 0\.2 s$"):
+    with pytest.raises(TimeoutError, match=r"^no answer within 200ms$"):
         await _http.exchange(jwks.url, read=_answer, timeout=0.2, max_bytes=1024)
     assert asyncio.get_running_loop().time() - started < 0.6
     # A read nothing else bounds ends at the cut itself, and the answer written after it cannot reach the socket: the

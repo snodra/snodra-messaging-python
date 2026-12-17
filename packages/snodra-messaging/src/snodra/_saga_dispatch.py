@@ -28,6 +28,7 @@ from typing import Final, Literal
 from snodra import _traceparent
 from snodra._backoff import jitter
 from snodra._codec import Codec
+from snodra._durations import duration_text
 from snodra._events import is_json_object
 from snodra._eventstore import EventHeaders
 from snodra._saga import SagaCommandFailed
@@ -295,7 +296,7 @@ class SagaDispatchRelay:
         except asyncio.CancelledError:
             raise
         except _Abandoned:
-            return await self._retry_later(entry, f"no answer within {round(bound * 1000)} ms: the call was abandoned")
+            return await self._retry_later(entry, f"no answer within {duration_text(bound)}: the call was abandoned")
         except Exception as error:
             classification = classify(error)
             if classification.transient:

@@ -25,6 +25,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Final
 
+from snodra._durations import duration_text
+
 _SLICE: Final = 0.1
 """How long a socket read of the exchange's thread may block before it looks at its deadline again."""
 
@@ -72,7 +74,7 @@ async def exchange[T](
                 _exchange, url, method, data, dict(headers or {}), timeout, max_bytes, ca_file, cut, read
             )
     except TimeoutError:
-        raise TimeoutError(f"no answer within {timeout:g} s") from None
+        raise TimeoutError(f"no answer within {duration_text(timeout)}") from None
     finally:
         cut.cut()  # the thread's socket, when the exchange did not end by itself
 

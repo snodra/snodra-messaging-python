@@ -53,6 +53,7 @@ from functools import cmp_to_key
 from snodra._backoff import next_wait
 from snodra._codec import Codec
 from snodra._deadletters import COLLECTION, EVENT_STORE
+from snodra._durations import duration_text
 from snodra._errors import DecodeError
 from snodra._events import (
     EventHandler,
@@ -310,10 +311,10 @@ class EventConsumer:
                         raise
                     self._failing_text(f"subscription: {error}")
                     log.warning(
-                        "the event processor %s could not subscribe to %s, retrying in %.2f s: %s",
+                        "the event processor %s could not subscribe to %s, retrying in %s: %s",
                         self._processor,
                         self._spec.name,
-                        wait,
+                        duration_text(wait),
                         error,
                     )
                     await asyncio.sleep(wait)
@@ -322,10 +323,10 @@ class EventConsumer:
                 except Exception as error:
                     self._failing_text(f"subscription: {error}")
                     log.warning(
-                        "the event processor %s could not subscribe to %s, retrying in %.2f s: %s",
+                        "the event processor %s could not subscribe to %s, retrying in %s: %s",
                         self._processor,
                         self._spec.name,
-                        wait,
+                        duration_text(wait),
                         error,
                     )
                     await asyncio.sleep(wait)
@@ -371,10 +372,10 @@ class EventConsumer:
                     wait = self._resubscribe_min
                 if trouble is not None:
                     log.warning(
-                        "the event processor %s stopped reading %s, subscribing again in %.2f s: %s",
+                        "the event processor %s stopped reading %s, subscribing again in %s: %s",
                         self._processor,
                         self._spec.name,
-                        wait,
+                        duration_text(wait),
                         trouble,
                     )
                 await asyncio.sleep(wait)

@@ -12,6 +12,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
 from functools import cmp_to_key, partial
 
+from snodra._durations import duration_text
 from snodra._eventstore import (
     FIRST_ASSIGNMENT_WITHIN,
     Capability,
@@ -198,7 +199,7 @@ async def a_joining_instance_announces_its_first_assignment(kit: EventStoreKit) 
             while newcomer.first is None:
                 assert loop.time() < deadline, (
                     f"instance {len(readers)} of {segments + 1} (assigned {[sorted(r.assigned) for r in readers]}): "
-                    f"its first assignment, possibly empty, within {FIRST_ASSIGNMENT_WITHIN:g} s of joining"
+                    f"its first assignment, possibly empty, within {duration_text(FIRST_ASSIGNMENT_WITHIN)} of joining"
                 )
                 await asyncio.gather(*(reader.pump(SLICE) for reader in readers))
             assert newcomer.first == "Assigned", (
@@ -549,7 +550,7 @@ async def lag_counts_unacked(kit: EventStoreKit) -> None:
         deadline = loop.time() + WAIT
         while not reader.assigned.issubset(primed):
             assert loop.time() < deadline, (
-                f"an acknowledged event on every segment within {WAIT:g} s (on {sorted(primed)} of "
+                f"an acknowledged event on every segment within {duration_text(WAIT)} (on {sorted(primed)} of "
                 f"{sorted(reader.assigned)})"
             )
             prime = event(kit, fresh("key"))
@@ -564,7 +565,7 @@ async def lag_counts_unacked(kit: EventStoreKit) -> None:
             await reader.pump(QUIET)
             if len(reader.seen) == count and reader.known_lag(list(reader.assigned)) == 0:
                 break
-            assert loop.time() < deadline, f"the source drained within {WAIT:g} s"
+            assert loop.time() < deadline, f"the source drained within {duration_text(WAIT)}"
         subscription = reader.subscription
         assert subscription is not None
         listed = [status.segment for status in subscription.segments()]

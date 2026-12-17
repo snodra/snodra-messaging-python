@@ -25,6 +25,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
 
+from snodra._durations import duration_text
 from snodra._errors import ConfigurationError
 from snodra._timings import Timings
 
@@ -348,10 +349,10 @@ class Certificates:
                     wait = roll_delay_bound(timings.roll_delay_max, left) * random.random()
                     if wait > 0:
                         log.info(
-                            "Renewed client certificate %s seen: rolling %d hub(s) over to it in %.1f s",
+                            "Renewed client certificate %s seen: rolling %d hub(s) over to it in %s",
                             pair.fingerprint,
                             len(stale),
-                            wait,
+                            duration_text(wait),
                         )
                         await asyncio.sleep(wait)
                         generation, pair = await asyncio.to_thread(self.refresh)  # the files may have changed again
@@ -366,10 +367,10 @@ class Certificates:
                         abandoned = generation
                         log.error(
                             "The roll of hub %s over to the renewed client certificate %s did not complete within "
-                            "%.0f s; the other hubs keep the old pair until the files change again",
+                            "%s; the other hubs keep the old pair until the files change again",
                             c.address,
                             pair.fingerprint,
-                            timings.roll_reconnect_limit,
+                            duration_text(timings.roll_reconnect_limit),
                         )
                         break
                 reported = None

@@ -241,7 +241,7 @@ async def test_no_hub_waits_until_the_deadline_then_never_sent(hub: FakeHub) -> 
     s = await hub.next_stream()
     await s.recv_register()
     started = time.monotonic()
-    with pytest.raises(NeverSent, match=r"^no hub connected within 300 ms$"):
+    with pytest.raises(NeverSent, match=r"^no hub connected within 300ms$"):
         await app.commands.send(PLACE, timeout=0.3)
     within(time.monotonic() - started, 0.28, 0.45)
     await s.nothing(0.05, "request")
@@ -285,7 +285,7 @@ async def test_a_buffered_request_is_never_sent_when_the_stream_breaks(hub: Fake
     await eventually(lambda: _buffered_on_current_stream(app))
     await s.close(grpc.StatusCode.UNAVAILABLE, "restart")
     s2 = await hub.next_stream()  # the writer is still held: no Register, no ack
-    with pytest.raises(NeverSent, match=r"^no hub took the request within 400 ms$"):
+    with pytest.raises(NeverSent, match=r"^no hub took the request within 400ms$"):
         await call
     within(time.monotonic() - started, 0.38, 0.6)
     assert not _pending(app)
@@ -468,7 +468,7 @@ async def test_no_new_hop_after_the_deadline(hub: FakeHub, hub2: FakeHub) -> Non
     r = await s1.recv_request()
     await asyncio.sleep(max(0.0, started + 0.5 - time.monotonic()))
     await s1.send(hub_error(r.id, ErrorCode.NO_HANDLER, "no handler"))
-    with pytest.raises(NeverSent, match=r"^no hub took the request within 300 ms$"):
+    with pytest.raises(NeverSent, match=r"^no hub took the request within 300ms$"):
         await call
     await s2.nothing(0.1, "request")
     assert not _pending(app)
@@ -647,7 +647,7 @@ async def test_a_zero_timeout_still_waits_the_default_for_a_hub(hub: FakeHub) ->
     s = await hub.next_stream()
     await s.recv_register()
     started = time.monotonic()
-    with pytest.raises(NeverSent, match=r"^no hub connected within 300 ms$"):
+    with pytest.raises(NeverSent, match=r"^no hub connected within 300ms$"):
         await app.commands.send(PLACE, timeout=0)
     within(time.monotonic() - started, 0.28, 0.6)
 

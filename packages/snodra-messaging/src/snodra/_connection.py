@@ -25,6 +25,7 @@ import grpc.aio
 from snodra import _tls
 from snodra._backoff import jitter, next_wait
 from snodra._credentials import HubCredentials, NoToken
+from snodra._durations import duration_text
 from snodra._hubpb import hub_pb2, hub_pb2_grpc
 from snodra._permits import PermitLedger
 from snodra._targets import hub_id_of
@@ -617,16 +618,16 @@ class HubConnection:
             except TimeoutError:
                 if echo_came:
                     log.warning(
-                        "Requests still in flight on the hub stream to %s after %.1f s: rolling it over anyway",
+                        "Requests still in flight on the hub stream to %s after %s: rolling it over anyway",
                         self.address,
-                        t.roll_idle_limit,
+                        duration_text(t.roll_idle_limit),
                     )
                 else:
                     log.warning(
-                        "The hub stream to %s sent no echo of its heartbeat within %.1f s (the hub may be gone): "
+                        "The hub stream to %s sent no echo of its heartbeat within %s (the hub may be gone): "
                         "rolling it over anyway",
                         self.address,
-                        t.roll_idle_limit,
+                        duration_text(t.roll_idle_limit),
                     )
             if self._stopping:
                 return True
@@ -741,18 +742,18 @@ class HubConnection:
                 backoff = next_wait(backoff, lo, hi)
                 level = logging.DEBUG if message == token_logged else logging.ERROR
                 token_logged = message
-                log.log(level, "%s; not connecting to %s, retrying in %.2f s", message, self.address, wait)
+                log.log(level, "%s; not connecting to %s, retrying in %s", message, self.address, duration_text(wait))
             elif self._expired_certificate(end, acked):
                 # The hub ends a certificate session at the certificate's end: the files are read again at the
                 # next connect, so a renewed pair is presented. Any other UNAUTHENTICATED close is a refusal.
                 wait = jitter(lo, hi, random.random())
                 log.info(
-                    "Hub %s ended the session of %s (%s) at its client certificate's end; reconnecting in %.2f s with "
+                    "Hub %s ended the session of %s (%s) at its client certificate's end; reconnecting in %s with "
                     "the pair the files hold now",
                     self.address,
                     self._register.service_name,
                     self._register.instance_id,
-                    wait,
+                    duration_text(wait),
                 )
             elif end.code in REFUSALS:
                 hub = self._last_hub_id or self.address
@@ -764,26 +765,26 @@ class HubConnection:
                 refusal_logged = key
                 log.log(
                     level,
-                    "Hub %s refused the registration of %s (%s): %s %s; retrying in %.2f s",
+                    "Hub %s refused the registration of %s (%s): %s %s; retrying in %s",
                     self.address,
                     self._register.service_name,
                     self._register.instance_id,
                     end.code.name,
                     end.message,
-                    wait,
+                    duration_text(wait),
                 )
             else:
                 wait = jitter(backoff, hi, random.random())
                 backoff = next_wait(backoff, lo, hi)
                 log.log(
                     logging.WARNING if failures == 1 else logging.DEBUG,
-                    "Hub stream of %s (%s) to %s closed: %s %s; reconnecting in %.2f s",
+                    "Hub stream of %s (%s) to %s closed: %s %s; reconnecting in %s",
                     self._register.service_name,
                     self._register.instance_id,
                     self.address,
                     end.code.name,
                     end.message,
-                    wait,
+                    duration_text(wait),
                 )
             try:
                 async with asyncio.timeout(wait):
@@ -1000,7 +1001,7 @@ class HubConnection:
             if now >= deadline:
                 return _End(
                     grpc.StatusCode.DEADLINE_EXCEEDED,
-                    f"no RegisterAck within {round(t.handshake_timeout * 1000)} ms",
+                    f"no RegisterAck within {duration_text(t.handshake_timeout)}",
                 )
             if now >= next_beat:
                 stream.heartbeat()
@@ -1020,7 +1021,7 @@ class HubConnection:
             if stream.unanswered >= t.silent_intervals and since > t.silent_intervals * interval:
                 return _End(
                     grpc.StatusCode.UNAVAILABLE,
-                    f"no heartbeat echo from the hub for {round(since * 1000)} ms "
+                    f"no heartbeat echo from the hub for {duration_text(since)} "
                     f"({stream.unanswered} heartbeats unanswered)",
                 )
             stream.heartbeat()
@@ -1057,7 +1058,11 @@ async def settle(
     while pending:
         timeout = None if deadline is None else deadline - loop.time()
         if timeout is not None and timeout <= 0:
-            log.warning("%d task(s) still running %.1f s after a cancellation: left behind", len(pending), bound)
+            log.warning(
+                "%d task(s) still running %s after a cancellation: left behind",
+                len(pending),
+                duration_text(bound),
+            )
             for t in pending:
                 _LEFT_BEHIND.add(t)
                 t.add_done_callback(_ended_behind if log_errors else _LEFT_BEHIND.discard)

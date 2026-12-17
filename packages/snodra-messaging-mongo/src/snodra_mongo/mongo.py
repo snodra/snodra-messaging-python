@@ -91,6 +91,7 @@ from snodra import (
     bind_transaction,
     check_outbox_payload,
     current_transaction,
+    duration_text_ms,
     env,
     now_ms,
     unbind_transaction,
@@ -183,8 +184,8 @@ class MongoConfig:
                 )
             if math.floor(value) > MAX_TTL_SECONDS:
                 raise ConfigurationError(
-                    f"the MongoDB message store needs a {name} ({variable}) of at most {MAX_TTL_SECONDS} s (a TTL "
-                    f"index's bound), has {value!r}"
+                    f"the MongoDB message store needs a {name} ({variable}) of at most "
+                    f"{duration_text_ms(MAX_TTL_SECONDS * 1000)} (a TTL index's bound), has {value!r}"
                 )
         object.__setattr__(self, "url", url)
         object.__setattr__(self, "database", database)
@@ -216,8 +217,8 @@ class MongoConfig:
                     raise ConfigurationError(f"{d.variable} must be positive, got {d.text}")
                 if math.floor(d.seconds) > MAX_TTL_SECONDS:
                     raise ConfigurationError(
-                        f"the MongoDB message store needs a {name} ({d.variable}) of at most {MAX_TTL_SECONDS} s (a "
-                        f"TTL index's bound), has {d.text}"
+                        f"the MongoDB message store needs a {name} ({d.variable}) of at most "
+                        f"{duration_text_ms(MAX_TTL_SECONDS * 1000)} (a TTL index's bound), has {d.text}"
                     )
                 retentions[name] = d.seconds
         url = env.value(environ, "SNODRA_STORE_MONGO_URI") or ""

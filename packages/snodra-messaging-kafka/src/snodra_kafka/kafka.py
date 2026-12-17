@@ -99,6 +99,8 @@ from snodra import (
     SubscriptionEvent,
     SubscriptionSpec,
     Timestamp,
+    duration_text,
+    duration_text_ms,
     env,
     segment_order,
 )
@@ -288,14 +290,14 @@ class KafkaConfig:
             raise ConfigurationError(f"the Kafka session timeout must be at least 1 ms, got {self.session_timeout_ms}")
         if self.request_timeout_ms <= self.session_timeout_ms:
             raise ConfigurationError(
-                f"the Kafka request timeout ({self.request_timeout_ms} ms) must be longer than the "
-                f"session timeout ({self.session_timeout_ms} ms)"
+                f"the Kafka request timeout ({duration_text_ms(self.request_timeout_ms)}) must be longer than the "
+                f"session timeout ({duration_text_ms(self.session_timeout_ms)})"
             )
         heartbeat = min(HEARTBEAT_INTERVAL_MS, max(1, self.session_timeout_ms // 3))
         if heartbeat >= self.session_timeout_ms:
             raise ConfigurationError(
-                f"the Kafka heartbeat interval ({heartbeat} ms) must be shorter than the session timeout "
-                f"({self.session_timeout_ms} ms)"
+                f"the Kafka heartbeat interval ({duration_text_ms(heartbeat)}) must be shorter than the session "
+                f"timeout ({duration_text_ms(self.session_timeout_ms)})"
             )
         if self.max_poll_records < 1:
             raise ConfigurationError(
@@ -822,7 +824,7 @@ class KafkaSubscription(ConsumerRebalanceListener):  # type: ignore[misc]  # aio
             raise
         except TimeoutError as error:
             raise Failed(
-                f"kafka: the acknowledgement was not committed within {self._config.admin_timeout:g} s"
+                f"kafka: the acknowledgement was not committed within {duration_text(self._config.admin_timeout)}"
             ) from error
         except CommitFailedError as error:
             raise Failed(f"kafka: the group refused the acknowledgement: {error}") from error
@@ -1093,7 +1095,7 @@ class KafkaSubscription(ConsumerRebalanceListener):  # type: ignore[misc]  # aio
         except asyncio.CancelledError:
             raise
         except TimeoutError:
-            self._error = f"kafka: the end offsets were not read within {self._config.admin_timeout:g} s"
+            self._error = f"kafka: the end offsets were not read within {duration_text(self._config.admin_timeout)}"
             return
         except Exception as error:
             self._error = f"kafka: the end offsets were not read: {error}"
@@ -1107,7 +1109,9 @@ class KafkaSubscription(ConsumerRebalanceListener):  # type: ignore[misc]  # aio
             except asyncio.CancelledError:
                 raise
             except TimeoutError:
-                self._error = f"kafka: the committed offsets were not read within {self._config.admin_timeout:g} s"
+                self._error = (
+                    f"kafka: the committed offsets were not read within {duration_text(self._config.admin_timeout)}"
+                )
                 continue
             except Exception as error:
                 self._error = f"kafka: the committed offsets were not read: {error}"

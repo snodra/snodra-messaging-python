@@ -57,6 +57,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
 from snodra._context import MessageInfo, current_message
+from snodra._durations import duration_text
 from snodra._errors import HandlerError, Retryable, UnknownOutcome, is_retryable, is_unknown_outcome
 from snodra._store import ExternalCall, ExternalCallStatus, ExternalCallStore, MessageStore, now_ms
 from snodra._telemetry import NoTelemetry, Telemetry
@@ -251,7 +252,7 @@ class IdempotentAdapter:
             if within.expired():
                 raise HandlerError(
                     f"the idempotent {call.what} {call.label} could not begin its call with key {call.key!r}: the "
-                    f"message store did not answer within {bound:g} s"
+                    f"message store did not answer within {duration_text(bound)}"
                 ) from error
             raise HandlerError(_text(error)) from error
         except Exception as error:
@@ -415,7 +416,7 @@ async def _bounded[T](write: Callable[[], Awaitable[T]], bound: float) -> T:
             return await write()
     except TimeoutError as error:
         if within.expired():
-            raise TimeoutError(f"the message store did not answer within {bound:g} s") from error
+            raise TimeoutError(f"the message store did not answer within {duration_text(bound)}") from error
         raise
 
 

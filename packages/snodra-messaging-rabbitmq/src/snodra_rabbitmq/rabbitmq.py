@@ -103,6 +103,7 @@ from snodra import (
     SubscriptionSpec,
     Timestamp,
     Unsupported,
+    duration_text,
     env,
     segment_order,
 )
@@ -624,7 +625,7 @@ class RabbitMQEventStore:
                 await self._drop_publisher(address, connection)
                 raise Failed(
                     f"rabbitmq: the broker did not confirm an event to {event.source} within "
-                    f"{self._config.confirm_timeout:g} s: the connection is replaced"
+                    f"{duration_text(self._config.confirm_timeout)}: the connection is replaced"
                 ) from error
             except asyncio.CancelledError:
                 connection.forget(publishing_id)
@@ -783,7 +784,7 @@ class RabbitMQEventStore:
                 await client.close()
             raise Failed(
                 f"rabbitmq: connecting to {address[0]}:{address[1]} did not finish within "
-                f"{self._config.request_timeout:g} s"
+                f"{duration_text(self._config.request_timeout)}"
             ) from error
         except asyncio.CancelledError:
             with contextlib.suppress(Exception):
@@ -801,7 +802,9 @@ class RabbitMQEventStore:
             async with asyncio.timeout(self._config.request_timeout):
                 return await call
         except TimeoutError as error:
-            raise Failed(f"rabbitmq: {what} did not answer within {self._config.request_timeout:g} s") from error
+            raise Failed(
+                f"rabbitmq: {what} did not answer within {duration_text(self._config.request_timeout)}"
+            ) from error
 
     async def _layout(self, seed: Client, source: str, *, fresh: bool = False) -> _Layout:
         if not fresh:
@@ -935,7 +938,7 @@ class RabbitMQEventStore:
         if first_read is None or last_read is None:
             raise Failed(
                 f"rabbitmq: the bounds of {stream!r} were not read: one read answered, the other did not "
-                f"within {QUIET:g} s"
+                f"within {duration_text(QUIET)}"
             )
         first = int(first_read.chunk_first_offset)
         head = int(last_read.chunk_first_offset) + int(last_read.num_records)
@@ -979,7 +982,7 @@ class RabbitMQEventStore:
                 await client.credit(1, 1)
             raise Failed(
                 f"rabbitmq: the timestamp read of {stream!r} did not reach {timestamp_ms} within "
-                f"{self._config.request_timeout + QUIET:g} s"
+                f"{duration_text(self._config.request_timeout + QUIET)}"
             )
         finally:
             with contextlib.suppress(Exception):
@@ -1591,7 +1594,7 @@ class RabbitMQSubscription:
             await asyncio.sleep(0.05)
         self._error = (
             f"rabbitmq: the offset of {part.stream!r} was stored as {offset} but did not read back within "
-            f"{STORE_WAIT:g} s"
+            f"{duration_text(STORE_WAIT)}"
         )
 
     def _part(self, segment: str) -> _Part | None:
@@ -1775,7 +1778,8 @@ class RabbitMQAdmin:
                 raise SubscribersActive(list(members))
             await asyncio.sleep(0.05)
         raise Failed(
-            f"rabbitmq: the offset of {stream!r} was stored as {want} but did not read back within {STORE_WAIT:g} s"
+            f"rabbitmq: the offset of {stream!r} was stored as {want} but did not read back within "
+            f"{duration_text(STORE_WAIT)}"
         )
 
     async def _layout(self) -> _Layout:

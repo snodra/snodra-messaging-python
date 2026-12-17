@@ -33,6 +33,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final
 
+from snodra._durations import duration_text
 from snodra._events import outgoing_event
 from snodra._eventstore import EventStore, Failed, Invalid, Rejected
 from snodra._ids import new_id
@@ -114,7 +115,10 @@ class OutboxRelay:
         if count_interval <= 0:
             raise ValueError(f"the outbox count interval must be positive, got {count_interval}")
         if settings.lease <= send_timeout:
-            raise ValueError(f"the outbox lease ({settings.lease:g} s) must be longer than a send ({send_timeout:g} s)")
+            raise ValueError(
+                f"the outbox lease ({duration_text(settings.lease)}) must be longer than a send "
+                f"({duration_text(send_timeout)})"
+            )
         self._outbox = outbox
         self._events = events
         self._settings = settings
@@ -223,7 +227,7 @@ class OutboxRelay:
                     raise
                 failure = error
             except TimeoutError:
-                failure = Failed(f"no answer from the event store within {self._send_timeout:g} s")
+                failure = Failed(f"no answer from the event store within {duration_text(self._send_timeout)}")
             except Exception as error:
                 failure = error
             self._telemetry.outbox_published("ok" if failure is None else "failed")

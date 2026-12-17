@@ -22,6 +22,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from snodra._deadletters import MAX_LIST, Busy, RetryAllOutcome
+from snodra._durations import duration_text_ms
 from snodra._errors import DeadLettersNotKept, NotRunHere
 from snodra._eventstore import Earliest, Latest, Positions, ResetTarget, Timestamp
 from snodra._hubpb import hub_pb2
@@ -103,7 +104,7 @@ class ControlPlane:
             reply = _refused(
                 request.control_id,
                 hub_pb2.CONTROL_REFUSAL_INVALID,
-                f"a prepare needs an operation id and a lease of at least {MIN_LEASE_MS} ms",
+                f"a prepare needs an operation id and a lease of at least {duration_text_ms(MIN_LEASE_MS)}",
             )
             log.info(
                 "Control %s %s on processor %s: refused INVALID (malformed prepare)",

@@ -12,6 +12,7 @@ from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING
 
 from snodra._codec import Codec
+from snodra._durations import duration_text
 from snodra._errors import ErrorCode, error_to_wire
 from snodra._hubpb import hub_pb2
 
@@ -84,7 +85,7 @@ async def serve[R](
     The handler's generator runs in this task: an item it yields is held until the credit for its part is there, so the
     hub's window is never exceeded and the generator is asked for one item beyond the window, not more. A handler that
     fails ends the stream with the error the library maps its exception to (``HANDLER_ERROR`` for an application's
-    exception); one that waits for credit past the bound ends it with ``TIMEOUT`` ``no credit within <ms> ms``. A
+    exception); one that waits for credit past the bound ends it with ``TIMEOUT`` ``no credit within <duration>``. A
     cancellation of this task (the hub's ``Cancel``, the shutdown) is raised, and nothing at all is answered: the
     generator is closed, so its ``finally`` runs and its flow stops where it was."""
     id_ = request.id
@@ -99,7 +100,7 @@ async def serve[R](
             try:
                 await credit.take(credit_timeout)
             except TimeoutError:
-                error = failure(id_, ErrorCode.TIMEOUT, f"no credit within {round(credit_timeout * 1000)} ms")
+                error = failure(id_, ErrorCode.TIMEOUT, f"no credit within {duration_text(credit_timeout)}")
                 log.warning("Streaming request %s (%s) ended: %s", id_, request.type, error.message)
                 break
             seq += 1
