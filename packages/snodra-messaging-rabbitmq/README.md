@@ -26,7 +26,7 @@ fix.
 ## Install
 
 ```sh
-pip install 'snodra-messaging-rabbitmq~=0.22.0'
+pip install 'snodra-messaging-rabbitmq~=0.22.1'
 ```
 
 It needs Python 3.12 or later and depends on `snodra-messaging` of the same version and `rstream`. The core library

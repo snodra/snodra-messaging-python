@@ -24,7 +24,7 @@ defaults to `snodra.NoTelemetry()` and never imports OpenTelemetry; this package
 ## Install
 
 ```sh
-pip install 'snodra-messaging-observability~=0.22.0'
+pip install 'snodra-messaging-observability~=0.22.1'
 ```
 
 It needs Python 3.12 or later and depends on `snodra-messaging` of the same version and `opentelemetry-api`.

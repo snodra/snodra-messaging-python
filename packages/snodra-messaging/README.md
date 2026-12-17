@@ -38,7 +38,7 @@ permits, retries and timeouts, with the same wire protocol as services written w
 ## Install
 
 ```sh
-pip install 'snodra-messaging~=0.22.0'
+pip install 'snodra-messaging~=0.22.1'
 ```
 
 It needs Python 3.12 or later and depends only on `grpcio`, `protobuf` and `cryptography`. The event stores, the
