@@ -52,7 +52,7 @@ from snodra._send import Sender
 from snodra._settings import Settings, hub_targets
 from snodra._sources import ExternalSource, ExternalSourceProvider, ExternalSources, ExternalTranslator
 from snodra._status import processor_gauges
-from snodra._store import MessageStore, StoreLifecycle, now_ms
+from snodra._store import MessageStore, RetentionReporter, StoreLifecycle, StoreRetentions, now_ms
 from snodra._store import Unsupported as StoreUnsupported
 from snodra._stream_client import Stream, stream
 from snodra._subscribe import Subscription, subscribe
@@ -96,6 +96,7 @@ class App:
     ) -> None:
         self._settings = settings
         self._store = store
+        _check_store_retentions(store, settings)
         self._event_store = event_store
         self._events = EventRegistry()
         self._saga_runtime: SagaRuntime | None = None
@@ -1648,3 +1649,30 @@ def _settings_timings(settings: Settings) -> Timings:
         deadline_lease=settings.deadlines_lease,
         external_call_lease=settings.external_calls_lease,
     )
+
+
+def _check_store_retentions(store: MessageStore | None, settings: Settings) -> None:
+    """Refuse a store retention that does not outlive the lease it guards (writing-a-library.md, Leases and
+    retentions)."""
+    if store is None or not isinstance(store, RetentionReporter):
+        return
+    retentions: StoreRetentions = store.retentions()
+    for retention, lease, retention_name, lease_name in (
+        (
+            retentions.external_calls,
+            settings.external_calls_lease,
+            "SNODRA_EXTERNAL_CALLS_RETENTION_MS",
+            "SNODRA_EXTERNAL_CALLS_LEASE_MS",
+        ),
+        (
+            retentions.sagas_dispatch,
+            settings.sagas_relay_lease,
+            "SNODRA_SAGAS_DISPATCH_RETENTION_MS",
+            "SNODRA_SAGAS_RELAY_LEASE_MS",
+        ),
+    ):
+        if retention > 0 and retention <= lease:
+            raise ConfigurationError(
+                f"{retention_name} must be longer than {lease_name}: {duration_text(retention)} is not longer than "
+                f"{duration_text(lease)}"
+            )

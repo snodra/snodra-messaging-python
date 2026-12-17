@@ -89,6 +89,7 @@ from snodra import (
     SagaFailureDocument,
     SagaStores,
     StoreLifecycle,
+    StoreRetentions,
     Tx,
     bind_transaction,
     check_outbox_payload,
@@ -421,6 +422,14 @@ class SqlStore:
     def use_clock(self, clock: Callable[[], int]) -> None:
         """The application's clock, epoch milliseconds: what the store stamps its own times with."""
         self._clock = now_ms if clock is None else clock
+
+    def retentions(self) -> StoreRetentions:
+        """The retentions that guard leases of the core (``RetentionReporter``): the application refuses one not
+        longer than its lease."""
+        return StoreRetentions(
+            external_calls=self._config.external_calls_retention,
+            sagas_dispatch=self._config.sagas_dispatch_retention,
+        )
 
     async def open(self) -> None:
         """Opens the connection pool. Every operation opens it on demand; calling it more than once does nothing."""

@@ -377,3 +377,19 @@ def test_a_config_never_shows_what_the_url_could_hide(url: str, secret: str | No
         assert "dialect='postgresql'" in text
         if secret is not None:
             assert secret not in text
+
+
+async def test_a_retention_not_longer_than_its_lease_fails_the_application() -> None:
+    from snodra import App, ConfigurationError, Settings
+    from snodra_sql import SqlConfig, SqlStore
+
+    store = SqlStore(SqlConfig(url="postgres://user@127.0.0.1:5432/db", external_calls_retention=300.0))
+    try:
+        assert store.retentions().external_calls == 300.0
+        with pytest.raises(
+            ConfigurationError,
+            match="SNODRA_EXTERNAL_CALLS_RETENTION_MS must be longer than SNODRA_EXTERNAL_CALLS_LEASE_MS",
+        ):
+            App(Settings(service_name="orders-service"), store=store)
+    finally:
+        await store.close()

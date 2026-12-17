@@ -844,3 +844,19 @@ def test_a_config_never_shows_what_the_url_could_hide(url: str, secret: str | No
         if secret is not None:
             assert secret not in text
     assert "url=''" in repr(MongoConfig(url="", database="orders"))
+
+
+async def test_a_retention_not_longer_than_its_lease_fails_the_application() -> None:
+    from snodra import App, ConfigurationError, Settings
+    from snodra_mongo import MongoConfig, MongoStore
+
+    store = MongoStore(MongoConfig(url="mongodb://127.0.0.1:1/db", database="db", sagas_dispatch_retention=30.0))
+    try:
+        assert store.retentions().sagas_dispatch == 30.0
+        with pytest.raises(
+            ConfigurationError,
+            match="SNODRA_SAGAS_DISPATCH_RETENTION_MS must be longer than SNODRA_SAGAS_RELAY_LEASE_MS",
+        ):
+            App(Settings(service_name="orders-service"), store=store)
+    finally:
+        await store.close()

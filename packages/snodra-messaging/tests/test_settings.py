@@ -887,3 +887,59 @@ def test_the_settings_fields_carry_the_shared_names() -> None:
     assert (s.service_name, s.instance_id, s.hub_address) == ("orders-service", "i-9", ("hub-1:7000", "hub-2:7000"))
     assert (s.max_concurrent_handlers, s.request_timeout, s.retry) == (8, 2.0, policy)
     assert (s.sagas_max_attempts, s.deadlines_poll_interval, s.external_calls_lease) == (2, 3.0, 60.0)
+
+
+def test_a_saga_relay_lease_at_or_below_the_heartbeat_floor_is_refused() -> None:
+    for lease in (0.001, 0.004, 0.01):
+        with pytest.raises(ConfigurationError, match="SNODRA_SAGAS_RELAY_LEASE_MS") as raised:
+            Settings(service_name="orders-service", sagas_relay_lease=lease)
+        assert "heartbeat floor (10ms)" in str(raised.value)
+        assert f"was {lease * 1000:g}ms" in str(raised.value).replace("10ms", "10ms") or "was 1ms" in str(raised.value)
+    assert Settings(service_name="orders-service", sagas_relay_lease=0.011).sagas_relay_lease == 0.011
+    base = {"SNODRA_SERVICE_NAME": "orders-service"}
+    with pytest.raises(ConfigurationError, match="SNODRA_SAGAS_RELAY_LEASE_MS") as raised:
+        Settings.from_env(base | {"SNODRA_SAGAS_RELAY_LEASE_MS": "10"})
+    assert "10ms" in str(raised.value)
+    with pytest.raises(ConfigurationError, match="SNODRA_SAGAS_RELAY_LEASE") as raised:
+        Settings.from_env(base | {"SNODRA_SAGAS_RELAY_LEASE": "10ms"})
+    assert "SNODRA_SAGAS_RELAY_LEASE_MS" not in str(raised.value).split("SNODRA_SAGAS_RELAY_LEASE")[0]
+    assert Settings.from_env(base | {"SNODRA_SAGAS_RELAY_LEASE_MS": "11"}).sagas_relay_lease == 0.011
+
+
+def test_a_retention_not_longer_than_the_lease_it_guards_is_refused() -> None:
+    from snodra import App, MemoryStore, StoreRetentions
+
+    class RetainingMemoryStore(MemoryStore):
+        def __init__(self, retentions: StoreRetentions) -> None:
+            super().__init__()
+            self._retentions = retentions
+
+        def retentions(self) -> StoreRetentions:
+            return self._retentions
+
+    long = 24 * 3600.0
+    for retentions, message in (
+        (
+            StoreRetentions(external_calls=300.0, sagas_dispatch=long),
+            "SNODRA_EXTERNAL_CALLS_RETENTION_MS must be longer than SNODRA_EXTERNAL_CALLS_LEASE_MS: 5m is not "
+            "longer than 5m",
+        ),
+        (
+            StoreRetentions(external_calls=long, sagas_dispatch=30.0),
+            "SNODRA_SAGAS_DISPATCH_RETENTION_MS must be longer than SNODRA_SAGAS_RELAY_LEASE_MS: 30s is not longer "
+            "than 30s",
+        ),
+        (
+            StoreRetentions(external_calls=120.0, sagas_dispatch=long),
+            "SNODRA_EXTERNAL_CALLS_RETENTION_MS must be longer than SNODRA_EXTERNAL_CALLS_LEASE_MS: 2m is not "
+            "longer than 5m",
+        ),
+    ):
+        settings = Settings(service_name="orders-service")
+        store = RetainingMemoryStore(retentions)
+        if retentions.external_calls == 120.0:
+            settings = Settings(service_name="orders-service", external_calls_lease=300.0)
+        with pytest.raises(ConfigurationError) as raised:
+            App(settings, store=store)
+        assert message in str(raised.value)
+    App(Settings(service_name="orders-service"), store=RetainingMemoryStore(StoreRetentions(long, long)))

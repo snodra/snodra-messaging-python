@@ -306,6 +306,8 @@ class Settings:
             if not _is_number(value) or not math.isfinite(value) or value < 0 or (value == 0 and not zero):
                 kind = "a finite number of seconds, 0 or more" if zero else "a positive number of seconds"
                 raise ConfigurationError(f"{name} ({variable}) must be {kind}, got {value!r}")
+        if self.sagas_relay_lease <= 0.01:
+            raise ConfigurationError(_relay_lease_floor_message("sagas_relay_lease", self.sagas_relay_lease))
 
     def _check_identity(self) -> None:
         url, issuer = self.jwks_url, self.issuer
@@ -424,6 +426,8 @@ class Settings:
             if (d := _env.read_duration(env, variable)) is not None:
                 if d.seconds == 0 and not zero:
                     raise ConfigurationError(f"{d.variable} must be positive, got {d.text}")
+                if name == "sagas_relay_lease" and d.seconds <= 0.01:
+                    raise ConfigurationError(_relay_lease_floor_message(d.variable, d.seconds))
                 values[name] = d.seconds
         lo = _env.duration(env, "SNODRA_SERVER_RECONNECT_BACKOFF_MIN_MS")
         hi = _env.duration(env, "SNODRA_SERVER_RECONNECT_BACKOFF_MAX_MS")
@@ -469,6 +473,14 @@ def hub_targets(hubs: tuple[str, ...]) -> list[str]:
     """The gRPC targets of the hub addresses, in order, repeats dropped: ``host:port`` (``static://`` removed), or the
     one ``dns:///name:port``. Raises :class:`ConfigurationError` for anything else."""
     return [target.address for target in parse_targets(hubs)]
+
+
+def _relay_lease_floor_message(setting: str, value: float) -> str:
+    return (
+        f"{setting} (SNODRA_SAGAS_RELAY_LEASE_MS) must be longer than the heartbeat floor (10ms), "
+        f"was {duration_text(value)}: the heartbeat renews it every max(lease / 3, 10ms), so a shorter lease would "
+        "lapse before its first renewal"
+    )
 
 
 def _is_int(value: object) -> bool:

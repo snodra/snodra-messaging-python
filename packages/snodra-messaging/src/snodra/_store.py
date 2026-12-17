@@ -1103,6 +1103,25 @@ class MessageStore(Transactions, Protocol):
     def sagas(self) -> SagaStores: ...
 
 
+@dataclass(frozen=True, slots=True)
+class StoreRetentions:
+    """The retentions of a message store that guard a lease of the core: a record purged while its lease still holds
+    it is lost to its holder. Retentions are seconds."""
+
+    external_calls: float
+    """``SNODRA_EXTERNAL_CALLS_RETENTION_MS``: longer than ``SNODRA_EXTERNAL_CALLS_LEASE_MS``."""
+    sagas_dispatch: float
+    """``SNODRA_SAGAS_DISPATCH_RETENTION_MS``: longer than ``SNODRA_SAGAS_RELAY_LEASE_MS``."""
+
+
+@runtime_checkable
+class RetentionReporter(Protocol):
+    """What a message store that purges by retention may implement: :class:`snodra.App` refuses a retention that is
+    not longer than the lease it guards, naming both settings."""
+
+    def retentions(self) -> StoreRetentions: ...
+
+
 @runtime_checkable
 class StoreLifecycle(Protocol):
     """What a message store may implement besides :class:`MessageStore`: the clock, its schema and its background work.
