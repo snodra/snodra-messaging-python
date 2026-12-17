@@ -388,12 +388,12 @@ def _from_json(value: Any, hint: Any, path: str) -> Any:
     if hint is float:
         if isinstance(value, int | Decimal) and not isinstance(value, bool):
             try:
-                number = float(value)
+                floating = float(value)
             except OverflowError:
                 raise _Bad(path, "the number is out of range") from None
-            if not math.isfinite(number):
+            if not math.isfinite(floating):
                 raise _Bad(path, "the number is out of range")
-            return number
+            return floating
         raise _Bad(path, f"expected a number, found {_kind(value)}")
     if hint is str:
         if isinstance(value, str):

@@ -73,7 +73,7 @@ async def test_a_redelivery_only_moves_back_and_ack_is_below_the_head(
     spec = SubscriptionSpec(name=unique_group("orders-service", "bounds"), source=topic)
     subscription = await store.subscribe(spec)
     try:
-        first = (await read_deliveries(subscription, 1, ack=False))[0]
+        first = (await read_deliveries(subscription, 1, ack=lambda _: False))[0]
         assert first.position == "0"
         await wait_for(
             "the subscription knows the partition head",
@@ -86,7 +86,7 @@ async def test_a_redelivery_only_moves_back_and_ack_is_below_the_head(
         with pytest.raises(Invalid, match="at or past the head"):
             await subscription.ack("0", "3")
         await subscription.redeliver("0", "0")  # the next position itself: no-op
-        assert (await read_deliveries(subscription, 1, ack=False))[0].position == "1"
+        assert (await read_deliveries(subscription, 1, ack=lambda _: False))[0].position == "1"
     finally:
         await subscription.close()
 
