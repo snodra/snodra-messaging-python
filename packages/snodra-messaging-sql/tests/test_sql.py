@@ -4,6 +4,7 @@ application's clock, the PostgreSQL wake-up and the background purge."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any, cast
@@ -278,48 +279,74 @@ async def test_the_background_purge_removes_what_the_retention_lets_go(
         await store.close()
 
 
-async def test_the_purge_condition_is_repeated_after_the_batch_select(store: SqlStore, monkeypatch: Any) -> None:
-    """On PostgreSQL the DELETE repeats its condition outside the LIMIT subquery: a row another transaction
-    changed after the batch read is kept; MySQL deletes in one statement with LIMIT."""
+async def test_the_purge_keeps_a_row_updated_while_it_waits(store: SqlStore, server: Any, database: str) -> None:
+    """Two sessions: A updates the expired row (sent again) and holds it uncommitted while B's purge, which has
+    chosen it, waits on A's row lock. Once A commits the row no longer matches the purge's condition: the purge
+    deletes nothing and the row stays. On PostgreSQL the DELETE repeats the condition outside the LIMIT subquery."""
     entry = _entry()
     await store.outbox.append_now(entry)
-    assert len(await store.outbox.claim("relay", 60.0, 1)) == 1
     await store.outbox.mark_sent([entry.id])
     bound = store._now() + 10_000
-    queries: list[tuple[str, tuple[Any, ...]]] = []
-    original = store._exec
-    raced = False
-
-    async def racing(conn: Any, query: str, args: tuple[Any, ...] = ()) -> int:
-        nonlocal raced
-        if not query.startswith("DELETE FROM snodra_outbox"):
-            return await original(conn, query, args)
-        queries.append((query, tuple(args)))
-        if not raced:
-            raced = True
-            async with store._own() as other:
-                updated = await original(
-                    other,
-                    "UPDATE snodra_outbox SET sent_at = ? WHERE id = ?",
-                    (store._time(store._now() + 60_000), entry.id),
+    holder = await server.connect(database)
+    purge: asyncio.Task[int] | None = None
+    committed = False
+    try:
+        if store.name == "postgres":
+            tx = holder.transaction()
+            await tx.start()
+            await holder.execute(
+                "UPDATE snodra_outbox SET sent_at = $1 WHERE id = $2",
+                store._time(bound + 60_000),
+                entry.id,
+            )
+        else:
+            await holder.query("START TRANSACTION")
+            async with holder.cursor() as cursor:
+                await cursor.execute(
+                    "UPDATE snodra_outbox SET sent_at = %s WHERE id = %s",
+                    (store._time(bound + 60_000), entry.id),
                 )
-            assert updated == 1
-        return await original(conn, query, args)
-
-    monkeypatch.setattr(store, "_exec", racing)
-    assert await store._purge_table("snodra_outbox", "id", "sent_at < ?", bound) == 0
-    assert len(queries) == 1
-    query, args = queries[0]
-    if store._driver == "postgresql":
-        assert query.count("sent_at < ?") == 2, query
-        assert len(args) == 2
-    else:
-        assert "LIMIT 1000" in query
-        assert len(args) == 1
-    monkeypatch.setattr(store, "_exec", original)
+                assert cursor.rowcount == 1
+        purge = asyncio.create_task(store._purge_table("snodra_outbox", "id", "sent_at < ?", bound))
+        waiting = (
+            "SELECT COUNT(*) AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+            if store.name == "postgres"
+            else "SELECT COUNT(*) AS n FROM performance_schema.data_lock_waits"
+        )
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 20.0
+        while True:
+            async with store._read() as conn:
+                count = await store._fetchval(conn, waiting)
+            if int(count or 0) > 0:
+                break
+            if purge.done():
+                raise AssertionError(f"the purge ended without waiting on the row lock: {purge.result()}")
+            if loop.time() >= deadline:
+                raise AssertionError("the purge never waited on the row lock")
+            await asyncio.sleep(0.02)
+        if store.name == "postgres":
+            await tx.commit()
+        else:
+            await holder.commit()
+        committed = True
+        assert await asyncio.wait_for(purge, 30.0) == 0, "the row was updated while the purge waited: kept"
+    finally:
+        if not committed:
+            if store.name == "postgres":
+                with contextlib.suppress(Exception):
+                    await tx.rollback()
+            else:
+                with contextlib.suppress(Exception):
+                    await holder.rollback()
+        if purge is not None and not purge.done():
+            purge.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await purge
+        await server.close(holder)
     async with store._read() as conn:
-        rows = await store._fetchval(conn, "SELECT COUNT(*) AS n FROM snodra_outbox")
-    assert int(rows or 0) == 1, "the row that stopped matching was not deleted"
+        left = await store._fetchval(conn, "SELECT COUNT(*) AS n FROM snodra_outbox WHERE id = ?", (entry.id,))
+    assert int(left or 0) == 1, "the row another session brought back inside the retention was deleted"
 
 
 async def test_a_foreign_transaction_is_refused(store: SqlStore) -> None:
