@@ -38,7 +38,7 @@ protocol frames, the AMQP 1.0 codec and the connection), not its high-level prod
 The high-level producer's route hashes a key as UTF-16 and a 128-bit mmh3 read little-endian, not
 the wire rule's x86_32 of the UTF-8 bytes; its consumer picks a replica rather than the partition's
 leader. The consumer-update reply is not a blocker: the public ``rstream.OffsetSpecification``
-encodes it. See ``CLIENT-SPIKE.md`` and ``SPEC-GAPS.md``.
+encodes it. See ``CLIENT-SPIKE.md``.
 
 Every subscription owns its connections; :meth:`RabbitMQEventStore.close` releases the publisher's
 connections and does not close the subscriptions (the caller closes them).
@@ -705,7 +705,7 @@ class RabbitMQEventStore:
         """The reset side of ``spec``; :class:`~snodra.Unsupported` without the management API."""
         if not spec.name or not spec.source:
             raise Invalid("a subscription needs a name and a source")
-        if self._management is None:
+        if self._management is None or Capability.REPLAY not in self.capabilities:
             raise Unsupported(Capability.REPLAY)
         return RabbitMQAdmin(self, spec)
 
@@ -866,7 +866,6 @@ class RabbitMQEventStore:
             try:
                 await seed.query_leader_and_replicas(source)
             except StreamDoesNotExist as error:
-                # TODO(spec-gap): SG-42
                 raise Failed(
                     f"rabbitmq: neither a super stream nor a stream named {source!r} exists: create it "
                     f"(rabbitmq-streams add_super_stream {source} --partitions 6)"
@@ -1817,7 +1816,7 @@ class RabbitMQAdmin:
     async def apply(self, ranges: Sequence[ReplayRange]) -> None:
         """Moves each range's committed position to its ``start``; refused while a member reads
         the subscription. Validates every range before storing; a storage failure after some
-        partitions moved is reported and not rolled back (SG-41)."""
+        partitions moved is reported and not rolled back."""
         try:
             await self._apply(ranges)
         except asyncio.CancelledError:

@@ -191,6 +191,10 @@ async def test_open_asks_the_overview_once_and_drops_replay_when_metrics_are_off
         assert Capability.REPLAY not in disabled.capabilities
         assert Capability.BROWSE in disabled.capabilities
         assert any("metrics collection is off" in record.message for record in caplog.records)
+        from snodra import SubscriptionSpec, Unsupported
+
+        with pytest.raises(Unsupported):
+            disabled.admin(SubscriptionSpec(name="orders-service.orders", source="snodra.events"))
 
     failing = RabbitMQEventStore(RabbitMQConfig(management_url="http://rabbitmq:15672"))
     assert failing._management is not None
