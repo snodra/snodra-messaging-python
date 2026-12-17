@@ -799,13 +799,14 @@ class KafkaSubscription(ConsumerRebalanceListener):  # type: ignore[misc]  # aio
     async def ack(self, segment: str, position: str) -> None:
         """Acknowledges the delivery at ``position`` and every earlier one: the group commits the
         offset after it. An acknowledgement of a segment this subscription no longer holds is
-        dropped (SG-25)."""
-        # TODO(spec-gap): SG-25
+        dropped; a position at or past the partition's head is invalid."""
         partition = parse_segment(segment)
+        offset = parse_position(position)
         if self._closed:
             raise Failed(f"the subscription {self._spec.name!r} is closed")
         if partition not in self._assigned:
             return
+        self._below_head(partition, offset)
         next_offset = committed_offset(position)
         if self._acked.get(partition, 0) >= next_offset:
             return
@@ -830,21 +831,37 @@ class KafkaSubscription(ConsumerRebalanceListener):  # type: ignore[misc]  # aio
         self._acked[partition] = next_offset
 
     async def redeliver(self, segment: str, position: str) -> None:
-        """Hands the delivery at ``position`` and the segment's later records out again. A position
-        at or after the subscription's next one changes nothing (SG-26)."""
-        # TODO(spec-gap): SG-26
+        """Hands the delivery at ``position`` and the segment's later records out again. A
+        redelivery only moves back: the next position itself changes nothing, one ahead of it is
+        :class:`~snodra.Invalid`, and so is one at or past the partition's head."""
         partition = parse_segment(segment)
         offset = parse_position(position)
         if self._closed:
             raise Failed(f"the subscription {self._spec.name!r} is closed")
         if partition not in self._assigned:
             return
+        self._below_head(partition, offset)
         delivered = self._positions.get(partition)
-        if delivered is None or offset >= delivered:
+        if delivered is not None and offset > delivered:
+            raise Invalid(
+                f"position {offset} is ahead of the next position {delivered} of partition {partition}: "
+                "a redelivery only moves back"
+            )
+        if delivered is None or offset == delivered:
             return
         self._rewind[partition] = offset
         self._positions[partition] = offset
         self._seek(partition, offset)
+
+    def _below_head(self, partition: int, offset: int) -> None:
+        """:class:`~snodra.Invalid` at or past the partition's head as far as it is known (unknown refuses nothing)."""
+        head = self._head(partition)
+        delivered = self._positions.get(partition)
+        if head is None and delivered is None:
+            return
+        known = max(head if head is not None else 0, delivered if delivered is not None else 0)
+        if offset >= known:
+            raise Invalid(f"position {offset} is at or past the head {known} of partition {partition}")
 
     def pause(self) -> None:
         """Stops delivering without losing the place; an assignment change still comes through."""

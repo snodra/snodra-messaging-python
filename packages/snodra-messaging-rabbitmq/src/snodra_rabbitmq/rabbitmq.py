@@ -1202,17 +1202,16 @@ class RabbitMQSubscription:
 
     async def ack(self, segment: str, position: str) -> None:
         """Acknowledges the delivery at ``position`` and every earlier one; the stored offset is
-        the next one to read."""
+        the next one to read. A position at or past the segment's head is invalid."""
         if self._closed:
             raise Failed(f"the subscription {self._spec.name!r} is closed")
         offset = parse_position(position)
         part = self._part(segment)
         if part is None or not part.active:
             return
+        self._below_head(part, offset)
         next_offset = offset + 1
         if part.acked is not None and part.acked >= next_offset:
-            return
-        if part.handed is not None and offset >= part.handed:
             return
         if part.stored is not None and offset < part.stored:
             return
@@ -1230,16 +1229,41 @@ class RabbitMQSubscription:
 
     async def redeliver(self, segment: str, position: str) -> None:
         """Hands the delivery at ``position`` and the segment's later ones out again, without
-        leaving the subscription."""
+        leaving the subscription. A redelivery only moves back: the next position itself changes
+        nothing, one ahead of it is invalid, and so is one at or past the segment's head."""
         from_offset = parse_position(position)
         part = self._part(segment)
         if part is None or not part.active:
+            return
+        self._below_head(part, from_offset)
+        if part.ready:
+            next_position = parse_position(part.ready[0].position)
+        elif part.next is not None:
+            next_position = part.next
+        else:
+            next_position = None
+        if next_position is not None and from_offset > next_position:
+            raise Invalid(
+                f"position {from_offset} is ahead of the next position {next_position} of segment {segment}: "
+                "a redelivery only moves back"
+            )
+        if next_position is not None and from_offset == next_position:
             return
         again = [delivery for delivery in part.inflight if parse_position(delivery.position) >= from_offset]
         part.inflight = [delivery for delivery in part.inflight if parse_position(delivery.position) < from_offset]
         if again:
             part.ready = deque(again + list(part.ready))
         self._signal()
+
+    @staticmethod
+    def _below_head(part: _Part, offset: int) -> None:
+        """:class:`~snodra.Invalid` at or past the segment's head as far as this subscription knows it."""
+        known = max(
+            (value for value in (part.head, part.handed, part.next) if value is not None),
+            default=0,
+        )
+        if offset >= known:
+            raise Invalid(f"position {offset} is at or past the head {known} of segment {part.segment}")
 
     def pause(self) -> None:
         """Stops delivering without losing the place; assignment changes still come through."""

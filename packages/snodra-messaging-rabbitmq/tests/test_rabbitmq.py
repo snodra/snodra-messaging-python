@@ -165,6 +165,31 @@ async def test_the_headers_key_payload_and_time_round_trip(create_source: Create
         await subscription.close()
 
 
+async def test_a_redelivery_only_moves_back_and_ack_is_below_the_head(
+    create_source: CreateSource, make_store: MakeStore
+) -> None:
+    source = await create_source(1, prefix="bounds")
+    store = make_store()
+    for index in range(3):
+        await store.publish(event(source, "order-1", event_id=f"bounds-{index}"))
+    name = f"orders-service.bounds-{uuid.uuid4().hex}"
+    spec = SubscriptionSpec(name=name, source=source)
+    subscription = await store.subscribe(spec)
+    try:
+        first = (await read_deliveries(subscription, 1, ack=False))[0]
+        assert first.position == "0"
+        with pytest.raises(Invalid, match="ahead of the next position 1"):
+            await subscription.redeliver("0", "2")
+        with pytest.raises(Invalid, match="at or past the head"):
+            await subscription.redeliver("0", "3")
+        with pytest.raises(Invalid, match="at or past the head"):
+            await subscription.ack("0", "3")
+        await subscription.redeliver("0", "0")  # the next position itself: no-op
+        assert (await read_deliveries(subscription, 1, ack=False))[0].position == "1"
+    finally:
+        await subscription.close()
+
+
 async def test_the_stored_offset_is_the_next_one_and_a_new_subscription_resumes(
     broker: Broker, create_source: CreateSource, make_store: MakeStore
 ) -> None:

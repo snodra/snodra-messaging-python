@@ -63,6 +63,34 @@ async def test_the_event_store_passes_the_level_two_and_three_conformance_checks
     await run_event_store_conformance(source, lambda: make_store(), MemoryStore(), level=3)
 
 
+async def test_a_redelivery_only_moves_back_and_ack_is_below_the_head(
+    create_topic: CreateTopic, make_store: MakeStore
+) -> None:
+    topic = await create_topic(1, prefix="bounds")
+    store = make_store()
+    for index in range(3):
+        await store.publish(event(topic, f"bounds-{index}", "order-42"))
+    spec = SubscriptionSpec(name=unique_group("orders-service", "bounds"), source=topic)
+    subscription = await store.subscribe(spec)
+    try:
+        first = (await read_deliveries(subscription, 1, ack=False))[0]
+        assert first.position == "0"
+        await wait_for(
+            "the subscription knows the partition head",
+            lambda: bool(subscription.segments()) and subscription.segments()[0].head == "3",
+        )
+        with pytest.raises(Invalid, match="ahead of the next position 1"):
+            await subscription.redeliver("0", "2")
+        with pytest.raises(Invalid, match="at or past the head"):
+            await subscription.redeliver("0", "3")
+        with pytest.raises(Invalid, match="at or past the head"):
+            await subscription.ack("0", "3")
+        await subscription.redeliver("0", "0")  # the next position itself: no-op
+        assert (await read_deliveries(subscription, 1, ack=False))[0].position == "1"
+    finally:
+        await subscription.close()
+
+
 async def test_the_segment_head_and_lag_advance_while_paused(create_topic: CreateTopic, make_store: MakeStore) -> None:
     topic = await create_topic(1, prefix="paused")
     store = make_store()

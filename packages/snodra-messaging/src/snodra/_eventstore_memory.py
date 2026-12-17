@@ -401,8 +401,14 @@ class _MemorySubscription:
         if at >= head:
             raise Invalid(f"segment {index} holds no event at {at} (head {head})")
         cursor = self._cursors.get(index)
-        # TODO(spec-gap): SG-14
-        if cursor is None or at >= cursor:
+        if cursor is None:
+            return
+        if at > cursor:
+            raise Invalid(
+                f"position {position} is ahead of the next position {cursor} of segment {index}: "
+                "a redelivery only moves back"
+            )
+        if at == cursor:
             return
         self._cursors[index] = at
         self._shared.notifier.bump()

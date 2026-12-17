@@ -252,7 +252,7 @@ async def test_redeliver_hands_out_the_position_and_later_events_again() -> None
         await subscription.close()
 
 
-async def test_redeliver_does_not_move_a_position_forward() -> None:
+async def test_redeliver_refuses_a_position_ahead_of_the_next_one() -> None:
     store = MemoryEventStore(segments=1)
     for index in range(3):
         await store.publish(outgoing(f"event-{index}"))
@@ -261,8 +261,11 @@ async def test_redeliver_does_not_move_a_position_forward() -> None:
     try:
         first = await next_delivery(subscription)
         assert first.position == "0"
-        await subscription.redeliver(first.segment, "2")
+        with pytest.raises(Invalid, match="ahead of the next position 1"):
+            await subscription.redeliver(first.segment, "2")
         assert (await next_delivery(subscription)).position == "1"
+        with pytest.raises(Invalid, match="segment 0 holds no event at 3"):
+            await subscription.redeliver(first.segment, "3")
     finally:
         await subscription.close()
 
