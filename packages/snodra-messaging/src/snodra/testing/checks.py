@@ -639,17 +639,10 @@ async def dead_letter_source_receives(kit: EventStoreKit) -> None:
 
 
 async def no_browser_without_capability(kit: EventStoreKit) -> None:
-    """Without ``browse``: no browser. This library has no event browser at all, so a store that declares ``browse``
-    is told the four browse checks are a kit difference; one that does not proves the absence."""
+    """Without ``browse``: no browser. The runner skips this check (and the four positive browse checks) for a store
+    declaring ``browse``; a store without it proves the absence."""
     events = kit.instance()
-    if events.supports(Capability.BROWSE):
-        print(
-            "event store conformance check `no_browser_without_capability`: the store declares browse; this library "
-            "has no event browser, so the four browse checks are a kit difference",
-            file=sys.stderr,
-        )
-        return
-    assert not events.supports(Capability.BROWSE), "a browser without the capability"
+    assert not events.supports(Capability.BROWSE), "a store declaring browse is skipped, not run through this check"
 
 
 EVENT_STORE_L3_CHECKS: tuple[Check, ...] = (

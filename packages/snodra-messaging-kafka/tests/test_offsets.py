@@ -56,7 +56,7 @@ def test_an_empty_key_is_a_key_and_no_partitions_is_refused() -> None:
         partition_for(b"x", 0)
 
 
-def test_positions_are_decimal_offsets_and_segments_decimal_partitions() -> None:
+def test_positions_are_canonical_decimal_offsets_and_segments_decimal_partitions() -> None:
     assert parse_segment("0") == 0
     assert parse_segment("007") == 7
     assert parse_segment("+7") == 7
@@ -67,10 +67,14 @@ def test_positions_are_decimal_offsets_and_segments_decimal_partitions() -> None
             parse_segment(refused)
         with pytest.raises(Invalid):
             parse_position(refused)
+    for refused in ("007", "+5", "-0", "00"):
+        with pytest.raises(Invalid):
+            parse_position(refused)
     with pytest.raises(Invalid):
         parse_segment(str(2**31))
-    with pytest.raises(Invalid):
-        parse_position(str(2**63))
+    for refused in ("9223372036854775808", "1e3"):
+        with pytest.raises(Invalid):
+            parse_position(refused)
 
 
 def test_the_committed_offset_is_the_next_one() -> None:
@@ -85,14 +89,15 @@ def test_segments_and_positions_are_named_in_decimal() -> None:
     assert position_of(42) == "42"
 
 
-def test_compare_orders_offsets_by_value_and_text_after_them() -> None:
+def test_compare_orders_canonical_offsets_and_refuses_others() -> None:
     assert compare_positions("9", "10") < 0
     assert compare_positions("10", "9") > 0
     assert compare_positions("7", "7") == 0
-    assert compare_positions("7", "x") < 0
-    assert compare_positions("x", "7") > 0
-    assert compare_positions("x", "y") < 0
-    assert compare_positions("y", "x") > 0
+    for bad in ("", "x", "007", "+5", "9223372036854775808"):
+        with pytest.raises(Invalid):
+            compare_positions(bad, "7")
+        with pytest.raises(Invalid):
+            compare_positions("7", bad)
 
 
 def test_headers_are_written_by_name_with_the_type_id_timestamp_and_source_last() -> None:
@@ -122,13 +127,15 @@ def test_a_header_that_is_not_present_is_not_written() -> None:
     assert record_headers({EventHeaders.ID: "1"}) == [("id", b"1")]
 
 
-def test_the_store_declares_replay_lag_and_native_dead_letter_not_browse() -> None:
+def test_the_store_declares_the_kotlin_capability_set() -> None:
     store = KafkaEventStore(KafkaConfig(bootstrap_servers="127.0.0.1:1"))
     assert store.name == "kafka"
-    assert store.capabilities == frozenset({Capability.REPLAY, Capability.LAG, Capability.NATIVE_DEAD_LETTER})
+    assert store.capabilities == frozenset(
+        {Capability.REPLAY, Capability.BROWSE, Capability.LAG, Capability.NATIVE_DEAD_LETTER}
+    )
     assert store.capabilities == CAPABILITIES
-    assert not store.supports(Capability.BROWSE)
-    assert not hasattr(store, "browser")
+    assert store.supports(Capability.BROWSE)
+    assert not hasattr(store, "browser")  # this library has no event browser interface
 
 
 def test_the_configuration_defaults_and_comes_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:

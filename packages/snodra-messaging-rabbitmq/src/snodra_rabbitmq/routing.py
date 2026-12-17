@@ -25,8 +25,8 @@ HASH_SEED: Final = 104_729
 SINGLE_SEGMENT: Final = "0"
 """The segment of a source that is one plain stream (a dead-letter stream)."""
 
-MAX_OFFSET: Final = 2**64 - 1
-"""The largest stream offset (the protocol's uint64)."""
+MAX_OFFSET: Final = 2**63 - 1
+"""The largest position any official add-on accepts (2^63-1), though a stream offset is an unsigned 64-bit number."""
 
 
 def murmur3(data: bytes) -> int:
@@ -90,12 +90,21 @@ def segment_of(source: str, stream: str) -> str:
 
 
 def parse_position(position: str) -> int:
-    """``position`` as a stream offset: a decimal uint64; anything else is :class:`~snodra.Invalid`."""
+    """``position`` as a canonical decimal offset from 0 to 2^63-1 (no sign, no leading zero except ``0``);
+    anything else is :class:`~snodra.Invalid`."""
     if not position or not all("0" <= char <= "9" for char in position):
-        raise Invalid(f"position {position!r} is not an offset")
+        raise Invalid(
+            f"position {position!r} is not an offset (a decimal number from 0 to {MAX_OFFSET}, no leading zero)"
+        )
+    if len(position) > 1 and position[0] == "0":
+        raise Invalid(
+            f"position {position!r} is not an offset (a decimal number from 0 to {MAX_OFFSET}, no leading zero)"
+        )
     offset = int(position)
     if offset > MAX_OFFSET:
-        raise Invalid(f"position {position!r} is not an offset")
+        raise Invalid(
+            f"position {position!r} is not an offset (a decimal number from 0 to {MAX_OFFSET}, no leading zero)"
+        )
     return offset
 
 
@@ -113,26 +122,6 @@ def position_of(offset: int) -> str:
 
 
 def compare_positions(a: str, b: str) -> int:
-    """The order of two offsets: decimal offsets by value, text that is not an offset after every
-    offset (and by its UTF-8 bytes among themselves). The order is total, as
-    :meth:`snodra.EventStore.compare` needs."""
-    first = _offset(a)
-    second = _offset(b)
-    if first is not None and second is not None:
-        return (first > second) - (first < second)
-    if first is not None:
-        return -1
-    if second is not None:
-        return 1
-    return _bytes_compare(a.encode("utf-8", "surrogatepass"), b.encode("utf-8", "surrogatepass"))
-
-
-def _offset(position: str) -> int | None:
-    if not position or not all("0" <= char <= "9" for char in position):
-        return None
-    offset = int(position)
-    return offset if offset <= MAX_OFFSET else None
-
-
-def _bytes_compare(a: bytes, b: bytes) -> int:
-    return (a > b) - (a < b)
+    """The order of two canonical offsets by value; a position that is not one is :class:`~snodra.Invalid`."""
+    first, second = parse_position(a), parse_position(b)
+    return (first > second) - (first < second)

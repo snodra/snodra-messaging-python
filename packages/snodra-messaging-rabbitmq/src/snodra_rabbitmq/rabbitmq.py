@@ -27,10 +27,11 @@ The layout on the wire is the one every Snodra library writes
   answers the broker's consumer update with the stored offset;
 - a dead letter goes to the plain stream ``<source>.dlt``.
 
-The store declares ``lag`` and ``native-dead-letter`` always, and ``replay`` only when the
-management API is configured: only that API lists the instances reading a subscription, which a
-reset needs. It has no event browser and declares no ``browse``. It never creates or changes
-streams: the infrastructure does.
+The store declares ``browse``, ``lag`` and ``native-dead-letter`` always, and ``replay`` only when the
+management API is configured and its metrics collection is on: only that list tells the instances reading a
+subscription, which a reset needs. This library has no event browser; ``browse`` is declared as the Kotlin
+library's capability set does, for streams another program can read. It never creates or changes streams: the
+infrastructure does.
 
 The client: this add-on pins ``rstream`` and uses its low-level :class:`rstream.client.Client` (the
 protocol frames, the AMQP 1.0 codec and the connection), not its high-level producer or consumer.
@@ -186,8 +187,8 @@ FRAME_OVERHEAD: Final = 25
 _MAX_MANAGEMENT_ANSWER: Final = 16 << 20
 """The largest answer read from the management API."""
 
-_CAPABILITIES: Final = frozenset({Capability.LAG, Capability.NATIVE_DEAD_LETTER})
-"""What the store offers without the management API; ``replay`` joins it when one is configured."""
+_CAPABILITIES: Final = frozenset({Capability.BROWSE, Capability.LAG, Capability.NATIVE_DEAD_LETTER})
+"""What the store offers without the management API; ``replay`` joins it when one is configured and collecting."""
 
 
 @dataclass(slots=True)
@@ -561,7 +562,6 @@ class RabbitMQEventStore:
 
     @property
     def capabilities(self) -> frozenset[Capability]:
-        # TODO(spec-gap): SG-39
         if self._management is not None:
             return _CAPABILITIES | {Capability.REPLAY}
         return _CAPABILITIES
@@ -1963,7 +1963,7 @@ def _optional_text(value: Any) -> str:
 
 
 CAPABILITIES: Final = _CAPABILITIES
-"""What the store offers without the management API: ``lag`` and ``native-dead-letter``."""
+"""What the store offers without the management API: ``browse``, ``lag`` and ``native-dead-letter``."""
 
 __all__ = [
     "CAPABILITIES",

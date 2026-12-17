@@ -36,11 +36,13 @@ def parse_segment(segment: str) -> int:
 
 
 def parse_position(position: str) -> int:
-    """``position`` as an offset: a decimal int64 that is not negative; anything else is
-    :class:`~snodra.Invalid`."""
-    offset = _decimal(position, MAX_OFFSET)
+    """``position`` as a canonical decimal offset from 0 to 2^63-1 (no sign, no leading zero except ``0``);
+    anything else is :class:`~snodra.Invalid`."""
+    offset = _canonical_position(position)
     if offset is None:
-        raise Invalid(f"position {position!r} is not an offset")
+        raise Invalid(
+            f"position {position!r} is not an offset (a decimal number from 0 to {MAX_OFFSET}, no leading zero)"
+        )
     return offset
 
 
@@ -72,21 +74,8 @@ def segment_names(partitions: list[int]) -> tuple[str, ...]:
 
 
 def compare_positions(a: str, b: str) -> int:
-    """The order of two offsets: decimal offsets by value, text that is not an offset after every
-    offset (and by its UTF-8 bytes among themselves).
-
-    :func:`snodra.EventStore.compare` reports a difference for any two positions, also
-    for text that is not an offset, so the comparison is total.
-    """
-    first = _decimal(a, MAX_OFFSET)
-    second = _decimal(b, MAX_OFFSET)
-    if first is not None and second is not None:
-        return (first > second) - (first < second)
-    if first is not None:
-        return -1
-    if second is not None:
-        return 1
-    return _bytes_compare(a.encode("utf-8", "surrogatepass"), b.encode("utf-8", "surrogatepass"))
+    """The order of two canonical offsets by value; a position that is not one is :class:`~snodra.Invalid`."""
+    return (parse_position(a) > parse_position(b)) - (parse_position(a) < parse_position(b))
 
 
 def murmur2(data: bytes) -> int:
@@ -131,6 +120,16 @@ def partition_for(key: bytes, partitions: int) -> int:
     if partitions < 1:
         raise Invalid(f"the topic has no partitions, got {partitions}")
     return (murmur2(key) & 0x7FFFFFFF) % partitions
+
+
+def _canonical_position(text: str) -> int | None:
+    """``text`` when it is ASCII digits with no leading zero (``0`` itself excepted), at most 2^63-1."""
+    if not text or not all("0" <= char <= "9" for char in text):
+        return None
+    if len(text) > 1 and text[0] == "0":
+        return None
+    value = int(text)
+    return value if value <= MAX_OFFSET else None
 
 
 def _decimal(text: str, maximum: int) -> int | None:

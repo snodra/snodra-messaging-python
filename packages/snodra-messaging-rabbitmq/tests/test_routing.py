@@ -58,25 +58,27 @@ def test_segments_are_partition_suffixes_and_a_plain_stream_is_zero() -> None:
     assert segment_of("snodra.events", "snodra.events-") == "snodra.events-"
 
 
-def test_positions_are_offsets_and_compare_totally() -> None:
+def test_positions_are_canonical_offsets_and_compare_refuses_others() -> None:
     assert parse_position("0") == 0
     assert parse_position("10") == 10
-    for bad in ("", "-1", "1.0", "x", " 1", "\uff11"):
+    assert parse_position("9223372036854775807") == 2**63 - 1
+    for bad in ("", "-1", "1.0", "x", " 1", "\uff11", "007", "+5", "00", str(2**63)):
         with pytest.raises(Invalid):
             parse_position(bad)
     assert compare_positions("2", "10") < 0
     assert compare_positions("7", "7") == 0
-    assert compare_positions("", "0") > 0
-    assert compare_positions("x", "0") > 0
-    assert compare_positions("x", "y") < 0
-    assert compare_positions("9", "x") < 0
+    for bad in ("", "x", "007", "+5", str(2**63)):
+        with pytest.raises(Invalid):
+            compare_positions(bad, "0")
+        with pytest.raises(Invalid):
+            compare_positions("0", bad)
 
 
 def test_the_committed_offset_is_the_next_one() -> None:
     assert committed_offset("0") == 1
     assert committed_offset("41") == 42
     with pytest.raises(Invalid):
-        committed_offset(str(2**64 - 1))
+        committed_offset(str(2**63 - 1))
 
 
 def test_segment_order_is_the_hubs() -> None:

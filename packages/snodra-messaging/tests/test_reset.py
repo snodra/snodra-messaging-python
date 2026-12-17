@@ -125,7 +125,7 @@ async def test_prepare_takes_the_lock_leaves_the_subscription_and_a_late_renewal
     assert isinstance(renewed, ResetOk)
     assert renewed.detail == "lease renewed"
     assert await reset.prepare("default", "op-1", 999) == ResetRefused(
-        "INVALID", "a prepare needs an operation id and a lease of at least 1000 ms"
+        "INVALID", "a prepare needs an operation id and a lease of at least 1s"
     )
 
     finished = await reset.finish("default", "op-1")

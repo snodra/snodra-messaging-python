@@ -19,8 +19,9 @@ the wire is the one every Snodra library writes
   and a new group starts at the earliest offset.
 - a dead letter goes to ``<source>.dlt``.
 
-The store declares ``replay``, ``lag`` and ``native-dead-letter``. This library has no event browser,
-so the store declares no ``browse``. It never creates or changes topics: the infrastructure does, and
+The store declares ``replay``, ``browse``, ``lag`` and ``native-dead-letter``: this library has no event
+browser, and ``browse`` is declared as the Kotlin library's capability set does, for a topic another program can
+read. It never creates or changes topics: the infrastructure does, and
 the broker must keep ``auto.create.topics.enable=false``; with auto-creation on, the broker would
 create a missing topic on the first publish or subscription (the add-on tests pin the setting off).
 
@@ -194,9 +195,8 @@ _CLIENT_ID_LIMIT: Final = 255
 _TOPIC_NAME_CHARS: Final = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
 """The characters a Kafka topic name may use."""
 
-# TODO(spec-gap): SG-27
 _CAPABILITIES: Final[frozenset[Capability]] = frozenset(
-    {Capability.REPLAY, Capability.LAG, Capability.NATIVE_DEAD_LETTER}
+    {Capability.REPLAY, Capability.BROWSE, Capability.LAG, Capability.NATIVE_DEAD_LETTER}
 )
 
 POLL_TIMEOUT_MS: Final = 100
@@ -1407,7 +1407,7 @@ def _checked_offsets(
 
 
 CAPABILITIES: Final[frozenset[Capability]] = _CAPABILITIES
-"""What the store offers: ``replay``, ``lag`` and ``native-dead-letter``."""
+"""What the store offers: ``replay``, ``browse``, ``lag`` and ``native-dead-letter``."""
 
 __all__ = [
     "BOOTSTRAP_VARIABLE",

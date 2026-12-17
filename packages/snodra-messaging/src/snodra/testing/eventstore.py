@@ -397,7 +397,8 @@ async def run_event_store_l3_conformance(
 
 def _l3_checks(events: EventStore) -> list[Callable[[EventStoreKit], Awaitable[None]]]:
     """The level-3 checks one run uses: each capability's positive form when the store declares it, its
-    absent-capability form otherwise (and the browser difference always)."""
+    absent-capability form otherwise. A store declaring ``browse`` skips the four positive browse checks (this
+    library has no browser interface) and does not run ``no_browser_without_capability``."""
     from snodra._eventstore import Capability
     from snodra.testing.checks import (
         admin_without_replay_is_unsupported,
@@ -419,7 +420,8 @@ def _l3_checks(events: EventStore) -> list[Callable[[EventStoreKit], Awaitable[N
         checks.append(lag_unknown_without_capability)
     if events.supports(Capability.NATIVE_DEAD_LETTER):
         checks.append(dead_letter_source_receives)
-    checks.append(no_browser_without_capability)
+    if not events.supports(Capability.BROWSE):
+        checks.append(no_browser_without_capability)
     return checks
 
 

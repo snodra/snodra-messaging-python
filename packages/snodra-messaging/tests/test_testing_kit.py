@@ -316,12 +316,27 @@ async def test_the_replay_check_fails_on_a_plan_of_the_wrong_segment() -> None:
     [
         pytest.param(check, id=check.__name__)
         for check in EVENT_STORE_L3_CHECKS
-        if check.__name__
-        in ("replay_from_earliest_redelivers_history", "lag_counts_unacked", "no_browser_without_capability")
+        if check.__name__ in ("replay_from_earliest_redelivers_history", "lag_counts_unacked")
     ],
 )
 async def test_the_l3_checks_the_memory_store_declares_pass(check: Check) -> None:
     await check(memory_kit(MemoryEventStore()))
+
+
+async def test_a_store_declaring_browse_skips_the_browser_difference() -> None:
+    from snodra.testing.eventstore import _l3_checks
+
+    store = MemoryEventStore()
+    assert store.supports(Capability.BROWSE)
+    assert "no_browser_without_capability" not in {check.__name__ for check in _l3_checks(store)}
+    inner = MemoryEventStore()
+    without = _CapabilityStore(inner, frozenset({Capability.REPLAY, Capability.LAG}), "no-browse")
+    assert "no_browser_without_capability" in {check.__name__ for check in _l3_checks(without)}
+    from snodra.testing import no_browser_without_capability
+
+    await no_browser_without_capability(EventStoreKit("conformance.events", lambda: without, MarkerStoreStub()))
+    with pytest.raises(AssertionError, match="skipped"):
+        await no_browser_without_capability(memory_kit(store))
 
 
 async def test_admin_without_replay_is_unsupported_on_a_store_that_hides_it() -> None:

@@ -143,13 +143,13 @@ def test_a_key_goes_to_the_segment_the_reference_gives_it() -> None:
     assert [segment_of(key, 6) for key in keys] == [2, 3, 0, 1, 5]
 
 
-def test_the_memory_store_declares_replay_and_lag_only() -> None:
+def test_the_memory_store_declares_the_kotlin_capability_set() -> None:
     store = MemoryEventStore()
     assert store.name == "memory"
-    assert store.capabilities == frozenset({Capability.REPLAY, Capability.LAG})
+    assert store.capabilities == frozenset({Capability.REPLAY, Capability.BROWSE, Capability.LAG})
     assert store.supports(Capability.REPLAY)
+    assert store.supports(Capability.BROWSE)
     assert store.supports(Capability.LAG)
-    assert not store.supports(Capability.BROWSE)
     assert not store.supports(Capability.NATIVE_DEAD_LETTER)
 
 
@@ -167,7 +167,7 @@ def test_positions_compare_by_value() -> None:
     assert store.compare("10", "9") > 0
     assert store.compare("10", "10") == 0
     for bad in ("", "007", "+1", "-1", "1.0", "x"):
-        with pytest.raises(Invalid, match="not a position"):
+        with pytest.raises(Invalid, match="not an offset"):
             store.compare(bad, "1")
 
 

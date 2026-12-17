@@ -248,13 +248,13 @@ async def test_replay_is_declared_only_with_the_management_api(
 ) -> None:
     source = await create_source(2, prefix="replay")
     store = make_store(management=False)
-    assert store.capabilities == frozenset({Capability.LAG, Capability.NATIVE_DEAD_LETTER})
+    assert store.capabilities == frozenset({Capability.BROWSE, Capability.LAG, Capability.NATIVE_DEAD_LETTER})
     with pytest.raises(Unsupported):
         store.admin(SubscriptionSpec(name="orders-service.reset", source=source))
 
     with_management = make_store()
     assert Capability.REPLAY in with_management.capabilities
-    assert Capability.BROWSE not in with_management.capabilities
+    assert Capability.BROWSE in with_management.capabilities
 
 
 async def test_a_reset_plans_and_moves_only_with_the_management_api(
@@ -298,7 +298,7 @@ async def test_a_reset_plans_and_moves_only_with_the_management_api(
         await again.close()
 
 
-async def test_compare_orders_offsets_and_rejects_other_text(
+async def test_compare_orders_canonical_offsets_and_refuses_other_text(
     create_source: CreateSource, make_store: MakeStore
 ) -> None:
     source = await create_source(1, prefix="compare")
@@ -306,9 +306,11 @@ async def test_compare_orders_offsets_and_rejects_other_text(
     assert store.compare("2", "10") < 0
     assert store.compare("10", "2") > 0
     assert store.compare("7", "7") == 0
-    assert store.compare("", "0") > 0
-    assert store.compare("x", "0") > 0
-    assert store.compare("x", "y") < 0
+    for bad in ("", "x", "007", "+5", str(2**63)):
+        with pytest.raises(Invalid):
+            store.compare(bad, "0")
+        with pytest.raises(Invalid):
+            store.compare("0", bad)
     assert source
 
 

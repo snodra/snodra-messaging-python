@@ -128,16 +128,27 @@ def replaying(
         return ()
     result: list[ReplayRange] = []
     for move in moves:
-        if not move.until or compare(move.start, move.until) >= 0:
+        if not move.until:
             continue
+        start_before = _ordered(compare, move.start, move.until)
+        if start_before is None or start_before >= 0:
+            continue  # a position the store cannot order is not treated as replaying
         until = move.until
         for existing in open_ranges:
             same = existing.source == move.source and existing.segment == move.segment
-            if same and compare(existing.until, until) > 0:
+            if same and (_ordered(compare, existing.until, until) or 0) > 0:
                 until = existing.until
         result.append(ReplayRange(move.source, move.segment, move.start, until))
     result.sort(key=cmp_to_key(lambda a, b: _range_order(a, b, compare)))
     return tuple(result)
+
+
+def _ordered(compare: Callable[[str, str], int], a: str, b: str) -> int | None:
+    """``compare(a, b)``, or None when the store cannot order the positions (order unknown)."""
+    try:
+        return compare(a, b)
+    except Exception:
+        return None
 
 
 def merged(
@@ -161,7 +172,13 @@ def _range_order(a: ReplayRange, b: ReplayRange, compare: Callable[[str, str], i
     if a.source != b.source:
         return (a.source > b.source) - (a.source < b.source)
     order = segment_order(a.segment, b.segment)
-    return order if order != 0 else compare(a.start, b.start)
+    if order != 0:
+        return order
+    ordered = _ordered(compare, a.start, b.start)
+    if ordered is not None:
+        return ordered
+    first, second = a.start.encode("utf-8", "surrogatepass"), b.start.encode("utf-8", "surrogatepass")
+    return (first > second) - (first < second)
 
 
 class ResetMachine:

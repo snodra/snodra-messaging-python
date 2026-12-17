@@ -9,8 +9,9 @@ single-process demos, with no infrastructure.
   process (competing instances): its segments are spread over its members, and a segment moves to another member only
   after the one holding it saw it revoked, was closed or was dropped. The committed positions are kept per name in
   memory.
-- **Capabilities** ``replay`` and ``lag``; not ``browse`` (this library has no event browser) and not
-  ``native-dead-letter`` (the dead letters stay in the message store, mode ``collection``).
+- **Capabilities** ``replay``, ``browse`` and ``lag``; not ``native-dead-letter`` (the dead letters stay in the
+  message store, mode ``collection``). This library has no event browser; ``browse`` is declared as the Kotlin
+  library's capability set does, for a store another program can read.
 - **Not durable**: it keeps every event it is given until the process ends, and loses them all then. Bounding what it
   holds is the caller's concern (a test, a demo).
 
@@ -65,7 +66,7 @@ DEFAULT_SEGMENTS: Final = 4
 MAX_SEGMENTS: Final = 1024
 """The most segments per source."""
 
-_CAPABILITIES: Final[frozenset[Capability]] = frozenset({Capability.REPLAY, Capability.LAG})
+_CAPABILITIES: Final[frozenset[Capability]] = frozenset({Capability.REPLAY, Capability.BROWSE, Capability.LAG})
 
 
 @dataclass(slots=True)
@@ -163,19 +164,22 @@ class _Shared:
 
 
 def _canonical(text: str) -> int | None:
-    """``text`` as a decimal number written canonically (no sign, no leading zero), else ``None``."""
+    """``text`` as a decimal number written canonically (no sign, no leading zero) up to 2^63-1, else ``None``."""
     if not text or not all("0" <= char <= "9" for char in text):
         return None
     if len(text) > 1 and text.startswith("0"):
         return None
-    return int(text)
+    value = int(text)
+    return value if value <= 2**63 - 1 else None
 
 
 def _position(text: str) -> int:
-    """A position as the store reads it: a canonical decimal event index."""
+    """A position as the store reads it: a canonical decimal event index from 0 to 2^63-1."""
     index = _canonical(text)
     if index is None:
-        raise Invalid(f"{text!r} is not a position of the in-memory event store")
+        raise Invalid(
+            f"position {text!r} is not an offset (a decimal number from 0 to 9223372036854775807, no leading zero)"
+        )
     return index
 
 
