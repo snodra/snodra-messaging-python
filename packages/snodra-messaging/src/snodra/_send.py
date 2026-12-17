@@ -501,18 +501,6 @@ class Sender:
         # own bound again at the forward: for a stream's first part the local guard is two bounds and one margin.
         guard = self.guard_for(stream.ack, request.type, chosen, queue_wait=queue_wait)
         request.timeout_ms = timeout_ms
-        # TODO(spec-gap): SG-8
-        while stream.buffered >= self._timings.outbound_limit:  # wait for room, within the call's deadline
-            room = stream.room()
-            try:
-                async with asyncio.timeout_at(deadline):
-                    await room
-            except TimeoutError:
-                return _NotTaken()
-            if self._leaving():
-                raise NeverSent(f"'{request.type}' not sent: the app is shutting down")
-            if not stream.writable:
-                return _NotTaken()
         outbound = entry(hub_pb2.ClientMessage(request=request))
         if not stream.put_request(outbound):
             return _NotTaken()

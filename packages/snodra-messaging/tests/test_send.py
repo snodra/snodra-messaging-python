@@ -666,35 +666,34 @@ async def test_the_per_call_timeout_wins_over_the_default(hub: FakeHub) -> None:
 # The outbound buffer and shutdown.
 
 
-async def test_a_full_outbound_buffer_makes_send_wait_until_the_stream_ends(hub: FakeHub) -> None:
+async def test_the_outbound_buffer_has_no_size_bound_of_its_own(hub: FakeHub) -> None:
     app = await start_app(hub)
     s = await acknowledged(hub)
     conn = _connection(app)
     conn._block_writer(True)
-    calls = [asyncio.create_task(app.commands.send(PlaceOrder(f"o-{i}", []), timeout=5.0)) for i in range(257)]
-    await eventually(lambda: len(_pending(app)) == 256)
+    # No 256 bound: every request is queued at once; its deadline, not a buffer limit, bounds the wait.
+    calls = [asyncio.create_task(app.commands.send(PlaceOrder(f"o-{i}", []), timeout=5.0)) for i in range(300)]
+    await eventually(lambda: len(_pending(app)) == 300)
     stream = conn._stream
     assert stream is not None
-    assert stream.buffered == 256
-    assert not calls[-1].done()  # the 257th waits for room
-    await _close_held(s, conn)
-    s2 = await acknowledged(hub)  # the stream's end woke the 257th: it goes out with the 256 moved ones
-    requests = [await s2.recv_request() for _ in range(257)]
-    assert {json.loads(r.payload)["orderId"] for r in requests} == {f"o-{i}" for i in range(257)}
+    assert stream.buffered == 300
+    conn._block_writer(False)
+    requests = [await s.recv_request() for _ in range(300)]
+    assert {json.loads(r.payload)["orderId"] for r in requests} == {f"o-{i}" for i in range(300)}
     for r in requests:
-        await s2.send(_reply(r.id))
-    assert await asyncio.gather(*calls) == [None] * 257
+        await s.send(_reply(r.id))
+    assert await asyncio.gather(*calls) == [None] * 300
     assert not _pending(app)
 
 
-async def test_shutdown_wakes_a_send_waiting_for_room(hub: FakeHub) -> None:
+async def test_shutdown_fails_a_send_still_waiting_in_the_outbound_buffer(hub: FakeHub) -> None:
     app = await start_app(hub)
     await acknowledged(hub)
     conn = _connection(app)
     conn._block_writer(True)
     try:
-        calls = [asyncio.create_task(app.commands.send(PlaceOrder(f"o-{i}", []), timeout=5.0)) for i in range(257)]
-        await eventually(lambda: len(_pending(app)) == 256)
+        calls = [asyncio.create_task(app.commands.send(PlaceOrder(f"o-{i}", []), timeout=5.0)) for i in range(300)]
+        await eventually(lambda: len(_pending(app)) == 300)
         started = time.monotonic()
         await app.shutdown()
         outcomes = await asyncio.gather(*calls, return_exceptions=True)

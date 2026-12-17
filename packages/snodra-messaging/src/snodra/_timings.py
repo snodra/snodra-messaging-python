@@ -42,8 +42,6 @@ class Timings:
     """A call's deadline when neither the call nor the settings chose a timeout."""
     retry_min_remaining: float
     """A retry starts only with at least this much of the budget left after its wait (or the initial backoff)."""
-    outbound_limit: int
-    """Requests waiting in a stream's outbound buffer at most; a call beyond waits for room."""
     default_credit: int
     """The window of a stream or subscription whose sender asked for none (``Request.initial_credit`` 0 reads as 64)."""
     max_unwritten_moves: int
@@ -157,7 +155,6 @@ DEFAULT_TIMINGS: Final = Timings(
     fallback_max_timeout=60.0,
     default_deadline=5.0,
     retry_min_remaining=0.25,
-    outbound_limit=256,
     default_credit=64,
     max_unwritten_moves=8,
     jwks_min_refresh=60.0,
