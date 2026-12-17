@@ -310,37 +310,48 @@ async def test_a_park_that_fails_keeps_the_record_unacknowledged_and_parks_it_on
     assert len(await real.list("default", 10)) == 1
 
 
-async def test_a_store_without_dead_letters_acknowledges_the_failed_record_as_lost(hub: FakeHub) -> None:
+async def test_a_store_without_dead_letters_in_collection_fails_the_startup(hub: FakeHub) -> None:
+    from snodra import ConfigurationError
+
     store = MemoryStore()
-    real = store.dead_letters
 
-    class _UnsupportedPark:
-        async def park(self, letter):  # type: ignore[no-untyped-def]
-            raise MessageStoreUnsupported("dead letters in this store (level 3)")
-
+    class _UnsupportedEverywhere:
         def __getattr__(self, name: str) -> object:
-            return getattr(real, name)
+            async def refuse(*args: object, **kwargs: object) -> object:
+                raise MessageStoreUnsupported(f"dead letters in this store (level 3): {name}")
 
-    store.dead_letters = _UnsupportedPark()  # type: ignore[assignment]
+            return refuse
+
+    store.dead_letters = _UnsupportedEverywhere()  # type: ignore[assignment]
     events = ScriptedEventStore()
     app = new_app(hub, store=store, event_store=events, outbox_enabled=False, consumer_max_attempts=1, _timings=_fast())
-    calls = 0
 
     @app.event_handler
     async def on_placed(event: OrderPlaced) -> None:
-        nonlocal calls
-        calls += 1
-        raise RuntimeError("boom")
+        pass
 
-    sub = await _started(hub, app, events)
-    sub.deliver(delivery(position="4", key="k1"))
-    await _acked(sub)
-    assert calls == 1
-    assert sub.redeliveries == [], "an unsupported dead-letter store does not redeliver"
-    assert await real.count() == 0
-    status = processors_of(app).statuses()[0]
-    assert status.failed_total == 1
-    assert "dead letters" in status.last_error
+    with pytest.raises(ConfigurationError) as raised:
+        await app.start()
+    text = str(raised.value)
+    assert "dead-letter port" in text
+    assert "memory" in text
+    assert "collection" in text
+
+    logged = new_app(
+        hub,
+        store=store,
+        event_store=events,
+        outbox_enabled=False,
+        dead_letter_mode="log",
+        _timings=_fast(),
+    )
+
+    @logged.event_handler
+    async def on_placed_log(event: OrderPlaced) -> None:
+        pass
+
+    await logged.start()
+    await logged.shutdown()
 
 
 async def test_mode_event_store_needs_the_native_dead_letter_capability(hub: FakeHub) -> None:

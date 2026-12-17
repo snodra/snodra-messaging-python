@@ -12,7 +12,7 @@ import asyncio
 from dataclasses import replace
 
 import pytest
-from eventhelpers import OrderPlaced, ScriptedEventStore, assigned, delivery
+from eventhelpers import OrderPlaced, ScriptedEventStore, assigned
 from fakehub import FakeHub
 from helpers import SCALED, eventually, new_app, processors_of
 from snodra import MemoryEventStore, MemoryStore, MessageStoreUnsupported
@@ -238,30 +238,25 @@ class _UnsupportedControl:
         return refuse
 
 
-async def test_a_store_without_processor_control_starts_the_processors_unpaused(hub: FakeHub) -> None:
+async def test_a_store_without_processor_control_fails_the_startup(hub: FakeHub) -> None:
+    from snodra import ConfigurationError
+
     store = MemoryStore()
     control = _UnsupportedControl()
     store.control = control  # type: ignore[assignment]
     events = ScriptedEventStore()
     app = new_app(hub, store=store, event_store=events, outbox_enabled=False, _timings=_timings())
-    calls = 0
 
     @app.event_handler
     async def on_placed(event: OrderPlaced) -> None:
-        nonlocal calls
-        calls += 1
+        pass
 
-    await app.start()
-    await asyncio.wait_for(events.subscribed.wait(), 1.0)
-    sub = events.subscriptions[0]
-    sub.queue.put_nowait(assigned("0"))
-    await eventually(lambda: processors_of(app).statuses()[0].state == hub_pb2.PROCESSOR_RUNNING)
-    assert processors_of(app).consumer("default").paused is False
-    await eventually(lambda: processors_of(app)._polls >= 3)
-    assert control.get_calls == 1, "the unsupported control port is tried once, not on every poll"
-    sub.deliver(delivery())
-    await eventually(lambda: len(sub.acks) == 1)
-    assert calls == 1
+    with pytest.raises(ConfigurationError) as raised:
+        await app.start()
+    text = str(raised.value)
+    assert "processor-control port" in text
+    assert "memory" in text
+    assert "snodra:consumer:default" not in {task.get_name() for task in asyncio.all_tasks()}
 
 
 async def test_a_lock_this_instance_holds_keeps_its_processor_out_of_the_subscription(hub: FakeHub) -> None:

@@ -102,7 +102,6 @@ class Processors:
             for name in self._names
         }
         self._versions: dict[str, int] = {name: 0 for name in self._names}
-        self._unsupported: set[str] = set()  # processors whose message store has no processor_control
         self.reset = ResetMachine(
             self,
             store,
@@ -149,6 +148,8 @@ class Processors:
         self._running = True
         try:
             await self._read_and_apply(initial=True)
+        except ConfigurationError:
+            raise
         except Exception:
             log.warning(
                 "could not start the event processors as their control documents say; a poll retries", exc_info=True
@@ -247,25 +248,29 @@ class Processors:
                 )
 
     async def _read_and_apply(self, *, initial: bool) -> None:
-        """Reads every processor's document, then applies those no change of this instance overtook meanwhile.
-
-        A message store that does not implement ``processor_control`` (``Unsupported``) leaves its processor running
-        unpaused and is remembered so it is not asked again: a level-2 store keeps its processors, never a missing
-        document silently stopping consumption.
-        """
+        """Reads every processor's document, then applies those no change of this instance overtook meanwhile."""
         versions = dict(self._versions)
         documents: dict[str, ProcessorControlState] = {}
-        unsupported: list[str] = []
         try:
+            try:
+                control = self._store.control
+            except Exception as error:
+                raise ConfigurationError(
+                    f"the message store {self._store.name!r} has no processor-control port ({type(error).__name__}: "
+                    f"{error}); the event processors' pause, resume and reset need it: use a store that has it"
+                ) from error
             for name in self._names:
-                if name in self._unsupported:
-                    continue
                 try:
-                    documents[name] = await self._store.control.get(name)
-                except Unsupported:
-                    # TODO(spec-gap): SG-44
-                    unsupported.append(name)
+                    documents[name] = await control.get(name)
+                except Unsupported as error:
+                    raise ConfigurationError(
+                        f"the message store {self._store.name!r} has no processor-control port "
+                        f"({type(error).__name__}: {error}); the event processors' pause, resume and reset need it: "
+                        "use a store that has it"
+                    ) from error
         except asyncio.CancelledError:
+            raise
+        except ConfigurationError:
             raise
         except Exception:
             if initial:
@@ -275,17 +280,8 @@ class Processors:
             else:
                 log.warning("could not read the processor control documents, keeping the processors as they are")
             return
-        for name in unsupported:
-            self._unsupported.add(name)
-            log.info(
-                "Processor %s: the message store %s does not implement processor_control; it runs unpaused and is not "
-                "polled for a document",
-                name,
-                self._store.name,
-            )
-            await self.set_running(name, True, initial=initial)
         for name in self._names:
-            if name in self._unsupported or name not in documents:
+            if name not in documents:
                 continue
             if self._versions[name] != versions[name]:
                 continue  # read before a change made here: it would undo it

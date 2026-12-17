@@ -98,7 +98,6 @@ from snodra._store import (
     DeadLetterStore,
     MessageStore,
     Parked,
-    Unsupported,
     letter_id,
     now_ms,
 )
@@ -721,23 +720,6 @@ class EventConsumer:
             head = await letters.head(self._processor, key)
         except asyncio.CancelledError:
             raise
-        except Unsupported as error:
-            # TODO(spec-gap): SG-45
-            self._failing_text(
-                f"the message store {self._store.name} does not keep dead letters ({error}); "
-                "handling the record without sequencing it"
-            )
-            log.error(
-                "The message store %s does not keep dead letters (%s): handling the record %s-%s@%s of processor %s "
-                "without sequencing it",
-                self._store.name,
-                error,
-                self._source,
-                segment,
-                delivery.position,
-                self._processor,
-            )
-            return False
         except Exception as error:
             self._failing(error)
             log.warning(
@@ -818,29 +800,12 @@ class EventConsumer:
 
     def _park_work(self, letter: DeadLetter) -> Callable[[], Awaitable[str]]:
         """What writes ``letter`` and keeps what the status and the sequencing need when it succeeded; its outcome:
-        ``parked``, ``duplicate`` when the letter was parked already (before a crash), or ``failed`` when the store
-        keeps no dead letters and the record is acknowledged as lost."""
+        ``parked`` or ``duplicate`` when the letter was parked already (before a crash)."""
 
         async def work() -> str:
             letters = self._letters
             assert letters is not None
-            try:
-                result = await letters.park(letter)
-            except Unsupported as error:
-                # TODO(spec-gap): SG-45
-                self._failing_text(
-                    f"the message store {self._store.name} does not keep dead letters ({error}); "
-                    "the record is acknowledged as lost"
-                )
-                log.error(
-                    "The message store %s does not keep dead letters (%s): acknowledging the record %s of processor "
-                    "%s as lost instead of redelivering it forever",
-                    self._store.name,
-                    error,
-                    letter.id,
-                    self._processor,
-                )
-                return "failed"
+            result = await letters.park(letter)
             if letter.key is not None and letter.reason is not DeadLetterReason.INVALID:
                 self._parked_keys.add(letter.key)
             if result is not Parked.NEW:

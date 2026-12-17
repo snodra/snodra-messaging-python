@@ -858,6 +858,7 @@ class App:
         self._sources_closed = True
         self._check_event_startup()
         self._check_source_startup()
+        await self._check_store_ports()
         contracts, event_contracts = declare(self._registry, self._events, self._sagas)
         await self._prepare_store()
         await self._check_external_startup()
@@ -1038,6 +1039,39 @@ class App:
             clock=self._clock,
         )
         self._ingress = ExternalEventIngress(self._local_events, self._store.processed, self._codec, clock=self._clock)
+
+    async def _check_store_ports(self) -> None:
+        """A level-3 service (one with event handlers or sagas) needs the message store's processor-control port and,
+        in dead-letter mode ``collection``, its dead-letter port: a missing or unsupported port fails the startup naming
+        the port and the store, never falling back to running unpaused or acknowledging what should be parked."""
+        if self._store is None:
+            return
+        if not self._events.processors() and not self._sagas.definitions():
+            return
+        store = self._store
+        try:
+            store.control  # noqa: B018 (the port's property may be missing or raise)
+        except Exception as error:
+            raise ConfigurationError(
+                f"the message store {store.name!r} has no processor-control port ({_port_cause(error)}); the event "
+                "processors' pause, resume and reset need it: use a store that has it"
+            ) from error
+        if self._settings.dead_letter_mode != COLLECTION:
+            return
+        try:
+            letters = store.dead_letters
+        except Exception as error:
+            raise ConfigurationError(
+                f"the message store {store.name!r} has no dead-letter port ({_port_cause(error)}); dead-letter mode "
+                "collection (the default) needs it: use a store that has it, or the mode event-store or log"
+            ) from error
+        try:
+            await letters.count()
+        except Exception as error:
+            raise ConfigurationError(
+                f"the message store {store.name!r} has no dead-letter port ({_port_cause(error)}); dead-letter mode "
+                "collection (the default) needs it: use a store that has it, or the mode event-store or log"
+            ) from error
 
     def _check_source_startup(self) -> None:
         """Refuses external sources without a message store, naming the first source."""
@@ -1676,3 +1710,8 @@ def _check_store_retentions(store: MessageStore | None, settings: Settings) -> N
                 f"{retention_name} must be longer than {lease_name}: {duration_text(retention)} is not longer than "
                 f"{duration_text(lease)}"
             )
+
+
+def _port_cause(error: BaseException) -> str:
+    text = str(error)
+    return f"{type(error).__name__}: {text}" if text else type(error).__name__
