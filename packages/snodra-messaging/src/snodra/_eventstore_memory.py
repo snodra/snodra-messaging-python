@@ -27,7 +27,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import time
-from bisect import bisect_left
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from functools import cmp_to_key
@@ -244,10 +243,8 @@ class MemoryEventStore:
         else:
             index = segment_of(event.key, shared.segments)
         segment = shared.source(event.source)[index]
-        now = self._clock()
-        # TODO(spec-gap): SG-15
-        # A segment's append times never go back, so a time-targeted reset has one meaning even if the clock does not.
-        timestamp_ms = max(segment[-1].timestamp_ms, now) if segment else now
+        # The clock's time as it is, even when it stepped back (no clamp to the segment's last time).
+        timestamp_ms = self._clock()
         segment.append(_Record(event.key, dict(event.headers), event.payload, timestamp_ms, self._next_append))
         self._next_append += 1
         shared.notifier.bump()
@@ -493,7 +490,7 @@ class _MemoryAdmin:
             ranges = [range_for(segment, shared.head(spec.source, segment)) for segment in range(shared.segments)]
         elif isinstance(target, Timestamp):
             ranges = [
-                range_for(segment, bisect_left(_times(shared.records(spec.source, segment)), target.timestamp_ms))
+                range_for(segment, _first_at_or_after(shared.records(spec.source, segment), target.timestamp_ms))
                 for segment in range(shared.segments)
             ]
         elif isinstance(target, Positions):
@@ -534,6 +531,6 @@ class _MemoryAdmin:
         shared.notifier.bump()
 
 
-def _times(records: Sequence[_Record]) -> list[int]:
-    """The append times of ``records``; a segment's are nondecreasing (see :meth:`MemoryEventStore.publish`)."""
-    return [record.timestamp_ms for record in records]
+def _first_at_or_after(records: Sequence[_Record], timestamp_ms: int) -> int:
+    """The first position of ``records`` whose append time is at or after ``timestamp_ms`` (head if none is)."""
+    return next((index for index, record in enumerate(records) if record.timestamp_ms >= timestamp_ms), len(records))

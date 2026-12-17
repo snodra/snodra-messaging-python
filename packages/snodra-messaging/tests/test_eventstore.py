@@ -187,13 +187,21 @@ async def test_a_keyed_event_goes_to_its_keys_segment_and_an_unkeyed_one_round_t
     assert [by_id[published.id].position for published in unkeyed] == ["0", "5", "0", "0"]
 
 
-async def test_a_segments_append_times_never_go_back() -> None:
-    ticks = iter([2_000, 1_000])
+async def test_a_segments_append_times_are_the_clock_as_it_is_even_when_it_steps_back() -> None:
+    ticks = iter([5_000, 1_000, 3_000])
     store = MemoryEventStore(segments=1, clock=lambda: next(ticks))
-    for index in range(2):
+    for index in range(3):
         await store.publish(outgoing(f"event-{index}"))
-    deliveries = await drain(store, SPEC, 2)
-    assert [delivery.timestamp_ms for delivery in deliveries] == [2_000, 2_000]
+    deliveries = await drain(store, SPEC, 3)
+    assert [delivery.timestamp_ms for delivery in deliveries] == [5_000, 1_000, 3_000]
+    # A time-targeted reset takes the first position whose time is at or after it.
+    admin = store.admin(SPEC)
+    at = await admin.plan(Timestamp(2_000))
+    assert [(replay.segment, replay.start) for replay in at] == [("0", "0")]
+    later = await admin.plan(Timestamp(2_500))
+    assert [(replay.segment, replay.start) for replay in later] == [("0", "0")]
+    past = await admin.plan(Timestamp(6_000))
+    assert [(replay.segment, replay.start) for replay in past] == [("0", "3")]
 
 
 async def test_a_new_subscription_starts_at_the_earliest_position() -> None:
