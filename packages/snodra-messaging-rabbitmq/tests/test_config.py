@@ -281,6 +281,15 @@ def test_duration_validation_messages_use_the_shared_duration_form(field: str, l
     assert str(negative.value) == f"the {label} ({variable}) must be positive, got -1s"
 
 
+def test_a_negative_heartbeat_message_uses_the_shared_duration_form() -> None:
+    with pytest.raises(ConfigurationError) as raised:
+        RabbitMQConfig(heartbeat=-1)
+    assert str(raised.value) == "the heartbeat must not be negative, got -1s"
+    with pytest.raises(ConfigurationError) as hours:
+        RabbitMQConfig(heartbeat=-3600)
+    assert str(hours.value) == "the heartbeat must not be negative, got -1h"
+
+
 async def test_a_load_balancer_connection_is_tried_until_it_lands_on_the_node() -> None:
     store = RabbitMQEventStore(RabbitMQConfig(hosts=("balancer:5552",), load_balancer=True))
     landings = [_Landing("node-b", 5552), _Landing("node-a", 5552)]

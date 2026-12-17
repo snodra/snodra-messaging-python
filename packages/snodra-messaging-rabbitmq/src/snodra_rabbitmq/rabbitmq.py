@@ -292,7 +292,7 @@ class RabbitMQConfig:
         if self.frame_max < 1:
             raise ConfigurationError(f"the frame max must be at least 1, got {self.frame_max}")
         if self.heartbeat < 0:
-            raise ConfigurationError(f"the heartbeat must not be negative, got {self.heartbeat}")
+            raise ConfigurationError(f"the heartbeat must not be negative, got {duration_text(self.heartbeat)}")
 
     def __repr__(self) -> str:
         shown = ", ".join(
