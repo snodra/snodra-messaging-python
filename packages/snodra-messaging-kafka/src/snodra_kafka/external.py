@@ -29,7 +29,7 @@ from types import MappingProxyType
 from typing import Any, Final, Literal
 
 from aiokafka import AIOKafkaConsumer
-from snodra import ConfigurationError, EventStoreSubscription, Failed, SubscriptionSpec
+from snodra import ConfigurationError, EventStoreSubscription, Failed, SubscriptionSpec, duration_text_ms
 
 from snodra_kafka.kafka import _CLIENT_ID_LIMIT, KafkaConfig, KafkaSubscription, _valid_topic_name
 
@@ -108,9 +108,14 @@ class ExternalSourceConfig:
                 f"not {self.auto_offset_reset!r}"
             )
         if isinstance(self.metadata_max_age_ms, bool) or self.metadata_max_age_ms < 1:
+            shown = (
+                repr(self.metadata_max_age_ms)
+                if isinstance(self.metadata_max_age_ms, bool)
+                else duration_text_ms(self.metadata_max_age_ms)
+            )
             raise ConfigurationError(
-                "the metadata_max_age_ms of an external Kafka source must be at least 1, "
-                f"got {self.metadata_max_age_ms}"
+                "the metadata_max_age_ms of an external Kafka source must be at least "
+                f"{duration_text_ms(1)}, got {shown}"
             )
         for key in self.consumer_options:
             if key in FIXED_OPTIONS:

@@ -132,8 +132,12 @@ def test_the_metadata_refresh_is_a_setting_of_the_source() -> None:
         KafkaExternalSource("printer", "orders-service", quick, kafka=kafka).consumer_settings()["metadata_max_age_ms"]
         == 1_000
     )
-    with pytest.raises(ConfigurationError, match="metadata_max_age_ms"):
+    with pytest.raises(ConfigurationError) as zero:
         ExternalSourceConfig(topic="partner.printer", metadata_max_age_ms=0)
+    assert str(zero.value) == ("the metadata_max_age_ms of an external Kafka source must be at least 1ms, got 0ms")
+    with pytest.raises(ConfigurationError) as negative:
+        ExternalSourceConfig(topic="partner.printer", metadata_max_age_ms=-1)
+    assert str(negative.value) == ("the metadata_max_age_ms of an external Kafka source must be at least 1ms, got -1ms")
 
 
 def test_a_consumer_option_the_source_sets_itself_is_refused_naming_it() -> None:

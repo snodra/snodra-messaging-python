@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 from snodra import env as _env
 from snodra._credentials import ClientCredentials, Credential, Token, TokenFile, is_token_source
-from snodra._durations import duration_text
+from snodra._durations import duration_text, duration_text_ms
 from snodra._errors import ConfigurationError
 from snodra._ids import new_id
 from snodra._outbox import OUTBOX_SEND_TIMEOUT
@@ -201,7 +201,7 @@ class Settings:
         if timeout is not None and (not _is_number(timeout) or not math.isfinite(timeout) or timeout <= 0):
             raise ConfigurationError(
                 "request_timeout (SNODRA_SERVER_REQUEST_TIMEOUT_MS) must be a positive number of seconds or None, "
-                f"got {timeout!r}"
+                f"got {_show_duration(timeout)}"
             )
         if self.retry is not None and not isinstance(self.retry, RetryPolicy):
             raise ConfigurationError(f"retry (SNODRA_SERVER_RETRY_*) must be a RetryPolicy or None, got {self.retry!r}")
@@ -215,13 +215,13 @@ class Settings:
         if not _is_number(credit) or not math.isfinite(credit) or credit <= 0:
             raise ConfigurationError(
                 "stream_credit_timeout (SNODRA_SERVER_STREAM_CREDIT_TIMEOUT_MS) must be a positive number of seconds, "
-                f"got {credit!r}"
+                f"got {_show_duration(credit)}"
             )
         status = self.status_interval
         if not _is_number(status) or not math.isfinite(status) or status <= 0:
             raise ConfigurationError(
                 "status_interval (SNODRA_SERVER_STATUS_INTERVAL_MS) must be a positive number of seconds, "
-                f"got {status!r}"
+                f"got {_show_duration(status)}"
             )
         self._check_events()
         self._check_sagas()
@@ -267,7 +267,9 @@ class Settings:
         ):
             value = getattr(self, name)
             if not _is_number(value) or not math.isfinite(value) or value <= 0:
-                raise ConfigurationError(f"{name} ({variable}) must be a positive number of seconds, got {value!r}")
+                raise ConfigurationError(
+                    f"{name} ({variable}) must be a positive number of seconds, got {_show_duration(value)}"
+                )
         if self.dead_letter_mode not in ("collection", "event-store", "log"):
             raise ConfigurationError(
                 "dead_letter_mode (SNODRA_EVENTS_DEAD_LETTER_MODE) must be collection, event-store or log, "
@@ -276,7 +278,8 @@ class Settings:
         retention = self.dead_letter_retention
         if not _is_number(retention) or not math.isfinite(retention) or retention < 1:
             raise ConfigurationError(
-                f"dead_letter_retention (SNODRA_EVENTS_DEAD_LETTER_RETENTION_MS) must be at least 1s, got {retention!r}"
+                "dead_letter_retention (SNODRA_EVENTS_DEAD_LETTER_RETENTION_MS) must be at least "
+                f"{duration_text(1.0)}, got {_show_duration(retention)}"
             )
         if self.outbox_lease <= OUTBOX_SEND_TIMEOUT:
             raise ConfigurationError(
@@ -305,9 +308,11 @@ class Settings:
             value = getattr(self, name)
             if not _is_number(value) or not math.isfinite(value) or value < 0 or (value == 0 and not zero):
                 kind = "a finite number of seconds, 0 or more" if zero else "a positive number of seconds"
-                raise ConfigurationError(f"{name} ({variable}) must be {kind}, got {value!r}")
+                raise ConfigurationError(f"{name} ({variable}) must be {kind}, got {_show_duration(value)}")
         if self.sagas_relay_lease <= 0.01:
-            raise ConfigurationError(_relay_lease_floor_message("sagas_relay_lease", self.sagas_relay_lease))
+            raise ConfigurationError(
+                _relay_lease_floor_message("sagas_relay_lease (SNODRA_SAGAS_RELAY_LEASE_MS)", self.sagas_relay_lease)
+            )
 
     def _check_identity(self) -> None:
         url, issuer = self.jwks_url, self.issuer
@@ -475,12 +480,31 @@ def hub_targets(hubs: tuple[str, ...]) -> list[str]:
     return [target.address for target in parse_targets(hubs)]
 
 
-def _relay_lease_floor_message(setting: str, value: float) -> str:
+def _relay_lease_floor_message(label: str, value: float) -> str:
     return (
-        f"{setting} (SNODRA_SAGAS_RELAY_LEASE_MS) must be longer than the heartbeat floor (10ms), "
-        f"was {duration_text(value)}: the heartbeat renews it every max(lease / 3, 10ms), so a shorter lease would "
-        "lapse before its first renewal"
+        f"{label} must be longer than the heartbeat floor ({duration_text_ms(10)}), "
+        f"was {duration_text(value)}: the heartbeat renews it every max(lease / 3, {duration_text_ms(10)}), so a "
+        "shorter lease would lapse before its first renewal"
     )
+
+
+def _show_duration(value: object) -> str:
+    """A duration value as a message writes it: the shared form for finite numbers, else its repr."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return repr(value)
+    try:
+        seconds = float(value)
+    except OverflowError:
+        return repr(value)
+    if not math.isfinite(seconds):
+        return repr(value)
+    return duration_text(seconds)
+
+
+def _show_backoff(backoff: object) -> str:
+    if isinstance(backoff, tuple) and len(backoff) == 2:
+        return f"({_show_duration(backoff[0])}, {_show_duration(backoff[1])})"
+    return repr(backoff)
 
 
 def _is_int(value: object) -> bool:
@@ -491,18 +515,18 @@ def _check_backoff(backoff: object) -> None:
     if not isinstance(backoff, tuple) or len(backoff) != 2:
         raise ConfigurationError(
             "reconnect_backoff (SNODRA_SERVER_RECONNECT_BACKOFF_MIN_MS, SNODRA_SERVER_RECONNECT_BACKOFF_MAX_MS) must "
-            f"be (min, max) in seconds, got {backoff!r}"
+            f"be (min, max) in seconds, got {_show_backoff(backoff)}"
         )
     lo, hi = backoff
     if not _is_number(lo) or not math.isfinite(lo) or lo <= 0:
         raise ConfigurationError(
             "the reconnect backoff minimum (reconnect_backoff, SNODRA_SERVER_RECONNECT_BACKOFF_MIN_MS) must be "
-            f"positive, got {lo!r}"
+            f"positive, got {_show_duration(lo)}"
         )
     if not _is_number(hi) or not math.isfinite(hi) or hi < lo:
         raise ConfigurationError(
             "the reconnect backoff maximum (reconnect_backoff, SNODRA_SERVER_RECONNECT_BACKOFF_MAX_MS) must be finite "
-            f"and not below the minimum {lo!r}, got {hi!r}"
+            f"and not below the minimum {_show_duration(lo)}, got {_show_duration(hi)}"
         )
 
 

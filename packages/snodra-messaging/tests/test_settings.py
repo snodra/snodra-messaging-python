@@ -890,20 +890,65 @@ def test_the_settings_fields_carry_the_shared_names() -> None:
 
 
 def test_a_saga_relay_lease_at_or_below_the_heartbeat_floor_is_refused() -> None:
-    for lease in (0.001, 0.004, 0.01):
+    for lease, shown in ((0.001, "1ms"), (0.004, "4ms"), (0.01, "10ms")):
         with pytest.raises(ConfigurationError, match="SNODRA_SAGAS_RELAY_LEASE_MS") as raised:
             Settings(service_name="orders-service", sagas_relay_lease=lease)
-        assert "heartbeat floor (10ms)" in str(raised.value)
-        assert f"was {lease * 1000:g}ms" in str(raised.value).replace("10ms", "10ms") or "was 1ms" in str(raised.value)
+        assert str(raised.value).startswith(
+            "sagas_relay_lease (SNODRA_SAGAS_RELAY_LEASE_MS) must be longer than the heartbeat floor (10ms), "
+            f"was {shown}: "
+        )
     assert Settings(service_name="orders-service", sagas_relay_lease=0.011).sagas_relay_lease == 0.011
     base = {"SNODRA_SERVICE_NAME": "orders-service"}
     with pytest.raises(ConfigurationError, match="SNODRA_SAGAS_RELAY_LEASE_MS") as raised:
         Settings.from_env(base | {"SNODRA_SAGAS_RELAY_LEASE_MS": "10"})
-    assert "10ms" in str(raised.value)
+    assert str(raised.value).startswith(
+        "SNODRA_SAGAS_RELAY_LEASE_MS must be longer than the heartbeat floor (10ms), was 10ms: "
+    )
     with pytest.raises(ConfigurationError, match="SNODRA_SAGAS_RELAY_LEASE") as raised:
         Settings.from_env(base | {"SNODRA_SAGAS_RELAY_LEASE": "10ms"})
-    assert "SNODRA_SAGAS_RELAY_LEASE_MS" not in str(raised.value).split("SNODRA_SAGAS_RELAY_LEASE")[0]
+    text = str(raised.value)
+    assert text.startswith("SNODRA_SAGAS_RELAY_LEASE must be longer than the heartbeat floor (10ms), was 10ms: ")
+    assert "SNODRA_SAGAS_RELAY_LEASE_MS" not in text
     assert Settings.from_env(base | {"SNODRA_SAGAS_RELAY_LEASE_MS": "11"}).sagas_relay_lease == 0.011
+
+
+def test_duration_validation_messages_use_the_shared_duration_form() -> None:
+    def message(**fields: object) -> str:
+        with pytest.raises(ConfigurationError) as raised:
+            Settings(service_name="orders-service", **fields)  # type: ignore[arg-type]
+        return str(raised.value)
+
+    assert message(request_timeout=0).endswith(
+        "request_timeout (SNODRA_SERVER_REQUEST_TIMEOUT_MS) must be a positive number of seconds or None, got 0ms"
+    )
+    assert message(request_timeout=-1.0).endswith("got -1s")
+    assert message(stream_credit_timeout=0.0).endswith("got 0ms")
+    assert message(status_interval=0.0).endswith("got 0ms")
+    assert message(outbox_poll_interval=0.0).endswith(
+        "outbox_poll_interval (SNODRA_OUTBOX_POLL_INTERVAL_MS) must be a positive number of seconds, got 0ms"
+    )
+    assert message(outbox_lease=0.0).endswith(
+        "outbox_lease (SNODRA_OUTBOX_LEASE_MS) must be a positive number of seconds, got 0ms"
+    )
+    assert message(dead_letter_retention=0.5).endswith(
+        "dead_letter_retention (SNODRA_EVENTS_DEAD_LETTER_RETENTION_MS) must be at least 1s, got 500ms"
+    )
+    assert message(dead_letter_retention=-1.0).endswith("got -1s")
+    assert message(deadlines_poll_interval=0.0).endswith(
+        "deadlines_poll_interval (SNODRA_DEADLINES_POLL_INTERVAL_MS) must be a positive number of seconds, got 0ms"
+    )
+    assert message(sagas_relay_initial_backoff=-1.0).endswith(
+        "sagas_relay_initial_backoff (SNODRA_SAGAS_RELAY_INITIAL_BACKOFF_MS) must be a finite number of seconds, "
+        "0 or more, got -1s"
+    )
+    assert message(reconnect_backoff=(0, 5.0)).endswith(
+        "the reconnect backoff minimum (reconnect_backoff, SNODRA_SERVER_RECONNECT_BACKOFF_MIN_MS) must be positive, "
+        "got 0ms"
+    )
+    assert message(reconnect_backoff=(2.0, 1.0)).endswith(
+        "the reconnect backoff maximum (reconnect_backoff, SNODRA_SERVER_RECONNECT_BACKOFF_MAX_MS) must be finite "
+        "and not below the minimum 2s, got 1s"
+    )
 
 
 def test_a_retention_not_longer_than_the_lease_it_guards_is_refused() -> None:

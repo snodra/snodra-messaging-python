@@ -262,15 +262,17 @@ class RabbitMQConfig:
         if self.management_timeout <= 0:
             raise ConfigurationError(
                 f"the management timeout ({MANAGEMENT_TIMEOUT_VARIABLE}) must be positive, "
-                f"got {self.management_timeout}"
+                f"got {duration_text(self.management_timeout)}"
             )
         if self.confirm_timeout <= 0:
             raise ConfigurationError(
-                f"the confirm timeout ({CONFIRM_TIMEOUT_VARIABLE}) must be positive, got {self.confirm_timeout}"
+                f"the confirm timeout ({CONFIRM_TIMEOUT_VARIABLE}) must be positive, "
+                f"got {duration_text(self.confirm_timeout)}"
             )
         if self.request_timeout <= 0:
             raise ConfigurationError(
-                f"the request timeout ({REQUEST_TIMEOUT_VARIABLE}) must be positive, got {self.request_timeout}"
+                f"the request timeout ({REQUEST_TIMEOUT_VARIABLE}) must be positive, "
+                f"got {duration_text(self.request_timeout)}"
             )
         if self.offset_store_messages < 1:
             raise ConfigurationError(
@@ -280,11 +282,12 @@ class RabbitMQConfig:
         if self.offset_store_interval <= 0:
             raise ConfigurationError(
                 f"the offset store interval ({OFFSET_STORE_INTERVAL_VARIABLE}) must be positive, "
-                f"got {self.offset_store_interval}"
+                f"got {duration_text(self.offset_store_interval)}"
             )
         if self.status_refresh <= 0:
             raise ConfigurationError(
-                f"the status refresh ({STATUS_REFRESH_VARIABLE}) must be positive, got {self.status_refresh}"
+                f"the status refresh ({STATUS_REFRESH_VARIABLE}) must be positive, "
+                f"got {duration_text(self.status_refresh)}"
             )
         if self.frame_max < 1:
             raise ConfigurationError(f"the frame max must be at least 1, got {self.frame_max}")
@@ -710,8 +713,7 @@ class RabbitMQEventStore:
         return RabbitMQAdmin(self, spec)
 
     def compare(self, a: str, b: str) -> int:
-        """Offsets by value; text that is not an offset after every offset (by its bytes among
-        themselves)."""
+        """Positions as canonical offsets by value; text that is not an offset is refused as invalid."""
         return compare_positions(a, b)
 
     async def close(self) -> None:

@@ -25,7 +25,7 @@ import grpc.aio
 from snodra import _tls
 from snodra._backoff import jitter, next_wait
 from snodra._credentials import HubCredentials, NoToken
-from snodra._durations import duration_text
+from snodra._durations import duration_text, duration_text_ms
 from snodra._hubpb import hub_pb2, hub_pb2_grpc
 from snodra._permits import PermitLedger
 from snodra._targets import hub_id_of
@@ -919,12 +919,12 @@ class HubConnection:
                         first = stream.on_ack(m.register_ack, loop.time())
                         if first:
                             log.info(
-                                "Connected to hub %s at %s as %s (%s): heartbeat every %d ms",
+                                "Connected to hub %s at %s as %s (%s): heartbeat every %s",
                                 m.register_ack.hub_id,
                                 self.address,
                                 self._register.service_name,
                                 self._register.instance_id,
-                                round(stream.interval * 1000),
+                                duration_text_ms(round(stream.interval * 1000)),
                             )
                             # An acknowledged stream answers for the latest refusal; the pool's latest rejection is
                             # never cleared.

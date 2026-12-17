@@ -108,11 +108,11 @@ class OutboxRelay:
         if settings.max_attempts < 1:
             raise ValueError(f"the outbox attempts must be at least 1, got {settings.max_attempts}")
         if settings.poll_interval <= 0:
-            raise ValueError(f"the outbox poll interval must be positive, got {settings.poll_interval}")
+            raise ValueError(f"the outbox poll interval must be positive, got {duration_text(settings.poll_interval)}")
         if send_timeout <= 0:
-            raise ValueError(f"the outbox send timeout must be positive, got {send_timeout}")
+            raise ValueError(f"the outbox send timeout must be positive, got {duration_text(send_timeout)}")
         if count_interval <= 0:
-            raise ValueError(f"the outbox count interval must be positive, got {count_interval}")
+            raise ValueError(f"the outbox count interval must be positive, got {duration_text(count_interval)}")
         if settings.lease <= send_timeout:
             raise ValueError(
                 f"the outbox lease ({duration_text(settings.lease)}) must be longer than a send "

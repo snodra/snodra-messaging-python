@@ -18,6 +18,39 @@ def _ca(tmp_path: Path) -> Path:
     return path
 
 
+def test_duration_validation_messages_use_the_shared_duration_form() -> None:
+    cases = (
+        (
+            {"request_timeout_ms": 0, "session_timeout_ms": 0},
+            "the Kafka request timeout must be at least 1ms, got 0ms",
+        ),
+        (
+            {"request_timeout_ms": 1000, "session_timeout_ms": 0},
+            "the Kafka session timeout must be at least 1ms, got 0ms",
+        ),
+        (
+            {"status_refresh": 0.0},
+            "the Kafka status refresh (SNODRA_KAFKA_STATUS_REFRESH_MS) must be positive, got 0ms",
+        ),
+        (
+            {"status_refresh": -1.0},
+            "the Kafka status refresh (SNODRA_KAFKA_STATUS_REFRESH_MS) must be positive, got -1s",
+        ),
+        (
+            {"admin_timeout": 0.0},
+            "the Kafka admin timeout (SNODRA_KAFKA_ADMIN_TIMEOUT_MS) must be positive, got 0ms",
+        ),
+        (
+            {"admin_timeout": -1.0},
+            "the Kafka admin timeout (SNODRA_KAFKA_ADMIN_TIMEOUT_MS) must be positive, got -1s",
+        ),
+    )
+    for fields, expected in cases:
+        with pytest.raises(ConfigurationError) as raised:
+            KafkaConfig(**fields)
+        assert str(raised.value) == expected
+
+
 def test_the_defaults_are_the_shared_ones() -> None:
     config = KafkaConfig.from_env({})
     assert DEFAULT_BOOTSTRAP == "broker:19092"

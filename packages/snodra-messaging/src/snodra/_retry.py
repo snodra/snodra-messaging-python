@@ -10,6 +10,7 @@ import random
 from dataclasses import dataclass
 
 from snodra._backoff import jitter
+from snodra._durations import duration_text
 from snodra._errors import ErrorCode, HubError, NeverSent, OutcomeUnknown
 from snodra._hubpb import hub_pb2
 
@@ -37,7 +38,8 @@ class RetryPolicy:
         for name in ("initial_backoff", "max_backoff"):
             value = getattr(self, name)
             if not _is_number(value) or not math.isfinite(value) or value < 0:
-                raise ValueError(f"RetryPolicy.{name} must be a finite number of seconds, not negative, got {value!r}")
+                shown = duration_text(value) if _is_number(value) and math.isfinite(value) else repr(value)
+                raise ValueError(f"RetryPolicy.{name} must be a finite number of seconds, not negative, got {shown}")
         if not _is_number(self.multiplier) or not math.isfinite(self.multiplier) or self.multiplier < 1:
             raise ValueError(f"RetryPolicy.multiplier must be a finite number of at least 1, got {self.multiplier!r}")
 

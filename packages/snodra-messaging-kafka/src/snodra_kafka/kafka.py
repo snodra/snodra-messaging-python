@@ -284,9 +284,15 @@ class KafkaConfig:
         if len(self.client_id.encode()) > _CLIENT_ID_LIMIT:
             raise ConfigurationError(f"the Kafka client id is longer than {_CLIENT_ID_LIMIT} bytes")
         if self.request_timeout_ms < 1:
-            raise ConfigurationError(f"the Kafka request timeout must be at least 1 ms, got {self.request_timeout_ms}")
+            raise ConfigurationError(
+                f"the Kafka request timeout must be at least {duration_text_ms(1)}, got "
+                f"{duration_text_ms(self.request_timeout_ms)}"
+            )
         if self.session_timeout_ms < 1:
-            raise ConfigurationError(f"the Kafka session timeout must be at least 1 ms, got {self.session_timeout_ms}")
+            raise ConfigurationError(
+                f"the Kafka session timeout must be at least {duration_text_ms(1)}, got "
+                f"{duration_text_ms(self.session_timeout_ms)}"
+            )
         if self.request_timeout_ms <= self.session_timeout_ms:
             raise ConfigurationError(
                 f"the Kafka request timeout ({duration_text_ms(self.request_timeout_ms)}) must be longer than the "
@@ -304,11 +310,12 @@ class KafkaConfig:
             )
         if self.status_refresh <= 0:
             raise ConfigurationError(
-                f"the Kafka status refresh ({_STATUS_REFRESH}) must be positive, got {self.status_refresh}"
+                f"the Kafka status refresh ({_STATUS_REFRESH}) must be positive, "
+                f"got {duration_text(self.status_refresh)}"
             )
         if self.admin_timeout <= 0:
             raise ConfigurationError(
-                f"the Kafka admin timeout ({_ADMIN_TIMEOUT}) must be positive, got {self.admin_timeout}"
+                f"the Kafka admin timeout ({_ADMIN_TIMEOUT}) must be positive, got {duration_text(self.admin_timeout)}"
             )
         for name, _ in _SUBSET_FIELDS:
             value = getattr(self, name)
@@ -578,9 +585,9 @@ class KafkaEventStore:
 
     async def publish(self, event: OutgoingEvent) -> None:
         """Appends ``event`` to the topic named by its source and returns once the broker
-        acknowledged it. A blank source, a name no Kafka topic can have, an oversized record or a
-        refused authorization is :class:`~snodra.Rejected`; an unknown topic (it may appear later)
-        and any other failure is :class:`~snodra.Failed`."""
+        acknowledged it. A blank source or a non-canonical position is :class:`~snodra.Invalid`; a name no
+        Kafka topic can have, an oversized record or a refused authorization is :class:`~snodra.Rejected`;
+        an unknown topic (it may appear later) and any other failure is :class:`~snodra.Failed`."""
         if not event.source:
             raise Invalid("the event has no source")
         if not _valid_topic_name(event.source):
@@ -630,8 +637,7 @@ class KafkaEventStore:
         return KafkaAdmin(self._config, spec)
 
     def compare(self, a: str, b: str) -> int:
-        """Offsets by value; text that is not an offset after every offset (by its bytes among
-        themselves)."""
+        """Positions as canonical offsets by value; text that is not an offset is refused as invalid."""
         return compare_positions(a, b)
 
     async def close(self) -> None:

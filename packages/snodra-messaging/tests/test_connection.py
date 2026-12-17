@@ -74,6 +74,18 @@ async def test_every_stream_opens_with_register_then_heartbeat(hub: FakeHub) -> 
     assert _kind(await s2.recv()) == "heartbeat"
 
 
+async def test_the_connected_log_writes_the_heartbeat_duration_in_the_shared_form(
+    hub: FakeHub, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="snodra._connection")
+    app = await start_app(hub)
+    s = await _opened(hub)
+    await s.ack(ack("hub-1", interval_ms=3000))
+    await app.ready(1.0)
+    messages = [r.getMessage() for r in caplog.records if r.name == "snodra._connection"]
+    assert any(m.endswith(": heartbeat every 3s") for m in messages), messages
+
+
 async def test_registered_only_on_the_ack(hub: FakeHub) -> None:
     app = await start_app(hub)
     s = await hub.next_stream()

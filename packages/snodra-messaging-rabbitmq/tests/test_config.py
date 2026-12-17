@@ -262,6 +262,25 @@ class _Landing:
         self.closed = True
 
 
+@pytest.mark.parametrize(
+    ("field", "label", "variable"),
+    [
+        ("management_timeout", "management timeout", "SNODRA_RABBITMQ_MANAGEMENT_TIMEOUT_MS"),
+        ("confirm_timeout", "confirm timeout", "SNODRA_RABBITMQ_CONFIRM_TIMEOUT_MS"),
+        ("request_timeout", "request timeout", "SNODRA_RABBITMQ_REQUEST_TIMEOUT_MS"),
+        ("offset_store_interval", "offset store interval", "SNODRA_RABBITMQ_OFFSET_STORE_INTERVAL_MS"),
+        ("status_refresh", "status refresh", "SNODRA_RABBITMQ_STATUS_REFRESH_MS"),
+    ],
+)
+def test_duration_validation_messages_use_the_shared_duration_form(field: str, label: str, variable: str) -> None:
+    with pytest.raises(ConfigurationError) as zero:
+        RabbitMQConfig(**{field: 0.0})  # type: ignore[arg-type]
+    assert str(zero.value) == f"the {label} ({variable}) must be positive, got 0ms"
+    with pytest.raises(ConfigurationError) as negative:
+        RabbitMQConfig(**{field: -1.0})  # type: ignore[arg-type]
+    assert str(negative.value) == f"the {label} ({variable}) must be positive, got -1s"
+
+
 async def test_a_load_balancer_connection_is_tried_until_it_lands_on_the_node() -> None:
     store = RabbitMQEventStore(RabbitMQConfig(hosts=("balancer:5552",), load_balancer=True))
     landings = [_Landing("node-b", 5552), _Landing("node-a", 5552)]

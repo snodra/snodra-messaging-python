@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from collections.abc import Callable
 from contextlib import suppress
 
 import pytest
@@ -36,6 +37,29 @@ def _settings(
 
 def _payloads(events: RecordingEventStore) -> list[str]:
     return [json.loads(event.payload)["orderId"] for event in events.events]
+
+
+def test_duration_validation_messages_use_the_shared_duration_form() -> None:
+    store = MemoryStore()
+    events = RecordingEventStore()
+    cases: tuple[tuple[Callable[[], OutboxRelay], str], ...] = (
+        (
+            lambda: OutboxRelay(store.outbox, events, _settings(poll_interval=0.0)),
+            "the outbox poll interval must be positive, got 0ms",
+        ),
+        (
+            lambda: OutboxRelay(store.outbox, events, _settings(), send_timeout=-1.0),
+            "the outbox send timeout must be positive, got -1s",
+        ),
+        (
+            lambda: OutboxRelay(store.outbox, events, _settings(), count_interval=0.0),
+            "the outbox count interval must be positive, got 0ms",
+        ),
+    )
+    for make, expected in cases:
+        with pytest.raises(ValueError, match="must be positive") as raised:
+            make()
+        assert str(raised.value) == expected
 
 
 async def test_only_events_whose_transaction_committed_are_relayed(hub: FakeHub) -> None:
