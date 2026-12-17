@@ -176,6 +176,14 @@ async def test_every_cell_of_the_mode_table(
         assert end.error.message == (
             "handler _query for orders.GetOrder is not a subscription query handler (it answers mode UNARY)"
         ), view
+    if row == "SUBSCRIPTION" and column == "streaming handler":
+        assert end.error.message == (
+            "handler _stream for orders.ListOrders is not a subscription query handler (it answers mode STREAMING)"
+        ), view
+    if row == "STREAMING" and column == "subscription handler":
+        assert end.error.message == (
+            "handler _watch for orders.WatchOrders is not a streaming query handler (it answers mode SUBSCRIPTION)"
+        ), view
     if row == "SUBSCRIPTION" and column == "type not served":
         assert end.error.message == "no subscription handler for orders.NotServed on this instance", view
 

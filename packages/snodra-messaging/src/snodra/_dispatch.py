@@ -286,7 +286,7 @@ class Dispatcher:
                     id_,
                     ErrorCode.INVALID_REQUEST,
                     f"handler {handler.label} for {request.type} is not a streaming query handler "
-                    "(it answers mode UNARY)",
+                    f"(it answers mode {_mode_of(handler)})",
                 ),
             )
             return
@@ -536,7 +536,7 @@ class Dispatcher:
                     id_,
                     ErrorCode.INVALID_REQUEST,
                     f"handler {handler.label} for {request.type} is not a subscription query handler "
-                    "(it answers mode UNARY)",
+                    f"(it answers mode {_mode_of(handler)})",
                 ),
             )
             return
@@ -563,3 +563,12 @@ class Dispatcher:
         )
         handler = None if kind is None else self._registry.find(kind, request.type)
         return request.type if handler is None else handler.label
+
+
+def _mode_of(handler: Handler) -> str:
+    """The request mode ``handler`` really serves, as the wrong-mode texts name it."""
+    if handler.stream:
+        return "STREAMING"
+    if handler.subscription:
+        return "SUBSCRIPTION"
+    return "UNARY"
