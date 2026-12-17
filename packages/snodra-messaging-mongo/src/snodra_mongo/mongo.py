@@ -92,6 +92,7 @@ from snodra import (
     bind_transaction,
     check_outbox_payload,
     current_transaction,
+    duration_text,
     duration_text_ms,
     env,
     now_ms,
@@ -180,13 +181,14 @@ class MongoConfig:
         for name, variable in RETENTION_VARIABLES:
             value = getattr(self, name)
             if not math.isfinite(value) or value <= 0:
+                shown = duration_text(value) if math.isfinite(value) else repr(value)
                 raise ConfigurationError(
-                    f"the MongoDB message store needs a finite, positive {name} ({variable}), has {value!r}"
+                    f"the MongoDB message store needs a finite, positive {name} ({variable}), has {shown}"
                 )
             if math.floor(value) > MAX_TTL_SECONDS:
                 raise ConfigurationError(
                     f"the MongoDB message store needs a {name} ({variable}) of at most "
-                    f"{duration_text_ms(MAX_TTL_SECONDS * 1000)} (a TTL index's bound), has {value!r}"
+                    f"{duration_text_ms(MAX_TTL_SECONDS * 1000)} (a TTL index's bound), has {duration_text(value)}"
                 )
         object.__setattr__(self, "url", url)
         object.__setattr__(self, "database", database)
@@ -757,9 +759,13 @@ def _check_index_options(collection: str, index: _Index, actual: Mapping[str, An
                 f"{present_ttl}), not {wanted}, set by {index.retention}: every instance sharing a database needs the "
                 "same retentions"
             )
+        present = (
+            "no TTL"
+            if present_ttl is None
+            else f"the TTL {duration_text_ms(int(present_ttl) * 1000)} (expireAfterSeconds {present_ttl})"
+        )
         raise MessageStoreFailed(
-            f"{where} has the TTL {present_ttl}, not {index.ttl}: every instance sharing a database needs the same "
-            "retentions"
+            f"{where} has {present}, not {wanted}: every instance sharing a database needs the same retentions"
         )
     if bool(actual.get("unique", False)) != index.unique:
         raise MessageStoreFailed(

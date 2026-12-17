@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from snodra import ConfigurationError, MessageStoreFailed
+from snodra import ConfigurationError, MessageStoreFailed, duration_text
 from snodra_sql import (
     SCHEMA_VERSION,
     SqlConfig,
@@ -282,8 +282,17 @@ def test_the_retention_variables_are_read(monkeypatch: pytest.MonkeyPatch, varia
 @pytest.mark.parametrize(("variable", "name"), _RETENTION_VARIABLES)
 def test_every_retention_must_be_positive(variable: str, name: str) -> None:
     for value in (0.0, -1.0):
-        with pytest.raises(ConfigurationError, match=f"positive {name}"):
+        with pytest.raises(ConfigurationError, match=f"positive {name}") as raised:
             SqlConfig(url="postgres://u@h/db", **dict[str, Any]({name: value}))
+        assert str(raised.value) == (
+            f"the SQL message store needs a finite, positive {name} ({variable}), has {duration_text(value)}"
+        )
+    for value in (float("nan"), float("inf")):
+        with pytest.raises(ConfigurationError) as raised:
+            SqlConfig(url="postgres://u@h/db", **dict[str, Any]({name: value}))
+        assert str(raised.value) == (
+            f"the SQL message store needs a finite, positive {name} ({variable}), has {value!r}"
+        )
 
 
 def test_a_zero_purge_interval_in_code_turns_the_purge_off_as_in_the_environment() -> None:

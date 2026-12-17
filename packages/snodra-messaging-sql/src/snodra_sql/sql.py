@@ -197,8 +197,9 @@ class SqlConfig:
         for name, variable in _RETENTION_VARIABLES:
             value = getattr(self, name)
             if not math.isfinite(value) or value <= 0:
+                shown = duration_text(value) if math.isfinite(value) else repr(value)
                 raise ConfigurationError(
-                    f"the SQL message store needs a finite, positive {name} ({variable}), has {value!r}"
+                    f"the SQL message store needs a finite, positive {name} ({variable}), has {shown}"
                 )
         object.__setattr__(self, "url", url)
         object.__setattr__(self, "dialect", dialect)

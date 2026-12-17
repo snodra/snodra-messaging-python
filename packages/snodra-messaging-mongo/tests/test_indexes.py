@@ -92,6 +92,19 @@ async def test_check_schema_fails_on_an_empty_database(server: Any, make_config:
         await bare.close()
 
 
+def test_a_fixed_ttl_mismatch_message_uses_the_shared_duration_form() -> None:
+    from snodra_mongo.mongo import _check_index_options, _Index
+
+    fixed = _Index("dead_letters_expire", (("expireAt", 1),), ttl=0)
+    with pytest.raises(MessageStoreFailed) as raised:
+        _check_index_options("dead_letters", fixed, {"expireAfterSeconds": 5})
+    assert str(raised.value) == (
+        "store: the MongoDB message store's index 'dead_letters_expire' on 'dead_letters' has the TTL 5s "
+        "(expireAfterSeconds 5), not 0ms (expireAfterSeconds 0): every instance sharing a database needs the same "
+        "retentions"
+    )
+
+
 async def test_check_schema_fails_on_another_retention(server: Any, make_config: Any) -> None:
     """Every instance sharing a database needs the same retentions: a TTL that differs is a schema failure naming
     the retention variable, the index and collection, and both TTLs in the shared duration form."""

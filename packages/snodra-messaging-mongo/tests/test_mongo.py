@@ -36,6 +36,8 @@ from snodra import (
     SagaFailureDocument,
     Tx,
     bind_transaction,
+    duration_text,
+    duration_text_ms,
     unbind_transaction,
 )
 from snodra_mongo import MongoConfig, MongoStore
@@ -739,6 +741,17 @@ async def test_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
     for fields, reason in refused:
         with pytest.raises(ValueError, match=reason):
             MongoConfig(**fields)
+    with pytest.raises(ValueError, match="positive outbox_retention") as negative:
+        MongoConfig(url="mongodb://127.0.0.1:1/", database="db", outbox_retention=-1.0)
+    assert str(negative.value) == (
+        "the MongoDB message store needs a finite, positive outbox_retention (SNODRA_OUTBOX_RETENTION_MS), has -1s"
+    )
+    with pytest.raises(ValueError, match="idempotency_retention") as too_long:
+        MongoConfig(url="mongodb://127.0.0.1:1/", database="db", idempotency_retention=2**31)
+    assert str(too_long.value) == (
+        "the MongoDB message store needs a idempotency_retention (SNODRA_IDEMPOTENCY_RETENTION_MS) of at most "
+        f"{duration_text_ms(2147483647000)} (a TTL index's bound), has {duration_text(2**31)}"
+    )
     monkeypatch.setenv("SNODRA_STORE_MONGO_URI", "mongodb://localhost:27017/?directConnection=true")
     monkeypatch.setenv("SNODRA_STORE_MONGO_DATABASE", "orders")
     config = MongoConfig.from_env()
@@ -816,8 +829,17 @@ def test_the_retention_variables_are_read(monkeypatch: pytest.MonkeyPatch, varia
 @pytest.mark.parametrize(("variable", "name"), _RETENTION_VARIABLES)
 def test_every_retention_must_be_positive(variable: str, name: str) -> None:
     for value in (0.0, -1.0):
-        with pytest.raises(ConfigurationError, match=f"positive {name}"):
+        with pytest.raises(ConfigurationError, match=f"positive {name}") as raised:
             MongoConfig(url="", database="orders", **dict[str, Any]({name: value}))
+        assert str(raised.value) == (
+            f"the MongoDB message store needs a finite, positive {name} ({variable}), has {duration_text(value)}"
+        )
+    for value in (float("nan"), float("inf")):
+        with pytest.raises(ConfigurationError) as raised:
+            MongoConfig(url="", database="orders", **dict[str, Any]({name: value}))
+        assert str(raised.value) == (
+            f"the MongoDB message store needs a finite, positive {name} ({variable}), has {value!r}"
+        )
 
 
 def test_every_configuration_refusal_is_a_configuration_error() -> None:
