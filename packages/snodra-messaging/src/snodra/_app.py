@@ -1080,7 +1080,7 @@ class App:
         store = self._store
         try:
             store.control  # noqa: B018 (the port's property may be missing or raise)
-        except Exception as error:
+        except (AttributeError, StoreUnsupported) as error:
             raise ConfigurationError(
                 f"the message store {store.name!r} has no processor-control port ({_port_cause(error)}); the event "
                 "processors' pause, resume and reset need it: use a store that has it"
@@ -1089,14 +1089,14 @@ class App:
             return
         try:
             letters = store.dead_letters
-        except Exception as error:
+        except (AttributeError, StoreUnsupported) as error:
             raise ConfigurationError(
                 f"the message store {store.name!r} has no dead-letter port ({_port_cause(error)}); dead-letter mode "
                 "collection (the default) needs it: use a store that has it, or the mode event-store or log"
             ) from error
         try:
             await letters.count()
-        except Exception as error:
+        except (AttributeError, StoreUnsupported) as error:
             raise ConfigurationError(
                 f"the message store {store.name!r} has no dead-letter port ({_port_cause(error)}); dead-letter mode "
                 "collection (the default) needs it: use a store that has it, or the mode event-store or log"

@@ -30,6 +30,7 @@ from snodra import (
     DeadLetterReason,
     MemoryStore,
     MessageStore,
+    MessageStoreFailed,
     MessageStoreUnsupported,
 )
 from snodra._eventstore import EventHeaders, OutgoingEvent
@@ -352,6 +353,52 @@ async def test_a_store_without_dead_letters_in_collection_fails_the_startup(hub:
 
     await logged.start()
     await logged.shutdown()
+
+
+async def test_a_dead_letter_port_failure_fails_the_startup_as_a_store_failure(hub: FakeHub) -> None:
+    store = MemoryStore()
+    real = store.dead_letters
+
+    class _FailingCount:
+        async def count(self) -> int:
+            raise MessageStoreFailed("database down")
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(real, name)
+
+    store.dead_letters = _FailingCount()  # type: ignore[assignment]
+    events = ScriptedEventStore()
+    app = new_app(hub, store=store, event_store=events, outbox_enabled=False, _timings=_fast())
+
+    @app.event_handler
+    async def on_placed(event: OrderPlaced) -> None:
+        pass
+
+    with pytest.raises(MessageStoreFailed, match="database down"):
+        await app.start()
+
+
+async def test_a_control_port_failure_fails_the_startup_as_a_store_failure(hub: FakeHub) -> None:
+    class _FailingControlStore:
+        def __init__(self) -> None:
+            self._inner = MemoryStore()
+
+        @property
+        def control(self) -> object:
+            raise MessageStoreFailed("control database down")
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(self._inner, name)
+
+    events = ScriptedEventStore()
+    app = new_app(hub, store=_FailingControlStore(), event_store=events, outbox_enabled=False, _timings=_fast())
+
+    @app.event_handler
+    async def on_placed(event: OrderPlaced) -> None:
+        pass
+
+    with pytest.raises(MessageStoreFailed, match="control database down"):
+        await app.start()
 
 
 async def test_mode_event_store_needs_the_native_dead_letter_capability(hub: FakeHub) -> None:
