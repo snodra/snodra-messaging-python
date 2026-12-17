@@ -155,7 +155,7 @@ class EventRegistry:
         self,
         fn: object,
         *,
-        processor: str = DEFAULT_PROCESSOR,
+        processor: str | None = None,
         replay: bool = True,
         idempotency: Idempotency | None = None,
         adapter: IdempotentAdapter | None = None,
@@ -171,6 +171,13 @@ class EventRegistry:
             raise RegistrationClosed(f"event handler {label}: handlers are registered before the app starts")
         if not inspect.iscoroutinefunction(fn):
             raise TypeError(f"event handler {label} must be an async def taking the event")
+        if processor is None:
+            processor = DEFAULT_PROCESSOR
+        elif processor == DEFAULT_PROCESSOR:
+            raise ValueError(
+                f"event handler {label}: the processor name 'default' is the unnamed processor: leave "
+                "processing_group out to register there"
+            )
         if not isinstance(processor, str) or processor == "":
             raise ValueError(f"event handler {label}: a processor name is a non-empty text")
         if _PROCESSOR_NAME.fullmatch(processor) is None:

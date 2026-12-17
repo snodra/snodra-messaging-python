@@ -557,10 +557,10 @@ class App:
     def event_handler(self, fn: H, /) -> H: ...
     @overload
     def event_handler(
-        self, fn: None = None, /, *, processing_group: str = "default", replay: bool = True
+        self, fn: None = None, /, *, processing_group: str | None = None, replay: bool = True
     ) -> Callable[[H], H]: ...
     def event_handler(
-        self, fn: H | None = None, /, *, processing_group: str = "default", replay: bool = True
+        self, fn: H | None = None, /, *, processing_group: str | None = None, replay: bool = True
     ) -> H | Callable[[H], H]:
         """Registers an event handler, bare (``@app.event_handler``) or called (``@app.event_handler()``): an
         ``async def`` whose first parameter is annotated with a ``@message_type`` class, the event type it handles.
@@ -568,8 +568,9 @@ class App:
         The handler runs in the ``default`` processor unless ``processing_group`` names another: its own subscription
         ``<service>.<processor>``, its own stage-1 markers ``processor:<processor>:<eventId>`` and its own read of the
         events, so one event type handled in two processors reaches both and a failure in one does not affect the other.
-        A name matches ``[a-z0-9][a-z0-9-]{0,47}`` (at most 48 characters); ``default`` is where handlers without one
-        run. ``replay=False`` marks a handler that a replay after a reset does not run again.
+        A name matches ``[a-z0-9][a-z0-9-]{0,47}`` (at most 48 characters) and is not ``default``: that is where
+        handlers without one run, and naming it explicitly is refused. ``replay=False`` marks a handler that a replay
+        after a reset does not run again.
 
         A handler of a delivered event runs in the processor's transaction with the event's stage-1 marker: its writes
         (and the events it publishes) commit with the marker, and an event whose marker is recorded already (a
@@ -622,7 +623,7 @@ class App:
         *,
         key: IdempotencyKey | None = None,
         external_idempotent: bool = False,
-        processing_group: str = "default",
+        processing_group: str | None = None,
         replay: bool = True,
     ) -> Callable[[H], H]: ...
     def idempotent_event_handler(
@@ -632,7 +633,7 @@ class App:
         *,
         key: IdempotencyKey | None = None,
         external_idempotent: bool = False,
-        processing_group: str = "default",
+        processing_group: str | None = None,
         replay: bool = True,
     ) -> H | Callable[[H], H]:
         """Registers an idempotent event handler, bare (``@app.idempotent_event_handler``) or called

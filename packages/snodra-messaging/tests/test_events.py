@@ -249,7 +249,7 @@ async def test_the_processor_name_and_replay_flag_are_checked(hub: FakeHub) -> N
         async def bad_replay(event: OrderPlaced) -> None:
             pass
 
-    @app.event_handler(processing_group="default", replay=False)
+    @app.event_handler(replay=False)
     async def accepted(event: OrderPlaced) -> None:
         pass
 

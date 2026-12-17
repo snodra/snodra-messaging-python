@@ -140,9 +140,6 @@ async def test_only_processors_with_handlers_start(hub: FakeHub) -> None:
 
 
 def test_the_processor_name_is_checked_and_default_is_the_unnamed_one(hub: FakeHub) -> None:
-    # TODO(spec-gap): SG-43
-    # Python names the default processor with the parameter's own default; an explicit "default" is that same
-    # processor (the parameter cannot tell them apart), where Kotlin and Rust refuse the explicit name.
     app = new_app(hub, store=MemoryStore(), event_store=MemoryEventStore())
     for processor in ("", "Default", "mail_", "a" * 49, "-mail", "mail.x"):
         with pytest.raises(ValueError, match="processor name"):
@@ -151,15 +148,27 @@ def test_the_processor_name_is_checked_and_default_is_the_unnamed_one(hub: FakeH
             async def bad(event: OrderPlaced) -> None:
                 pass
 
+    with pytest.raises(ValueError, match="processor name 'default'"):
+
+        @app.event_handler(processing_group="default")
+        async def explicit_default(event: OrderPlaced) -> None:
+            pass
+
+    with pytest.raises(ValueError, match="processor name 'default'"):
+
+        @app.idempotent_event_handler(processing_group="default")
+        async def explicit_idempotent_default(event: OrderPlaced) -> None:
+            pass
+
+    @app.event_handler
+    async def unnamed(event: OrderPlaced) -> None:
+        pass
+
     @app.event_handler(processing_group="a" * 48)
     async def longest(event: OrderPlaced) -> None:
         pass
 
-    @app.event_handler(processing_group="default")
-    async def explicit_default(event: OrderPlaced) -> None:
-        pass
-
-    assert app._events.handlers("default", "orders.OrderPlaced")[0].fn is explicit_default
+    assert app._events.handlers("default", "orders.OrderPlaced")[0].fn is unnamed
     assert app._events.handlers("a" * 48, "orders.OrderPlaced")[0].fn is longest
 
 
