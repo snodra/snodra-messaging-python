@@ -300,7 +300,6 @@ class Pool:
         candidates = [c for c in self._routable() if c not in exclude]
         if not candidates:
             return None
-        # TODO(spec-gap): SG-5
         if routing_key:
             by_id: dict[str, HubConnection] = {}
             for c in candidates:

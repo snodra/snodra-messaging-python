@@ -60,15 +60,18 @@ The high-level path was rejected for its producer's routing and its consumer's r
 consumer-update reply is not a reason. The add-on therefore pins `rstream` and uses its low-level
 `Client` with its frame and AMQP codecs, the same choice the wire rules describe for the official
 add-ons ("use each client's low-level client class"). The decision and the client's constraints
-are recorded as SG-36 in `SPEC-GAPS.md`.
+are recorded here.
 
 ## Reading a stream's bounds
 
-`rstream`'s protocol schema has no stream-statistics command, so the add-on reads a stream's first
-offset and head the way the reference add-ons do: a temporary subscription at `first` and one at
-`last`; the first chunk's first offset is the first position, and the last chunk's first offset plus
-its record count is the head. A stream is empty only when both reads are silent within 1.5 s; one
-silent read beside one that answered is a failure (SG-38).
+`rstream`'s protocol schema has no stream-statistics command (`StreamStats`, key 0x001c), so the
+add-on hand-encodes its frames in `snodra_rabbitmq.streamwire`, adding the command's key to the
+client's frame registry. On the stream's leader it asks the statistics first: no first chunk means
+empty with no read. Otherwise it reads the first and last chunks (a temporary subscription at
+`first` and one at `last`): the first chunk's first offset is the first position, and the last
+chunk's first offset plus its record count is the head. Both silent within 1.5 s means empty (a
+stream of offset-tracking chunks only; remembered while its statistics stay unchanged); one silent
+read beside one that answered is a failure.
 
 ## What was not used
 

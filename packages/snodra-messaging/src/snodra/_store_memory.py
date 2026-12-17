@@ -281,13 +281,11 @@ class MemoryStore:
         stored = _copy_entry(entry)
         if tx is None:
             if entry.id in self._data.outbox.rows:
-                # TODO(spec-gap): SG-16
                 raise Conflict(f"duplicate key: an outbox entry {entry.id} exists")
             self._write("outbox", self._data.outbox, None, None, entry.id, _OutboxRow(stored))
             self._wake()
             return
         if entry.id in tx.outbox.writes or entry.id in self._data.outbox.rows:
-            # TODO(spec-gap): SG-16
             raise Conflict(f"duplicate key: an outbox entry {entry.id} exists")
         self._write("outbox", self._data.outbox, tx.outbox, tx, entry.id, _OutboxRow(stored))
 
@@ -328,7 +326,6 @@ class MemoryStore:
     def claim(self, owner: str, lease: float, limit: int) -> list[OutboxEntry]:
         """Claims up to ``limit`` pending entries for ``owner``; see :meth:`OutboxStore.claim`."""
         if not owner:
-            # TODO(spec-gap): SG-31
             raise InvalidMessage("the in-memory message store needs a non-empty claim owner")
         now = self.now()
         until = now + int(lease * 1000)
@@ -473,7 +470,6 @@ class MemoryStore:
             tx.reserved.append((kind, key))
         elif holder != tx.number:
             tx.doomed = True
-            # TODO(spec-gap): SG-17
             raise Conflict(f"write conflict: {kind} record {key} is written by another transaction")
 
     def _check_stale[T](self, kind: str, table: _Table[T], overlay: _Overlay[T]) -> None:

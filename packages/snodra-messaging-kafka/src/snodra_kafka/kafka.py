@@ -206,14 +206,13 @@ assignment change again, in milliseconds."""
 HEARTBEAT_INTERVAL_MS: Final = 3000
 """The consumer's heartbeat interval, in milliseconds (a third of the default session timeout)."""
 
-# TODO(spec-gap): SG-24
 MAX_POLL_INTERVAL_MS: Final = 24 * 60 * 60 * 1000
 """The longest the consumer may go without a fetch, in milliseconds.
 
 The core keeps calling :meth:`KafkaSubscription.next` while a subscription is paused, so a paused
 processor stays a group member; the client's own bound is raised so it does not leave the group
 either. A dead process is found by the session timeout, which the heartbeat task cannot miss while
-it is alive. (SG-24.)
+it is alive.
 """
 
 _PERMANENT_PUBLISH_ERRORS: Final[tuple[type[BaseException], ...]] = (
@@ -519,7 +518,6 @@ class KafkaConfig:
             "consumer_timeout_ms": POLL_TIMEOUT_MS,
             "auto_offset_reset": "earliest",
             "enable_auto_commit": False,
-            # TODO(spec-gap): SG-28
             # The classic group protocol is aiokafka's only one; the range assignor is the one the
             # other official add-ons share, and aiokafka's default is round-robin.
             "partition_assignment_strategy": (RangePartitionAssignor,),
@@ -1189,8 +1187,7 @@ class KafkaAdmin:
         Every range is validated before the one offset commit; a client-side validation failure
         moves nothing. Kafka answers the commit per partition, so a broker-side per-partition
         failure after another partition was accepted is reported as :class:`~snodra.Failed` and not
-        rolled back (SG-29)."""
-        # TODO(spec-gap): SG-29
+        rolled back."""
         if not ranges:
             return
         try:

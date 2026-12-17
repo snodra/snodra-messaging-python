@@ -96,7 +96,6 @@ async def gather[R](
 
     async def attempt(template: hub_pb2.Request, chosen: float | None) -> Gathered[R]:
         # A gather is no unary request: a hub's NO_HANDLER means no live target there, and is the answer.
-        # TODO(spec-gap): SG-10
         answered = await sender.route(template, chosen, entry=_GatherEntry, walk=False)
         m = answered.message
         if m.WhichOneof("message") == "error":

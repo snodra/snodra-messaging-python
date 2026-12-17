@@ -188,9 +188,7 @@ async def test_a_note_is_handled() -> None:
 
 Quick start, configuration, API and testing: <https://snodra.damoreira.com/docs/messaging/python/>. The hub must be
 Snodra Server 0.8 or later. A complete service is
-[`examples/quickstart`](https://github.com/snodra/snodra-messaging-python/tree/main/examples/quickstart), and
-[SPEC-GAPS.md](https://github.com/snodra/snodra-messaging-python/blob/main/SPEC-GAPS.md) records what the library does
-where the specification is silent.
+[`examples/quickstart`](https://github.com/snodra/snodra-messaging-python/tree/main/examples/quickstart).
 
 ## Contributing
 

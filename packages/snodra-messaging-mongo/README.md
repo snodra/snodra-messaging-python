@@ -106,8 +106,7 @@ an entry's sending and failure, a claim's lease.
 
 The add-on's settings and guarantees: <https://snodra.damoreira.com/docs/add-ons/mongodb-message-store/>; the
 message-store contract: <https://snodra.damoreira.com/docs/library-authors/message-store-add-ons/>; the library's
-pages: <https://snodra.damoreira.com/docs/messaging/python/>. Where the public specification leaves a choice,
-[SPEC-GAPS.md](https://github.com/snodra/snodra-messaging-python/blob/main/SPEC-GAPS.md) records what this library does.
+pages: <https://snodra.damoreira.com/docs/messaging/python/>.
 
 ## Contributing
 

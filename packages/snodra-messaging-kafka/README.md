@@ -78,8 +78,9 @@ key from any Snodra publisher lands on one partition and keeps its order there.
 
 A subscription joins the consumer group named after `<service>.<processor>` on the classic group protocol with the
 `range` assignor, so it shares a group with every other official add-on. Committed offsets are written explicitly and
-are the next offset to read; a new group starts at the earliest offset. The add-on declares `replay`, `lag` and
-`native-dead-letter`; it has no event browser and declares no `browse`. Dead letters of the `event-store` mode go to
+are the next offset to read; a new group starts at the earliest offset. The add-on declares `replay`, `browse`, `lag`
+and `native-dead-letter`: it has no event browser and still declares `browse`, as the Kotlin library's capability set
+does, for a topic another program can read. Dead letters of the `event-store` mode go to
 `<source>.dlt`.
 
 ### Limits
@@ -92,8 +93,7 @@ for good; a missing topic and any other failure (a missing topic may appear late
 ## Documentation
 
 The add-on's settings and guarantees: <https://snodra.damoreira.com/docs/add-ons/kafka-event-store/>; the library's
-pages: <https://snodra.damoreira.com/docs/messaging/python/>. Where the public specification leaves a choice,
-[SPEC-GAPS.md](https://github.com/snodra/snodra-messaging-python/blob/main/SPEC-GAPS.md) records what this library does.
+pages: <https://snodra.damoreira.com/docs/messaging/python/>.
 
 ## Contributing
 

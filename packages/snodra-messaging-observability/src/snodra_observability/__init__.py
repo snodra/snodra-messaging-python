@@ -26,7 +26,6 @@ if TYPE_CHECKING:
 
 SCOPE_NAME: Final = "snodra"
 
-# TODO(spec-gap): SG-6
 _REQUEST_DURATION: Final = "snodra.hub.client.request.duration"
 _HANDLERS_IN_FLIGHT: Final = "snodra.hub.client.handlers.in.flight"
 _CONNECTED_HUBS: Final = "snodra.hub.client.connected.hubs"

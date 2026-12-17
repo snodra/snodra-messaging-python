@@ -85,15 +85,15 @@ is the next one to read.
 
 A subscription is the consumer name `<service>.<processor>` on every partition with `single-active-consumer=true` and
 a random `snodra-member` per instance, so the broker spreads the partitions and the management API can tell the
-instances apart. The add-on declares `lag` and `native-dead-letter` always; with `management_url` it also declares
-`replay`, and only then does `admin()` exist. It has no event browser and declares no `browse`.
+instances apart. The add-on declares `browse`, `lag` and `native-dead-letter` always, and `replay` only with
+`management_url` whose metrics collection is on (`open()` asks the management overview once); only then does
+`admin()` exist. It has no event browser and still declares `browse`, as the Kotlin library's capability set does.
 
 ## Documentation
 
 The add-on's settings and guarantees: <https://snodra.damoreira.com/docs/add-ons/rabbitmq-streams-event-store/>; the
-library's pages: <https://snodra.damoreira.com/docs/messaging/python/>. Where the public specification leaves a choice,
-[SPEC-GAPS.md](https://github.com/snodra/snodra-messaging-python/blob/main/SPEC-GAPS.md) records what this library
-does; [CLIENT-SPIKE.md](https://github.com/snodra/snodra-messaging-python/blob/main/packages/snodra-messaging-rabbitmq/CLIENT-SPIKE.md)
+library's pages: <https://snodra.damoreira.com/docs/messaging/python/>;
+[CLIENT-SPIKE.md](https://github.com/snodra/snodra-messaging-python/blob/main/packages/snodra-messaging-rabbitmq/CLIENT-SPIKE.md)
 records why the add-on drives `rstream`'s low-level client.
 
 ## Contributing

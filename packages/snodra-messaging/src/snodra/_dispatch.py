@@ -378,7 +378,6 @@ class Dispatcher:
         id_ = request.id
         guard = handler.guard
         if guard is not None and caller is None:
-            # TODO(spec-gap): SG-1
             return None, _error_reply(
                 id_, ErrorCode.UNAUTHENTICATED, f"handler {handler.label} requires authentication"
             )

@@ -322,7 +322,6 @@ def event_headers(*, telemetry: Telemetry | None = None) -> dict[str, str]:
     query and the handled event's ``userId`` inside an event handler; a token never crosses into an event.
     """
     info = current_message()
-    # TODO(spec-gap): SG-23
     headers = {
         EventHeaders.CORRELATION_ID: new_id() if info is None or not info.correlation_id else info.correlation_id,
         EventHeaders.USER_ID: _acting_user(),

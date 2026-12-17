@@ -96,7 +96,6 @@ def _when(epoch: float) -> str:
 def roll_delay_bound(maximum: float, remaining: float) -> float:
     """The bound of the random delay before a roll: ``maximum``, or a tenth of what the presented certificate has
     left, whichever is smaller; zero once it has ended."""
-    # TODO(spec-gap): SG-4
     return max(0.0, min(maximum, remaining / 10))
 
 
@@ -332,7 +331,6 @@ class Certificates:
         replicas that see the same renewed file do not all leave at once), then reads the files again. A roll that does
         not complete ends the rollover to that pair (one error): the other hubs keep the old pair until the files
         change again."""
-        # TODO(spec-gap): SG-4
         delayed = abandoned = -1
         reported: str | None = None
         while True:

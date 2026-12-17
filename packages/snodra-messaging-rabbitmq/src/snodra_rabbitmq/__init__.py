@@ -3,8 +3,7 @@ with the stream plugin.
 
 Hand :class:`RabbitMQEventStore` to :class:`snodra.App` as its ``event_store``; a service that only
 sends commands and queries needs none. See :mod:`snodra_rabbitmq.rabbitmq` for the wire layout and
-the guarantees, ``CLIENT-SPIKE.md`` for the client decision, and ``SPEC-GAPS.md`` for the choices
-the public specification leaves open.
+the guarantees and ``CLIENT-SPIKE.md`` for the client decision.
 """
 
 from snodra_rabbitmq.rabbitmq import (

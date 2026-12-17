@@ -526,7 +526,6 @@ class MongoStore:
 
     # ---- lifecycle ----------------------------------------------------------------------------
 
-    # TODO(spec-gap): SG-30
     async def init_schema(self) -> None:
         """Creates every index and TTL index of the layout, idempotently.
 
@@ -541,7 +540,6 @@ class MongoStore:
             except Exception as error:
                 raise _failure(error) from error
 
-    # TODO(spec-gap): SG-34
     async def check_schema(self) -> None:
         """Fails unless the database has every collection and index of the layout, with the same keys, TTLs,
         uniqueness and partial filter; it creates nothing.
@@ -721,7 +719,6 @@ class _Index:
     retention: str | None = None
 
 
-# TODO(spec-gap): SG-35
 def _ttl_seconds(retention: float) -> int:
     """``retention`` in whole seconds, floored as the published retentions are stored: a positive sub-second retention
     becomes zero, and MongoDB's TTL monitor may then expire the document at once."""
@@ -808,7 +805,6 @@ class _MongoOutbox:
 
     async def claim(self, owner: str, lease: float, limit: int) -> list[OutboxEntry]:
         if not owner:
-            # TODO(spec-gap): SG-31
             raise InvalidMessage("the MongoDB message store needs a non-empty claim owner")
         if limit <= 0:
             return []

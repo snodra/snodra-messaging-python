@@ -120,7 +120,7 @@ async def test_the_runner_refuses_a_level_it_does_not_know() -> None:
 
 
 async def test_an_empty_claim_owner_is_refused() -> None:
-    """Q19/SG-31: an empty owner cannot be told apart from nobody, so every store refuses it."""
+    """An empty owner cannot be told apart from nobody, so every store refuses it."""
     with pytest.raises(InvalidMessage, match="non-empty claim owner"):
         await MemoryStore().outbox.claim("", 60.0, 1)
 

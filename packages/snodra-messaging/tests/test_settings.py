@@ -69,7 +69,7 @@ async def test_settings_refuse_bad_values() -> None:
 
 @pytest.mark.parametrize("address", ["http://h:7000", "https://h:7000", "static://https://h:7000", "grpc://h:7000"])
 def test_a_hub_address_with_another_scheme_is_refused(address: str) -> None:
-    # SG-2: the accepted forms are named in the error.
+    # The accepted forms are named in the error.
     with pytest.raises(ConfigurationError) as raised:
         Settings(service_name="orders-service", hub_address=(address,))
     text = str(raised.value)

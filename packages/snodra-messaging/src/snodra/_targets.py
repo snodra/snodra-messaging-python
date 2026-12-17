@@ -68,7 +68,6 @@ def parse_targets(addresses: Sequence[str]) -> list[Target]:
     for e in entries:
         target = e.removeprefix(STATIC).strip()
         if not target or "://" in target:
-            # TODO(spec-gap): SG-2
             raise ConfigurationError(
                 f"hub address {e!r} (hubs, SNODRA_SERVER_ADDRESS) is not accepted: "
                 f"the accepted forms are {_ACCEPTED_FORMS}"

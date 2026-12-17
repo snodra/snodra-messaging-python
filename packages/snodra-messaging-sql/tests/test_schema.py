@@ -214,11 +214,11 @@ def test_the_server_checks_refuse_unsupported_servers() -> None:
 async def test_a_partial_mysql_schema_is_completed_by_a_retry(
     server: Any, database: str, make_config: MakeConfig
 ) -> None:
-    """SG-33: MySQL commits DDL statement by statement; a retry of init_schema() finishes the idempotent file."""
+    """MySQL commits DDL statement by statement; a retry of init_schema() finishes the idempotent file."""
     store = SqlStore(make_config())
     if store.name != "mysql":
         await store.close()
-        pytest.skip("SG-33 is MySQL's statement-by-statement DDL")
+        pytest.skip("this is MySQL's statement-by-statement DDL")
     try:
         await store.open()
         statements = split_sql((SOURCE / SCHEMA_MYSQL_PATH).read_text(encoding="utf-8"))

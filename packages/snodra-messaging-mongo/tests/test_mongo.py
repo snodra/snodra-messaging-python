@@ -677,7 +677,7 @@ async def test_another_stores_session_is_refused(store: MongoStore, make_config:
 
 
 async def test_an_empty_claim_owner_is_refused(store: MongoStore) -> None:
-    """SG-31: an empty owner matches ``owner: null``, so it cannot be told apart from nobody."""
+    """An empty owner matches ``owner: null``, so it cannot be told apart from nobody."""
     with pytest.raises(InvalidMessage, match="non-empty claim owner"):
         await store.outbox.claim("", 60.0, 1)
 

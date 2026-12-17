@@ -306,7 +306,6 @@ class EventConsumer:
 
     async def run(self) -> None:
         """Subscribes, reads until a subscription fails, and subscribes again after a backoff."""
-        # TODO(spec-gap): SG-21
         wait = self._resubscribe_min
         try:
             while True:
@@ -424,7 +423,6 @@ class EventConsumer:
 
     async def _handle(self, subscription: EventStoreSubscription, delivery: Delivery, replay: bool) -> None:
         """Handles one delivery, then acknowledges it; an exhausted or invalid record goes to its dead letters."""
-        # TODO(spec-gap): SG-22
         coords = (delivery.segment, delivery.position)
         if coords in self._pending:
             await self._deliver(subscription, delivery, self._pending[coords])
@@ -516,7 +514,6 @@ class EventConsumer:
         stage failed, is logged and skipped."""
         info = event_message(event_id, type_, delivery.headers)
         user_id = delivery.headers.get(EventHeaders.USER_ID, "")
-        # TODO(spec-gap): SG-20
         failure: BaseException | None = None
         saga_only = False
         attempt = 0
@@ -539,7 +536,6 @@ class EventConsumer:
                         raise
                     failure = error
                 except _Undecodable as error:
-                    # TODO(spec-gap): SG-22
                     # The payload does not fit the handler's message class: another attempt cannot change it.
                     failure = error.error
                     undecodable = True

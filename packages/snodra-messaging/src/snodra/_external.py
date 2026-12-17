@@ -20,7 +20,7 @@ before any record or body. Keys are not set apart per handler: two handlers that
 A body that raises :class:`snodra.Retryable` resets the record (the relay owns the backoff); one that raises
 :class:`snodra.UnknownOutcome` leaves it ``UNKNOWN``; any other failure is stored ``FAILED`` with ``HANDLER_ERROR`` and
 its text, and replayed. A panic (a ``BaseException`` that is not an ``Exception``) is settled ``UNKNOWN`` and answered
-with the unknown-outcome marker: the external system may have acted before the body died (SG-48).
+with the unknown-outcome marker: the external system may have acted before the body died.
 The adapter never retries a call itself.
 
 Cancellation and bounds. A body cancelled with its caller (``asyncio.CancelledError``) leaves the record
@@ -199,7 +199,6 @@ class IdempotentAdapter:
                 if isinstance(error, Exception):
                     await self._settle_failure(call, error)
                     raise
-                # TODO(spec-gap): SG-48
                 # A panic: the external system may have acted before the body died, so this is not a known FAILED.
                 await self._mark_unknown(call)
                 self._count(call, "unknown")

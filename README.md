@@ -154,15 +154,16 @@ All six packages carry one version, and an add-on pins the core version it was r
 
 | Add-on | Package | Holds |
 |---|---|---|
-| Kafka event store | [`snodra-messaging-kafka`](packages/snodra-messaging-kafka/) | Events, in ordered partitions, with `replay`, `lag` and `native-dead-letter`; it also reads a partner's topic (`KafkaExternalSource`) |
-| RabbitMQ Streams event store | [`snodra-messaging-rabbitmq`](packages/snodra-messaging-rabbitmq/) | Events, in a partitioned super stream, with `lag` and `native-dead-letter`, and `replay` with the management API |
+| Kafka event store | [`snodra-messaging-kafka`](packages/snodra-messaging-kafka/) | Events, in ordered partitions, with `replay`, `browse`, `lag` and `native-dead-letter`; it also reads a partner's topic (`KafkaExternalSource`) |
+| RabbitMQ Streams event store | [`snodra-messaging-rabbitmq`](packages/snodra-messaging-rabbitmq/) | Events, in a partitioned super stream, with `browse`, `lag` and `native-dead-letter`, and `replay` with the management API and its metrics collection on |
 | MongoDB message store | [`snodra-messaging-mongo`](packages/snodra-messaging-mongo/) | Outbox, markers, dead letters, processor control, external calls and saga records, in the shared collections |
 | SQL message store | [`snodra-messaging-sql`](packages/snodra-messaging-sql/) | The same ports on PostgreSQL or MySQL, in the shared V1 tables |
 | OpenTelemetry | [`snodra-messaging-observability`](packages/snodra-messaging-observability/) | Metrics and traces with the standard Snodra instrument names |
 
 A service needs one event store and one message store, each passed to `snodra.App` as `event_store=` and `store=`; the
 core's `MemoryEventStore` and `MemoryStore` serve tests. The event stores follow the shared wire layouts and declare
-their capabilities; neither has an event browser, so they declare no `browse`. The message stores follow the shared SQL
+their capabilities, `browse` included (another program can read them); neither has an event browser. The message stores
+follow the shared SQL
 V1 and MongoDB layouts, so another Snodra library reads what they write. The settings and guarantees are on
 <https://snodra.damoreira.com/docs/add-ons/>.
 
@@ -253,8 +254,7 @@ checked-in schema as this one
   [testing](https://snodra.damoreira.com/docs/messaging/python/testing/) (`InMemory`, `InProcessHub` and
   `SagaFixture`, with examples): **<https://snodra.damoreira.com/docs/messaging/python/>**.
 - A complete service: [`examples/quickstart`](examples/quickstart/); the testing examples are its tests.
-- The library speaks the Snodra protocol (`snodra.hub.v1`). Where the specification is silent,
-  [SPEC-GAPS.md](SPEC-GAPS.md) records what this library does.
+- The library speaks the Snodra protocol (`snodra.hub.v1`) and follows the official add-ons' behaviour.
 - The other languages: <https://snodra.damoreira.com/>.
 
 ## Contributing

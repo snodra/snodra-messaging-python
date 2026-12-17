@@ -116,9 +116,7 @@ notification and the relay polls.
 
 The add-on's settings and guarantees: <https://snodra.damoreira.com/docs/add-ons/sql-message-store/>; the
 message-store contract: <https://snodra.damoreira.com/docs/library-authors/message-store-add-ons/>; the library's
-pages: <https://snodra.damoreira.com/docs/messaging/python/>. Where the public specification leaves a choice,
-[SPEC-GAPS.md](https://github.com/snodra/snodra-messaging-python/blob/main/SPEC-GAPS.md) records what this library
-does. The driver behaviour the add-on relies on is recorded in
+pages: <https://snodra.damoreira.com/docs/messaging/python/>. The driver behaviour the add-on relies on is recorded in
 [DRIVER-SPIKE.md](https://github.com/snodra/snodra-messaging-python/blob/main/packages/snodra-messaging-sql/DRIVER-SPIKE.md).
 
 ## Contributing

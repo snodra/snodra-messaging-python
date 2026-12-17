@@ -488,7 +488,6 @@ class SqlStore:
         """
         if conn is None:
             return _SqlTransactionScope(self)
-        # TODO(spec-gap): SG-32
         return _BoundScope(self, conn)
 
     def plain(self) -> Tx:
@@ -689,7 +688,6 @@ class SqlStore:
 
     # ---- lifecycle ----------------------------------------------------------------------------
 
-    # TODO(spec-gap): SG-30
     async def init_schema(self) -> None:
         """Checks the server and applies schema version 1 unless the database has it or later, under the shared
         database lock so instances starting together apply it once.
@@ -830,7 +828,6 @@ class SqlStore:
                             raise
                         await native.commit()
                     else:
-                        # TODO(spec-gap): SG-33
                         await self._exec_many(conn, statements)
                 except Exception as error:
                     raise MessageStoreFailed(
@@ -1025,7 +1022,6 @@ class _SqlOutbox:
 
     async def claim(self, owner: str, lease: float, limit: int) -> list[OutboxEntry]:
         if not owner:
-            # TODO(spec-gap): SG-31
             raise InvalidMessage("the SQL message store needs a non-empty claim owner")
         if limit <= 0:
             return []

@@ -52,10 +52,9 @@ def _cancelling() -> bool:
 OUTBOX_SEND_TIMEOUT: Final = 45.0
 """The longest one publish to the event store may take; one still unanswered then counts as a failed attempt.
 
-The specification is silent on it (SG-19); this library refuses a lease no longer than it.
+The public specification is silent on it; this library refuses a lease no longer than it.
 """
 
-# TODO(spec-gap): SG-19
 
 OUTBOX_COUNT_INTERVAL: Final = 5.0
 """The relay counts the outbox for its gauges at most this often (seconds)."""

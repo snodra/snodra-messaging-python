@@ -383,7 +383,7 @@ def test_a_mysql_password_option_is_not_in_the_repr() -> None:
 
 
 async def test_an_empty_claim_owner_is_refused(store: SqlStore) -> None:
-    """SG-31: an empty owner cannot be told apart from nobody in the owner column."""
+    """An empty owner cannot be told apart from nobody in the owner column."""
     with pytest.raises(InvalidMessage, match="non-empty claim owner"):
         await store.outbox.claim("", 60.0, 1)
 

@@ -454,7 +454,6 @@ class Sender:
                 if conn is None and left > 0 and await _woken(changed, left):
                     tried.clear()  # the live hubs changed: a hub that did not take it may have a new stream
                     continue
-                # TODO(spec-gap): SG-3
                 text = "no hub connected within" if not tried else "no hub took the request within"
                 raise NeverSent(f"{text} {duration_text(wait)}")
             hop = await self._hop(conn, request, chosen, deadline, entry, queue_wait)
