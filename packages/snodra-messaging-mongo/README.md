@@ -26,7 +26,7 @@ written by any Snodra library stay readable without a migration.
 ## Install
 
 ```sh
-pip install 'snodra-messaging-mongo~=0.22.1'
+pip install 'snodra-messaging-mongo~=0.22.2'
 ```
 
 It needs Python 3.12 or later and depends on `snodra-messaging` of the same version and PyMongo's async client. The
