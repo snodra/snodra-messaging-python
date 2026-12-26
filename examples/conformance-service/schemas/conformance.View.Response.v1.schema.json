@@ -18,6 +18,48 @@
         "null"
       ]
     },
+    "notices": {
+      "description": "required: the hub notices (ServerMessage.notice) this instance received, oldest first, the newest 16 at most; an absent value fails L1-NOTICE",
+      "items": {
+        "properties": {
+          "event": {
+            "type": "boolean"
+          },
+          "kind": {
+            "description": "Notice.kind; a value the library does not know is unknown",
+            "enum": [
+              "deprecated",
+              "incompatible",
+              "unknown"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "payloadVersion": {
+            "type": "integer"
+          },
+          "responseVersion": {
+            "description": "0 for an event contract",
+            "type": "integer"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "type",
+          "payloadVersion",
+          "responseVersion",
+          "event",
+          "message"
+        ],
+        "type": "object"
+      },
+      "maxItems": 16,
+      "type": "array"
+    },
     "retry": {
       "description": "required: whether the library applies a retry policy to its sends (configured from CONFORMANCE_RETRY_*); false skips L1-RETRY, an absent value fails it",
       "type": "boolean"
@@ -36,7 +78,8 @@
     "hubIds",
     "lastRejection",
     "subscriptionsServed",
-    "retry"
+    "retry",
+    "notices"
   ],
   "title": "conformance.View.Response",
   "type": "object"
