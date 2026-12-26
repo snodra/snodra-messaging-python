@@ -27,7 +27,7 @@ from snodra._backoff import jitter, next_wait
 from snodra._credentials import HubCredentials, NoToken
 from snodra._durations import duration_text, duration_text_ms
 from snodra._hubpb import hub_pb2, hub_pb2_grpc
-from snodra._notice import Notice, log_line, notice_key, notice_of
+from snodra._notice import Notice, NoticeKey, log_line, notice_key, notice_of
 from snodra._permits import PermitLedger
 from snodra._targets import hub_id_of
 from snodra._timings import DEFAULT_TIMINGS, Timings
@@ -191,7 +191,7 @@ class _Stream:
         self._room: list[asyncio.Future[None]] = []
         self._last_beat_ms = 0
         self._probes: list[tuple[int, asyncio.Future[None]]] = []
-        self.notices_logged: set[tuple[object, ...]] = set()
+        self.notices_logged: set[NoticeKey] = set()
         """The notices logged on this stream: (kind, type, payload version, response version, event)."""
 
     def put(self, m: hub_pb2.ClientMessage) -> bool:

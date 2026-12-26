@@ -106,7 +106,11 @@ def notice_of(n: hub_pb2.Notice, hub_id: str) -> Notice:
     )
 
 
-def notice_key(n: Notice) -> tuple[NoticeKind, str, int, int, bool]:
+NoticeKey = tuple[NoticeKind, str, int, int, bool]
+"""(kind, type, payload version, response version, event): what a stream logs a notice once per."""
+
+
+def notice_key(n: Notice) -> NoticeKey:
     """What a stream logs a notice once per."""
     return (n.kind, n.type, n.payload_version, n.response_version, n.event)
 
@@ -244,4 +248,13 @@ class NoticeLane:
         )
 
 
-__all__ = ["NOTICE_DRAIN_TIMEOUT", "Notice", "NoticeKind", "NoticeLane", "log_line", "notice_key", "notice_of"]
+__all__ = [
+    "NOTICE_DRAIN_TIMEOUT",
+    "Notice",
+    "NoticeKey",
+    "NoticeKind",
+    "NoticeLane",
+    "log_line",
+    "notice_key",
+    "notice_of",
+]
