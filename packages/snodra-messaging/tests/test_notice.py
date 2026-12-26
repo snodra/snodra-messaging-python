@@ -333,3 +333,14 @@ async def test_app_shutdown_stops_the_notice_lane(hub: FakeHub) -> None:
     await eventually(lambda: calls == ["orders.Before"])
     await app.shutdown(timeout=2.0)
     assert not [t for t in threading.enumerate() if t.name == "snodra:notices"], "the lane's thread returned"
+
+
+def test_retire_at_past_year_9999_is_no_date() -> None:
+    def at(ms: int) -> datetime | None:
+        return _notice.notice_of(hub_pb2.Notice(retire_at_ms=ms), "hub-1").retire_at
+
+    assert at(253_402_300_800_000) is None
+    assert at(2**63 - 1) is None
+    assert at(0) is None
+    assert at(-5) is None
+    assert at(253_402_300_799_999) == datetime(9999, 12, 31, 23, 59, 59, 999_000, tzinfo=UTC)

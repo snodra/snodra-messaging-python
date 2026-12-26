@@ -22,7 +22,7 @@ import threading
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Final
 
@@ -84,16 +84,21 @@ def contract_of(n: Notice) -> str:
     return f"{n.type} v{n.payload_version} (response v{n.response_version})"
 
 
+MAX_RETIRE_AT_MS: Final = 253_402_300_799_999
+"""9999-12-31T23:59:59.999Z in epoch milliseconds: a later ``retire_at_ms`` is no retirement date, as in every
+library."""
+
+_EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
+
+
 def notice_of(n: hub_pb2.Notice, hub_id: str) -> Notice:
     """The notice of the frame n from the hub hub_id: a kind this library does not know, UNSPECIFIED included, is
-    :attr:`NoticeKind.UNKNOWN`, and a ``retire_at_ms`` of 0 or less, or past what a ``datetime`` holds (year 9999), is
-    no retirement date."""
+    :attr:`NoticeKind.UNKNOWN`, and a ``retire_at_ms`` of 0 or less, or past 9999-12-31T23:59:59.999Z
+    (:data:`MAX_RETIRE_AT_MS`), is no retirement date."""
     retire_at = None
-    if n.retire_at_ms > 0:
-        try:
-            retire_at = datetime.fromtimestamp(n.retire_at_ms / 1000, UTC)
-        except (ValueError, OverflowError, OSError):
-            retire_at = None
+    if 0 < n.retire_at_ms <= MAX_RETIRE_AT_MS:
+        # Exact milliseconds: a float of seconds loses the last one near year 9999.
+        retire_at = _EPOCH + timedelta(milliseconds=n.retire_at_ms)
     return Notice(
         kind=_KINDS.get(n.kind, NoticeKind.UNKNOWN),
         type=n.type,
