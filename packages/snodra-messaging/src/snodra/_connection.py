@@ -982,20 +982,21 @@ class HubConnection:
     def _notice(self, stream: _Stream, frame: hub_pb2.Notice) -> None:
         """A ``Notice``, on the read loop: logged at WARN once per (kind, type, payload version, response version,
         event) on this stream (a new stream logs it again), counted, and handed to ``on_notice``, which only queues it.
-        The hub is the ack's id, the address before the ack."""
-        hub_id = self.address if stream.ack is None else hub_id_of(stream.ack.hub_id, self.address)
-        notice = notice_of(frame, hub_id)
-        key = notice_key(notice)
-        if key not in stream.notices_logged:
-            stream.notices_logged.add(key)
-            log.warning("%s", log_line(notice))
-        if self._telemetry is not None:
-            self._telemetry.notice_received(notice.kind.value, notice.type)
-        if self._on_notice is not None:
-            try:
+        The hub is the ack's id, the address before the ack. A failure here is logged, never the end of the read
+        loop: a notice never stops the instance."""
+        try:
+            hub_id = self.address if stream.ack is None else hub_id_of(stream.ack.hub_id, self.address)
+            notice = notice_of(frame, hub_id)
+            key = notice_key(notice)
+            if key not in stream.notices_logged:
+                stream.notices_logged.add(key)
+                log.warning("%s", log_line(notice))
+            if self._telemetry is not None:
+                self._telemetry.notice_received(notice.kind.value, notice.type)
+            if self._on_notice is not None:
                 self._on_notice(notice)
-            except Exception:
-                log.exception("Hub stream to %s: a notice could not be queued; dropped", self.address)
+        except Exception:
+            log.exception("Hub stream to %s: a Notice frame could not be handled; dropped", self.address)
 
     def _hand_over(self, to: Callable[[_Stream, Any], None], stream: _Stream, frame: Any) -> None:
         """A frame for the dispatcher; a failure there is logged, never the end of the read loop."""

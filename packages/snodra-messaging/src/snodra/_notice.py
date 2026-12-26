@@ -86,10 +86,14 @@ def contract_of(n: Notice) -> str:
 
 def notice_of(n: hub_pb2.Notice, hub_id: str) -> Notice:
     """The notice of the frame n from the hub hub_id: a kind this library does not know, UNSPECIFIED included, is
-    :attr:`NoticeKind.UNKNOWN`, and a ``retire_at_ms`` of 0 or less is no retirement date."""
+    :attr:`NoticeKind.UNKNOWN`, and a ``retire_at_ms`` of 0 or less, or past what a ``datetime`` holds (year 9999), is
+    no retirement date."""
     retire_at = None
     if n.retire_at_ms > 0:
-        retire_at = datetime.fromtimestamp(n.retire_at_ms / 1000, UTC)
+        try:
+            retire_at = datetime.fromtimestamp(n.retire_at_ms / 1000, UTC)
+        except (ValueError, OverflowError, OSError):
+            retire_at = None
     return Notice(
         kind=_KINDS.get(n.kind, NoticeKind.UNKNOWN),
         type=n.type,
@@ -121,7 +125,11 @@ def log_line(n: Notice) -> str:
 
 def check_callback(callback: object) -> None:
     """Refuses an ``on_notice`` that is not a plain function (a coroutine function would never run)."""
-    if not callable(callback) or inspect.iscoroutinefunction(callback):
+    if (
+        not callable(callback)
+        or inspect.iscoroutinefunction(callback)
+        or inspect.iscoroutinefunction(getattr(callback, "__call__", None))  # noqa: B004 (an async __call__, not a callable test)
+    ):
         raise ConfigurationError(
             f"on_notice must be a plain (not async) function taking a snodra.Notice, got {callback!r}"
         )

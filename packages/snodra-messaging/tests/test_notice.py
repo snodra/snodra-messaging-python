@@ -197,6 +197,27 @@ async def test_notice_callback_failure_does_not_break_the_stream(
     await hub.no_stream_within(0.1)
 
 
+async def test_notice_with_out_of_range_retire_at_keeps_the_stream(hub: FakeHub) -> None:
+    heard: list[Notice] = []
+    app = new_app(hub, on_notice=heard.append)
+
+    @app.command_handler
+    async def place(command: PlaceOrder) -> Placed:
+        return Placed(command.order_id, 1)
+
+    await app.start()
+    s = await acknowledged(hub)
+    await s.send(notice_frame(hub_pb2.NOTICE_KIND_DEPRECATED, "orders.Far", retire_at_ms=2**63 - 1))
+    await eventually(lambda: len(heard) == 1)
+    assert heard[0].type == "orders.Far"
+    assert heard[0].retire_at is None  # past year 9999: no date the library can hold
+    payload = b'{"orderId":"o-1","lines":[]}'
+    await s.send(forward(hub_pb2.Request(id="r-1", kind=hub_pb2.COMMAND, type="orders.PlaceOrder", payload=payload)))
+    assert (await next_reply(s)).request_id == "r-1"
+    await hub.no_stream_within(0.2)  # one stream: the notice did not end it
+    assert app.hub_ids() == ["hub-1"]
+
+
 async def test_a_notice_before_the_register_ack_is_handled_the_same_way(
     hub: FakeHub, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -237,6 +258,19 @@ def test_on_notice_needs_a_plain_function(hub: FakeHub) -> None:
         new_app(hub, on_notice=coroutine_callback)  # type: ignore[arg-type]
     with pytest.raises(ConfigurationError, match="on_notice"):
         new_app(hub, on_notice="not callable")  # type: ignore[arg-type]
+
+    class AsyncCallable:
+        async def __call__(self, n: Notice) -> None:
+            pass
+
+    with pytest.raises(ConfigurationError, match="on_notice"):
+        new_app(hub, on_notice=AsyncCallable())  # type: ignore[arg-type]
+
+    class PlainCallable:
+        def __call__(self, n: Notice) -> None:
+            pass
+
+    new_app(hub, on_notice=PlainCallable())  # a plain callable object is accepted
 
 
 # The lane at shutdown.
