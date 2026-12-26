@@ -138,7 +138,7 @@ retries and timeouts.
   dead letters; sagas started and ended, each saga event's outcome, live sagas, pending saga dispatch entries, fired
   and overdue deadlines, saga command failures nothing handled, and each idempotent external call's outcome. Every
   label comes from a bounded set (an event type a processor does not handle is `other`).
-- **Checked by tests anyone can run**: the 39 checks of the conformance runner, the event-store and message-store
+- **Checked by tests anyone can run**: the 40 checks of the conformance runner, the event-store and message-store
   kits on every add-on, and an interop run in which one saga continues across services on shared stores.
 
 ## Install
