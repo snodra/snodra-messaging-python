@@ -32,6 +32,7 @@ _CONNECTED_HUBS: Final = "snodra.hub.client.connected.hubs"
 _TOKEN_FETCHES: Final = "snodra.hub.client.token.fetches"
 _CERTIFICATE_ROTATIONS: Final = "snodra.hub.client.certificate.rotations"
 _CREDENTIALS_REFRESHES: Final = "snodra.hub.client.credentials.refreshes.sent"
+_NOTICES: Final = "snodra.hub.client.notices"
 _OUTBOX_PUBLISHED: Final = "snodra.outbox.published"
 _OUTBOX_PENDING: Final = "snodra.outbox.pending"
 _OUTBOX_OLDEST_AGE: Final = "snodra.outbox.oldest.age"
@@ -124,6 +125,12 @@ class Observability(NoTelemetry):
             _CREDENTIALS_REFRESHES,
             description="ClientMessage.credentials written to the hubs",
         )
+        # Its series start with their first notice: the types are the contracts this instance uses.
+        self._notices = self._meter.create_counter(
+            _NOTICES,
+            description="Notices received from the hubs about a contract this instance uses, per kind (deprecated, "
+            "incompatible, unknown) and type",
+        )
 
         self._published = self._meter.create_counter(
             _OUTBOX_PUBLISHED,
@@ -180,6 +187,9 @@ class Observability(NoTelemetry):
 
     def credentials_refresh_sent(self) -> None:
         self._refreshes.add(1)
+
+    def notice_received(self, kind: str, type_: str) -> None:
+        self._notices.add(1, attributes={"kind": kind, "type": type_})
 
     def outbox_published(self, outcome: str) -> None:
         self._published.add(1, attributes={"outcome": outcome})

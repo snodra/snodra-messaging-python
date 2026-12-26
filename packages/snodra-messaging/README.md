@@ -27,7 +27,8 @@ permits, retries and timeouts, with the same wire protocol as services written w
   in-process by its own handler, without the hub; `Settings(always_route_through_hub=True)`
   (`SNODRA_SERVER_ALWAYS_ROUTE_THROUGH_HUB`) sends it through the hub like any other request.
 - **Message contracts**: each handled and consumed type declares its version and a JSON Schema generated from the
-  dataclass, so Snodra Server's schema catalogue lists it.
+  dataclass, so Snodra Server's schema catalogue lists it. A hub's notice about a deprecated or incompatible
+  contract is logged, counted and handed to `App(on_notice=...)`.
 - **Events through the outbox**, event processors with status and control, dead letters, sagas with deadlines and
   idempotent external calls, on the event store and the message store the service is built with.
 - **Testing helpers** in `snodra.testing`: `InMemory` runs a service without a hub, a broker or a database,

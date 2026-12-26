@@ -506,3 +506,27 @@ def test_a_departed_segment_reads_zero_once_then_ends() -> None:
 
     third = _values(_collect(reader)["snodra.processor.lag"])
     assert third == {(("processor", "default"), ("segment", "0")): 4}, "then its series ends"
+
+
+def test_notices_are_counted_by_kind_and_type() -> None:
+    reader = InMemoryMetricReader()
+    obs = Observability(meter_provider=MeterProvider(metric_readers=[reader]))
+    assert "snodra.hub.client.notices" not in _collect(reader), "no notice series before the first notice"
+
+    obs.notice_received("deprecated", "orders.PlaceOrder")
+    obs.notice_received("deprecated", "orders.PlaceOrder")
+    obs.notice_received("incompatible", "orders.OrderPlaced")
+    obs.notice_received("unknown", "orders.Later")
+
+    metric = _collect(reader)["snodra.hub.client.notices"]
+    assert isinstance(metric.data, Sum)
+    assert metric.data.is_monotonic
+    assert metric.description == (
+        "Notices received from the hubs about a contract this instance uses, per kind (deprecated, incompatible, "
+        "unknown) and type"
+    )
+    assert _values(metric) == {
+        (("kind", "deprecated"), ("type", "orders.PlaceOrder")): 2,
+        (("kind", "incompatible"), ("type", "orders.OrderPlaced")): 1,
+        (("kind", "unknown"), ("type", "orders.Later")): 1,
+    }

@@ -33,6 +33,7 @@ snodra/_local.py
 snodra/_local_dispatch.py
 snodra/_messages.py
 snodra/_meta.py
+snodra/_notice.py
 snodra/_outbox.py
 snodra/_permits.py
 snodra/_pool.py

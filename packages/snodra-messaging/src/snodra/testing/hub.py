@@ -20,6 +20,7 @@ import grpc
 from snodra._durations import duration_text_ms
 from snodra._hubpb import hub_pb2 as pb
 from snodra._hubpb import hub_pb2_grpc
+from snodra._notice import Notice, NoticeKind
 from snodra._versions import PAYLOAD_HEADER, RESPONSE_HEADER, header_version
 from snodra.testing._registration import (
     LiveContract,
@@ -40,6 +41,8 @@ ControlResponse = pb.ControlReply
 _Context = grpc.aio.ServicerContext[pb.ClientMessage, pb.ServerMessage]
 
 __all__ = ["ControlRequest", "ControlResponse", "InProcessHub"]
+
+_NOTICE_KINDS = {NoticeKind.DEPRECATED: pb.NOTICE_KIND_DEPRECATED, NoticeKind.INCOMPATIBLE: pb.NOTICE_KIND_INCOMPATIBLE}
 
 
 @dataclass(eq=False)
@@ -449,6 +452,7 @@ class InProcessHub:
     queue, routing-key affinity, heartbeat eviction, stream or subscription
     duration, byte caps, access control or topology discovery; the catalogue is
     always on, so a contract-less ``Register`` needs the scripted fake hub instead.
+    ``notify`` sends a hub notice to one instance.
     """
 
     address: str
@@ -481,6 +485,27 @@ class InProcessHub:
     def registered(self) -> list[str]:
         """A sorted snapshot of the connected instance ids."""
         return sorted(self._router.sessions)
+
+    def notify(self, instance_id: str, notice: Notice) -> None:
+        """Send notice to one instance, as a hub with the snodra-catalog add-on does when a contract the instance uses
+        is deprecated or incompatible (see ``App(on_notice=...)``); this hub sends none by itself. ``notice.hub_id`` is
+        ignored (the instance names this hub), ``retire_at`` None is no retirement date and
+        :attr:`~snodra.NoticeKind.UNKNOWN` is sent as ``NOTICE_KIND_UNSPECIFIED``. Raises ConnectionError if the
+        instance is absent."""
+        session = self._router.sessions.get(instance_id)
+        if session is None:
+            raise ConnectionError(f"instance {instance_id} is not registered")
+        wire = pb.Notice(
+            kind=_NOTICE_KINDS.get(notice.kind, pb.NOTICE_KIND_UNSPECIFIED),
+            type=notice.type,
+            payload_version=notice.payload_version,
+            response_version=notice.response_version,
+            event=notice.event,
+            message=notice.message,
+        )
+        if notice.retire_at is not None:
+            wire.retire_at_ms = round(notice.retire_at.timestamp() * 1000)
+        session.send(pb.ServerMessage(notice=wire))
 
     async def control(self, instance_id: str, request: ControlRequest) -> ControlResponse:
         """Send a processor control to one instance, raising ConnectionError if it is absent or leaves.

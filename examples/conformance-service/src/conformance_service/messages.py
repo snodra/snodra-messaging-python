@@ -302,6 +302,18 @@ class GuardedAnswer:
 
 
 @dataclass
+class NoticeView:
+    """One hub notice as ``conformance.View`` lists it."""
+
+    kind: str
+    type: str
+    payload_version: int
+    response_version: int
+    event: bool
+    message: str
+
+
+@dataclass
 class ViewAnswer:
     service: str
     instance_id: str
@@ -309,3 +321,5 @@ class ViewAnswer:
     last_rejection: str | None = None
     subscriptions_served: int = 0
     retry: bool = False
+    notices: list[NoticeView] = field(default_factory=list)
+    """The hub notices received, oldest first, at most 16."""

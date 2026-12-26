@@ -155,7 +155,7 @@ class CatalogStub:
     Callers authenticate like a hub client: when the hub enforces authentication, a call without a
     valid credential fails with UNAUTHENTICATED. The schemas it returns are canonical: object keys
     sorted, no insignificant whitespace. A hub whose catalogue is switched off answers List with an
-    empty list and Get with NOT_FOUND.
+    empty list, Get with NOT_FOUND, and Watch with SYNCED only.
     """
 
     def __init__(self, channel):
@@ -174,6 +174,11 @@ class CatalogStub:
                 request_serializer=snodra_dot___hubpb_dot_hub__pb2.GetCatalogRequest.SerializeToString,
                 response_deserializer=snodra_dot___hubpb_dot_hub__pb2.CatalogEntry.FromString,
                 _registered_method=True)
+        self.Watch = channel.unary_stream(
+                '/snodra.hub.v1.Catalog/Watch',
+                request_serializer=snodra_dot___hubpb_dot_hub__pb2.WatchCatalogRequest.SerializeToString,
+                response_deserializer=snodra_dot___hubpb_dot_hub__pb2.CatalogChange.FromString,
+                _registered_method=True)
 
 
 class CatalogServicer:
@@ -185,7 +190,7 @@ class CatalogServicer:
     Callers authenticate like a hub client: when the hub enforces authentication, a call without a
     valid credential fails with UNAUTHENTICATED. The schemas it returns are canonical: object keys
     sorted, no insignificant whitespace. A hub whose catalogue is switched off answers List with an
-    empty list and Get with NOT_FOUND.
+    empty list, Get with NOT_FOUND, and Watch with SYNCED only.
     """
 
     def List(self, request, context):
@@ -197,6 +202,16 @@ class CatalogServicer:
 
     def Get(self, request, context):
         """One live contract, matched by type and versions; NOT_FOUND when no instance serves it.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def Watch(self, request, context):
+        """The live catalogue, then every change: first one ADDED per live contract and per live event
+        contract, then SYNCED, then one message per change. A watcher more than 1024 changes behind is
+        closed with RESOURCE_EXHAUSTED and should watch again. A hub with the catalogue off sends SYNCED
+        and nothing else. Same authentication as List.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -215,6 +230,11 @@ def add_CatalogServicer_to_server(servicer, server):
                     request_deserializer=snodra_dot___hubpb_dot_hub__pb2.GetCatalogRequest.FromString,
                     response_serializer=snodra_dot___hubpb_dot_hub__pb2.CatalogEntry.SerializeToString,
             ),
+            'Watch': grpc.unary_stream_rpc_method_handler(
+                    servicer.Watch,
+                    request_deserializer=snodra_dot___hubpb_dot_hub__pb2.WatchCatalogRequest.FromString,
+                    response_serializer=snodra_dot___hubpb_dot_hub__pb2.CatalogChange.SerializeToString,
+            ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
             'snodra.hub.v1.Catalog', rpc_method_handlers)
@@ -232,7 +252,7 @@ class Catalog:
     Callers authenticate like a hub client: when the hub enforces authentication, a call without a
     valid credential fails with UNAUTHENTICATED. The schemas it returns are canonical: object keys
     sorted, no insignificant whitespace. A hub whose catalogue is switched off answers List with an
-    empty list and Get with NOT_FOUND.
+    empty list, Get with NOT_FOUND, and Watch with SYNCED only.
     """
 
     @staticmethod
@@ -279,6 +299,33 @@ class Catalog:
             '/snodra.hub.v1.Catalog/Get',
             snodra_dot___hubpb_dot_hub__pb2.GetCatalogRequest.SerializeToString,
             snodra_dot___hubpb_dot_hub__pb2.CatalogEntry.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def Watch(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_stream(
+            request,
+            target,
+            '/snodra.hub.v1.Catalog/Watch',
+            snodra_dot___hubpb_dot_hub__pb2.WatchCatalogRequest.SerializeToString,
+            snodra_dot___hubpb_dot_hub__pb2.CatalogChange.FromString,
             options,
             channel_credentials,
             insecure,

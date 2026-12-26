@@ -112,6 +112,24 @@ async def _readme_event(
     # snippet:event end
 
 
+def _readme_notices(settings: snodra.Settings) -> snodra.App:
+    """The README's hub-notice block, kept where the README test can find it (not run by the example)."""
+
+    # snippet:notices begin
+    # fmt: off
+    def on_notice(n: snodra.Notice) -> None:
+        if n.kind is snodra.NoticeKind.DEPRECATED:
+            print(f"{n.type} v{n.payload_version} is deprecated: {n.message}")
+            if n.retire_at is not None:  # None: no retirement date
+                print(f"it retires at {n.retire_at.isoformat()}")
+
+
+    app = snodra.App(settings, on_notice=on_notice)
+    # fmt: on
+    # snippet:notices end
+    return app
+
+
 async def run(settings: snodra.Settings | None = None) -> None:
     app = build(settings)
     await app.run()

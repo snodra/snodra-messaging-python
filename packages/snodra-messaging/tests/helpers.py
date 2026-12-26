@@ -22,7 +22,7 @@ import pytest
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from fakehub import FakeHub, FakeStream, ack
-from snodra import App, Codec, Settings, Telemetry, message_type
+from snodra import App, Codec, Notice, Settings, Telemetry, message_type
 from snodra._hubpb import hub_pb2
 from snodra._processors import Processors
 from snodra._timings import DEFAULT_TIMINGS, Timings
@@ -55,6 +55,7 @@ def new_app(
     event_store: Any = None,
     codec: Codec | None = None,
     telemetry: Telemetry | None = None,
+    on_notice: Callable[[Notice], None] | None = None,
     _timings: Timings | None = None,
     _clock: Callable[[], int] | None = None,
     **settings: Any,
@@ -75,6 +76,7 @@ def new_app(
         event_store=event_store,
         codec=codec,
         telemetry=telemetry,
+        on_notice=on_notice,
         _timings=SCALED if _timings is None else _timings,
         _clock=_clock,
     )
@@ -89,6 +91,7 @@ async def start_app(
     store: Any = None,
     event_store: Any = None,
     telemetry: Telemetry | None = None,
+    on_notice: Callable[[Notice], None] | None = None,
     _timings: Timings | None = None,
     _clock: Callable[[], int] | None = None,
     **settings: Any,
@@ -99,6 +102,7 @@ async def start_app(
         store=store,
         event_store=event_store,
         telemetry=telemetry,
+        on_notice=on_notice,
         _timings=_timings,
         _clock=_clock,
         **settings,

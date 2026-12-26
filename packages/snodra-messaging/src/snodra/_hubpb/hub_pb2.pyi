@@ -60,6 +60,26 @@ class ErrorCode(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     PERMISSION_DENIED: _ClassVar[ErrorCode]
     RESOURCE_EXHAUSTED: _ClassVar[ErrorCode]
     CANCELLED: _ClassVar[ErrorCode]
+
+class CatalogChangeOp(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    CATALOG_CHANGE_OP_UNSPECIFIED: _ClassVar[CatalogChangeOp]
+    CATALOG_CHANGE_OP_ADDED: _ClassVar[CatalogChangeOp]
+    CATALOG_CHANGE_OP_REMOVED: _ClassVar[CatalogChangeOp]
+    CATALOG_CHANGE_OP_CHANGED: _ClassVar[CatalogChangeOp]
+    CATALOG_CHANGE_OP_SYNCED: _ClassVar[CatalogChangeOp]
+
+class ContractLifecycle(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    CONTRACT_LIFECYCLE_ACTIVE: _ClassVar[ContractLifecycle]
+    CONTRACT_LIFECYCLE_DEPRECATED: _ClassVar[ContractLifecycle]
+    CONTRACT_LIFECYCLE_RETIRED: _ClassVar[ContractLifecycle]
+
+class NoticeKind(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    NOTICE_KIND_UNSPECIFIED: _ClassVar[NoticeKind]
+    NOTICE_KIND_DEPRECATED: _ClassVar[NoticeKind]
+    NOTICE_KIND_INCOMPATIBLE: _ClassVar[NoticeKind]
 CONTRACT_KIND_UNSPECIFIED: ContractKind
 CONTRACT_KIND_COMMAND: ContractKind
 CONTRACT_KIND_QUERY: ContractKind
@@ -96,6 +116,17 @@ INVALID_REQUEST: ErrorCode
 PERMISSION_DENIED: ErrorCode
 RESOURCE_EXHAUSTED: ErrorCode
 CANCELLED: ErrorCode
+CATALOG_CHANGE_OP_UNSPECIFIED: CatalogChangeOp
+CATALOG_CHANGE_OP_ADDED: CatalogChangeOp
+CATALOG_CHANGE_OP_REMOVED: CatalogChangeOp
+CATALOG_CHANGE_OP_CHANGED: CatalogChangeOp
+CATALOG_CHANGE_OP_SYNCED: CatalogChangeOp
+CONTRACT_LIFECYCLE_ACTIVE: ContractLifecycle
+CONTRACT_LIFECYCLE_DEPRECATED: ContractLifecycle
+CONTRACT_LIFECYCLE_RETIRED: ContractLifecycle
+NOTICE_KIND_UNSPECIFIED: NoticeKind
+NOTICE_KIND_DEPRECATED: NoticeKind
+NOTICE_KIND_INCOMPATIBLE: NoticeKind
 
 class ClientMessage(_message.Message):
     __slots__ = ("register", "request", "reply", "heartbeat", "permits", "part", "end", "flow", "cancel", "status", "credentials", "control_reply")
@@ -126,7 +157,7 @@ class ClientMessage(_message.Message):
     def __init__(self, register: _Optional[_Union[Register, _Mapping]] = ..., request: _Optional[_Union[Request, _Mapping]] = ..., reply: _Optional[_Union[Reply, _Mapping]] = ..., heartbeat: _Optional[_Union[Heartbeat, _Mapping]] = ..., permits: _Optional[_Union[Permits, _Mapping]] = ..., part: _Optional[_Union[ReplyPart, _Mapping]] = ..., end: _Optional[_Union[ReplyEnd, _Mapping]] = ..., flow: _Optional[_Union[Flow, _Mapping]] = ..., cancel: _Optional[_Union[Cancel, _Mapping]] = ..., status: _Optional[_Union[InstanceStatus, _Mapping]] = ..., credentials: _Optional[_Union[Credentials, _Mapping]] = ..., control_reply: _Optional[_Union[ControlReply, _Mapping]] = ...) -> None: ...
 
 class ServerMessage(_message.Message):
-    __slots__ = ("request", "reply", "error", "heartbeat", "register_ack", "part", "end", "flow", "cancel", "control")
+    __slots__ = ("request", "reply", "error", "heartbeat", "register_ack", "part", "end", "flow", "cancel", "control", "notice")
     REQUEST_FIELD_NUMBER: _ClassVar[int]
     REPLY_FIELD_NUMBER: _ClassVar[int]
     ERROR_FIELD_NUMBER: _ClassVar[int]
@@ -137,6 +168,7 @@ class ServerMessage(_message.Message):
     FLOW_FIELD_NUMBER: _ClassVar[int]
     CANCEL_FIELD_NUMBER: _ClassVar[int]
     CONTROL_FIELD_NUMBER: _ClassVar[int]
+    NOTICE_FIELD_NUMBER: _ClassVar[int]
     request: Request
     reply: Reply
     error: Error
@@ -147,7 +179,8 @@ class ServerMessage(_message.Message):
     flow: Flow
     cancel: Cancel
     control: ControlRequest
-    def __init__(self, request: _Optional[_Union[Request, _Mapping]] = ..., reply: _Optional[_Union[Reply, _Mapping]] = ..., error: _Optional[_Union[Error, _Mapping]] = ..., heartbeat: _Optional[_Union[Heartbeat, _Mapping]] = ..., register_ack: _Optional[_Union[RegisterAck, _Mapping]] = ..., part: _Optional[_Union[ReplyPart, _Mapping]] = ..., end: _Optional[_Union[ReplyEnd, _Mapping]] = ..., flow: _Optional[_Union[Flow, _Mapping]] = ..., cancel: _Optional[_Union[Cancel, _Mapping]] = ..., control: _Optional[_Union[ControlRequest, _Mapping]] = ...) -> None: ...
+    notice: Notice
+    def __init__(self, request: _Optional[_Union[Request, _Mapping]] = ..., reply: _Optional[_Union[Reply, _Mapping]] = ..., error: _Optional[_Union[Error, _Mapping]] = ..., heartbeat: _Optional[_Union[Heartbeat, _Mapping]] = ..., register_ack: _Optional[_Union[RegisterAck, _Mapping]] = ..., part: _Optional[_Union[ReplyPart, _Mapping]] = ..., end: _Optional[_Union[ReplyEnd, _Mapping]] = ..., flow: _Optional[_Union[Flow, _Mapping]] = ..., cancel: _Optional[_Union[Cancel, _Mapping]] = ..., control: _Optional[_Union[ControlRequest, _Mapping]] = ..., notice: _Optional[_Union[Notice, _Mapping]] = ...) -> None: ...
 
 class Register(_message.Message):
     __slots__ = ("service_name", "instance_id", "command_types", "query_types", "credentials", "initial_permits", "load_factor", "tags", "client_version", "shared_query_types", "subscription_query_types", "contracts", "event_contracts")
@@ -759,7 +792,7 @@ class TopologyTotals(_message.Message):
     def __init__(self, services: _Optional[int] = ..., instances: _Optional[int] = ..., command_types: _Optional[int] = ..., query_types: _Optional[int] = ..., in_flight: _Optional[int] = ..., queued: _Optional[int] = ...) -> None: ...
 
 class CatalogEntry(_message.Message):
-    __slots__ = ("type", "kind", "payload_version", "response_version", "payload_schema", "response_schema", "services", "instances")
+    __slots__ = ("type", "kind", "payload_version", "response_version", "payload_schema", "response_schema", "services", "instances", "requests_routed", "last_routed_at_ms", "lifecycle", "deprecation_message", "retire_at_ms")
     TYPE_FIELD_NUMBER: _ClassVar[int]
     KIND_FIELD_NUMBER: _ClassVar[int]
     PAYLOAD_VERSION_FIELD_NUMBER: _ClassVar[int]
@@ -768,6 +801,11 @@ class CatalogEntry(_message.Message):
     RESPONSE_SCHEMA_FIELD_NUMBER: _ClassVar[int]
     SERVICES_FIELD_NUMBER: _ClassVar[int]
     INSTANCES_FIELD_NUMBER: _ClassVar[int]
+    REQUESTS_ROUTED_FIELD_NUMBER: _ClassVar[int]
+    LAST_ROUTED_AT_MS_FIELD_NUMBER: _ClassVar[int]
+    LIFECYCLE_FIELD_NUMBER: _ClassVar[int]
+    DEPRECATION_MESSAGE_FIELD_NUMBER: _ClassVar[int]
+    RETIRE_AT_MS_FIELD_NUMBER: _ClassVar[int]
     type: str
     kind: ContractKind
     payload_version: int
@@ -776,7 +814,12 @@ class CatalogEntry(_message.Message):
     response_schema: bytes
     services: _containers.RepeatedScalarFieldContainer[str]
     instances: _containers.RepeatedScalarFieldContainer[str]
-    def __init__(self, type: _Optional[str] = ..., kind: _Optional[_Union[ContractKind, str]] = ..., payload_version: _Optional[int] = ..., response_version: _Optional[int] = ..., payload_schema: _Optional[bytes] = ..., response_schema: _Optional[bytes] = ..., services: _Optional[_Iterable[str]] = ..., instances: _Optional[_Iterable[str]] = ...) -> None: ...
+    requests_routed: int
+    last_routed_at_ms: int
+    lifecycle: ContractLifecycle
+    deprecation_message: str
+    retire_at_ms: int
+    def __init__(self, type: _Optional[str] = ..., kind: _Optional[_Union[ContractKind, str]] = ..., payload_version: _Optional[int] = ..., response_version: _Optional[int] = ..., payload_schema: _Optional[bytes] = ..., response_schema: _Optional[bytes] = ..., services: _Optional[_Iterable[str]] = ..., instances: _Optional[_Iterable[str]] = ..., requests_routed: _Optional[int] = ..., last_routed_at_ms: _Optional[int] = ..., lifecycle: _Optional[_Union[ContractLifecycle, str]] = ..., deprecation_message: _Optional[str] = ..., retire_at_ms: _Optional[int] = ...) -> None: ...
 
 class ListCatalogRequest(_message.Message):
     __slots__ = ()
@@ -797,3 +840,55 @@ class GetCatalogRequest(_message.Message):
     payload_version: int
     response_version: int
     def __init__(self, type: _Optional[str] = ..., payload_version: _Optional[int] = ..., response_version: _Optional[int] = ...) -> None: ...
+
+class WatchCatalogRequest(_message.Message):
+    __slots__ = ()
+    def __init__(self) -> None: ...
+
+class CatalogChange(_message.Message):
+    __slots__ = ("op", "entry", "event")
+    OP_FIELD_NUMBER: _ClassVar[int]
+    ENTRY_FIELD_NUMBER: _ClassVar[int]
+    EVENT_FIELD_NUMBER: _ClassVar[int]
+    op: CatalogChangeOp
+    entry: CatalogEntry
+    event: EventCatalogEntry
+    def __init__(self, op: _Optional[_Union[CatalogChangeOp, str]] = ..., entry: _Optional[_Union[CatalogEntry, _Mapping]] = ..., event: _Optional[_Union[EventCatalogEntry, _Mapping]] = ...) -> None: ...
+
+class EventCatalogEntry(_message.Message):
+    __slots__ = ("type", "payload_version", "payload_schema", "services", "instances", "lifecycle", "deprecation_message", "retire_at_ms")
+    TYPE_FIELD_NUMBER: _ClassVar[int]
+    PAYLOAD_VERSION_FIELD_NUMBER: _ClassVar[int]
+    PAYLOAD_SCHEMA_FIELD_NUMBER: _ClassVar[int]
+    SERVICES_FIELD_NUMBER: _ClassVar[int]
+    INSTANCES_FIELD_NUMBER: _ClassVar[int]
+    LIFECYCLE_FIELD_NUMBER: _ClassVar[int]
+    DEPRECATION_MESSAGE_FIELD_NUMBER: _ClassVar[int]
+    RETIRE_AT_MS_FIELD_NUMBER: _ClassVar[int]
+    type: str
+    payload_version: int
+    payload_schema: bytes
+    services: _containers.RepeatedScalarFieldContainer[str]
+    instances: _containers.RepeatedScalarFieldContainer[str]
+    lifecycle: ContractLifecycle
+    deprecation_message: str
+    retire_at_ms: int
+    def __init__(self, type: _Optional[str] = ..., payload_version: _Optional[int] = ..., payload_schema: _Optional[bytes] = ..., services: _Optional[_Iterable[str]] = ..., instances: _Optional[_Iterable[str]] = ..., lifecycle: _Optional[_Union[ContractLifecycle, str]] = ..., deprecation_message: _Optional[str] = ..., retire_at_ms: _Optional[int] = ...) -> None: ...
+
+class Notice(_message.Message):
+    __slots__ = ("kind", "type", "payload_version", "response_version", "event", "message", "retire_at_ms")
+    KIND_FIELD_NUMBER: _ClassVar[int]
+    TYPE_FIELD_NUMBER: _ClassVar[int]
+    PAYLOAD_VERSION_FIELD_NUMBER: _ClassVar[int]
+    RESPONSE_VERSION_FIELD_NUMBER: _ClassVar[int]
+    EVENT_FIELD_NUMBER: _ClassVar[int]
+    MESSAGE_FIELD_NUMBER: _ClassVar[int]
+    RETIRE_AT_MS_FIELD_NUMBER: _ClassVar[int]
+    kind: NoticeKind
+    type: str
+    payload_version: int
+    response_version: int
+    event: bool
+    message: str
+    retire_at_ms: int
+    def __init__(self, kind: _Optional[_Union[NoticeKind, str]] = ..., type: _Optional[str] = ..., payload_version: _Optional[int] = ..., response_version: _Optional[int] = ..., event: _Optional[bool] = ..., message: _Optional[str] = ..., retire_at_ms: _Optional[int] = ...) -> None: ...

@@ -112,8 +112,8 @@ class Handling:
 
 
 class Telemetry(Protocol):
-    """Where the library reports request timings, token fetches, certificate rotations, credentials refreshes,
-    gauges and request handling."""
+    """Where the library reports request timings, token fetches, certificate rotations, credentials refreshes, hub
+    notices, gauges and request handling."""
 
     def request_done(self, kind: str, type_: str, outcome: str, seconds: float) -> None:
         """One call: from the call to its result with every retry included.
@@ -130,6 +130,11 @@ class Telemetry(Protocol):
 
     def credentials_refresh_sent(self) -> None:
         """A credentials refresh frame written to a hub stream."""
+
+    def notice_received(self, kind: str, type_: str) -> None:
+        """A hub sent a notice about a contract this instance uses (``ServerMessage.notice``): ``kind`` is
+        ``deprecated``, ``incompatible``, or ``unknown`` for a kind a later hub added; ``type_`` is the contract's
+        message type. Every notice is reported, also the ones the log line skips."""
 
     def observe_gauges(self, read: Callable[[], Gauges]) -> None:
         """Called once by :meth:`snodra.App.start`, under no library lock. read returns the current gauges."""
@@ -208,6 +213,9 @@ class NoTelemetry:
     def credentials_refresh_sent(self) -> None:
         pass
 
+    def notice_received(self, kind: str, type_: str) -> None:
+        pass
+
     def observe_gauges(self, read: Callable[[], Gauges]) -> None:
         pass
 
@@ -273,6 +281,7 @@ class _GuardedTelemetry:
         self._token_fetched: Callable[[str], None] = self._hook("token_fetched", _ignore)
         self._certificate_rotated: Callable[[], None] = self._hook("certificate_rotated", _ignore)
         self._credentials_refresh_sent: Callable[[], None] = self._hook("credentials_refresh_sent", _ignore)
+        self._notice_received: Callable[[str, str], None] = self._hook("notice_received", _ignore)
         self._observe_gauges: Callable[[Callable[[], Gauges]], None] = self._hook("observe_gauges", _ignore)
         self._inject: Callable[[dict[str, str]], None] = self._hook("inject", _ignore)
         self._handling: Callable[[Handling], AbstractContextManager[None]] = self._hook("handling", _no_handling)
@@ -321,6 +330,12 @@ class _GuardedTelemetry:
             self._credentials_refresh_sent()
         except Exception:
             _log.warning("telemetry.credentials_refresh_sent failed", exc_info=True)
+
+    def notice_received(self, kind: str, type_: str) -> None:
+        try:
+            self._notice_received(kind, type_)
+        except Exception:
+            _log.warning("telemetry.notice_received failed", exc_info=True)
 
     def observe_gauges(self, read: Callable[[], Gauges]) -> None:
         def safe_read() -> Gauges:

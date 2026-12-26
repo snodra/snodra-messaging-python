@@ -85,8 +85,8 @@ retries and timeouts.
   database: it publishes events into the service, reads what it published and what its processors parked, and waits for
   processed-event markers. `snodra.testing.InProcessHub` serves a hub of its own on a free loopback port, for a test
   of two or more services together over their real gRPC streams: commands, point and scatter-gather queries, streams
-  and subscriptions route between the apps, `registered()` lists the connected instances, and `control()` sends a
-  processor control to one of them. It routes by the exact message contract (the type and both version headers) and
+  and subscriptions route between the apps, `registered()` lists the connected instances, `control()` sends a
+  processor control to one of them and `notify()` a hub notice. It routes by the exact message contract (the type and both version headers) and
   refuses a type another service owns. It is a test helper, not the server: no permit queue, routing-key affinity,
   heartbeat eviction, stream or subscription duration, byte caps, access control or topology discovery, and no
   `without_catalogue` mode (the catalogue is always on, so a contract-less `Register` needs the scripted hub of the
@@ -129,8 +129,11 @@ retries and timeouts.
   certificate (rolled over to a renewed pair); the caller's token verified against the issuer's keys, and guards on
   handlers (`authenticated()`, `role()`, `caller_matches()`), or `message_matches()` for a rule that reads the decoded
   message too.
+- **Hub notices**: a hub with the `snodra-catalog` add-on tells an instance when a contract it uses is deprecated or
+  breaks its type's compatibility policy; the library logs each one at WARN, counts it, and hands it to
+  `App(on_notice=...)` ([Hub notices](#hub-notices)).
 - **Telemetry** behind an interface, with an OpenTelemetry implementation in the separate `snodra-messaging-observability` package:
-  the hub client's calls, connections and credentials; every outbox send attempt and the outbox's backlog; each
+  the hub client's calls, connections, credentials and the hubs' notices; every outbox send attempt and the outbox's backlog; each
   consumed record's final outcome per processor and its handlers' time; each processor's state, lag per segment and
   dead letters; sagas started and ended, each saga event's outcome, live sagas, pending saga dispatch entries, fired
   and overdue deadlines, saga command failures nothing handled, and each idempotent external call's outcome. Every
@@ -239,9 +242,37 @@ A service's own admin endpoints work the dead letters and the pause from code, a
 and `await app.processor_control.pause("orders")` pauses the processor on every instance. They also work the parked
 saga events, which the dashboard does not: `await app.saga_failures.retry(failure_id)` applies a parked saga event once.
 
+### Hub notices
+
+A hub with the `snodra-catalog` add-on tells an instance when a contract it sends, serves or consumes is deprecated or
+breaks its type's compatibility policy (`ServerMessage.notice`). The library logs each one at WARN, once per (kind, type,
+payload version, response version, event) per stream session, naming the hub, the contract and the hub's message; counts
+it with `Telemetry.notice_received(kind, type_)`, which `snodra-messaging-observability` exports as
+`snodra.hub.client.notices{kind,type}` (`kind` = `deprecated`, `incompatible`, or `unknown` for a kind a later hub
+added); and hands it, as a `snodra.Notice`, to the app's `on_notice` callback:
+
+```python
+def on_notice(n: snodra.Notice) -> None:
+    if n.kind is snodra.NoticeKind.DEPRECATED:
+        print(f"{n.type} v{n.payload_version} is deprecated: {n.message}")
+        if n.retire_at is not None:  # None: no retirement date
+            print(f"it retires at {n.retire_at.isoformat()}")
+
+
+app = snodra.App(settings, on_notice=on_notice)
+```
+
+The callback is a plain function. It runs on a thread of the library, one notice at a time in arrival order, never on
+the event loop or the stream's read path; one that raises is logged with its traceback and the stream goes on.
+`app.shutdown()` waits at most 1 s for the notices still queued, then drops them. A notice never stops the instance: it
+keeps working. `snodra.testing.InProcessHub.notify` sends one in a test. A `Telemetry` of your own that subclasses
+`NoTelemetry` counts nothing until it implements `notice_received`; one that does not gets one warning for the missing
+hook.
+
 ## Documentation
 
-The hub must be Snodra Server 0.8 or later: the library speaks its `hub.proto` (CI tests against 0.8.0), and a 0.7 hub
+The hub must be Snodra Server 0.8 or later: the library speaks the `hub.proto` of 0.10.0 (CI tests against 0.10.0),
+whose additions since 0.8 an older hub never sends, and a 0.7 hub
 reports a dead-letter retry the library answers `Skipped` as a failure. The hub's schema catalogue is on by default and
 refuses a `Register` without contracts (this library declares them). Python generates its own schemas and the
 generators of the libraries differ, so a service in another language that serves the same type must declare the same

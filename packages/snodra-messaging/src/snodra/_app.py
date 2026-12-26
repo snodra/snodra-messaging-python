@@ -39,6 +39,7 @@ from snodra._ingress import ExternalEventIngress, IngressResult, check_source
 from snodra._jwt import JwksVerifier
 from snodra._local import LocalCalls
 from snodra._local_dispatch import LocalEventDispatcher
+from snodra._notice import NOTICE_DRAIN_TIMEOUT, Notice, NoticeLane, check_callback
 from snodra._outbox import OutboxRelay, OutboxSettings
 from snodra._pool import Pool
 from snodra._processors import Processors
@@ -80,6 +81,14 @@ class App:
     down"). ``run`` does both around the process's life, and ``async with app:`` around a block. ``codec`` reads and
     writes the payloads (:class:`JsonCodec` by default).
 
+    ``on_notice`` hears every :class:`Notice` a hub sends about a contract this instance uses (one with the
+    snodra-catalog add-on, when such a contract is deprecated or breaks its type's compatibility policy). Each notice is
+    also logged at WARN (once per kind and contract per hub stream) and counted (``Telemetry.notice_received``), with or
+    without a callback. The callback is a plain function; it runs on a thread of the library, one notice at a time in
+    arrival order, never on the event loop: one that blocks holds up only the notices behind it, and one that raises is
+    logged and the next notice is delivered as usual. ``shutdown`` waits at most 1 s for the notices still queued, then
+    drops them. A notice never stops the instance.
+
     Building it checks the credential files of the settings (a token file, a client secret file, the CA files, the
     client certificate pair): one that cannot be used is a :class:`ConfigurationError`.
     """
@@ -92,9 +101,13 @@ class App:
         event_store: EventStore | None = None,
         codec: Codec | None = None,
         telemetry: Telemetry | None = None,
+        on_notice: Callable[[Notice], None] | None = None,
         _timings: Timings | None = None,
         _clock: Callable[[], int] | None = None,
     ) -> None:
+        if on_notice is not None:
+            check_callback(on_notice)
+        self._notices = NoticeLane(on_notice)
         self._settings = settings
         self._store = store
         _check_store_retentions(store, settings)
@@ -202,6 +215,7 @@ class App:
             on_cert_presented=self._cert_presented,
             on_control=self._control.handle,
             processors=self._processor_statuses,
+            on_notice=self._notices.received,
         )
         self._sender.pool = self._pool
         self._sender.local = LocalCalls(self._registry, self._dispatcher, self._codec, settings)
@@ -1327,13 +1341,21 @@ class App:
                 log.debug("A connection crashed (logged when it happened); not raised over what propagates")
             finally:
                 try:
-                    await self._identity.close()  # a JWKS fetch still running ends here
+                    # The streams are gone: no notice comes any more.
+                    await self._notices.close(NOTICE_DRAIN_TIMEOUT)
                 finally:
-                    try:
-                        if self._credentials is not None:
-                            await self._credentials.close()  # and a token fetch or renewal
-                    finally:
-                        self._down.set()
+                    await self._close_identity()
+
+    async def _close_identity(self) -> None:
+        """The JWKS fetch and the token work, then the shutdown is over."""
+        try:
+            await self._identity.close()  # a JWKS fetch still running ends here
+        finally:
+            try:
+                if self._credentials is not None:
+                    await self._credentials.close()  # and a token fetch or renewal
+            finally:
+                self._down.set()
 
     async def __aenter__(self) -> App:
         await self.start()

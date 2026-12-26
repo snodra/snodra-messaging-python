@@ -27,6 +27,7 @@ from snodra._backoff import jitter, next_wait
 from snodra._credentials import HubCredentials, NoToken
 from snodra._durations import duration_text, duration_text_ms
 from snodra._hubpb import hub_pb2, hub_pb2_grpc
+from snodra._notice import Notice, log_line, notice_key, notice_of
 from snodra._permits import PermitLedger
 from snodra._targets import hub_id_of
 from snodra._timings import DEFAULT_TIMINGS, Timings
@@ -190,6 +191,8 @@ class _Stream:
         self._room: list[asyncio.Future[None]] = []
         self._last_beat_ms = 0
         self._probes: list[tuple[int, asyncio.Future[None]]] = []
+        self.notices_logged: set[tuple[object, ...]] = set()
+        """The notices logged on this stream: (kind, type, payload version, response version, event)."""
 
     def put(self, m: hub_pb2.ClientMessage) -> bool:
         """Queues m for the writer; False when the stream takes nothing more."""
@@ -399,6 +402,7 @@ class HubConnection:
         telemetry: Telemetry | None = None,
         on_cert_presented: Callable[[str], None] | None = None,
         on_credentials_sent: Callable[[], None] | None = None,
+        on_notice: Callable[[Notice], None] | None = None,
     ) -> None:
         self.address = address
         self._register = register
@@ -422,6 +426,7 @@ class HubConnection:
         self._on_answer = on_answer
         self._on_control = on_control
         self._on_lost = on_lost
+        self._on_notice = on_notice
         self._gate: asyncio.Event | None = None  # the writer waits on it before writing a frame (a test hook)
         self._options = [
             ("grpc.keepalive_time_ms", round(timings.keepalive_time * 1000)),
@@ -949,6 +954,8 @@ class HubConnection:
                         self._hand_over(self._on_answer, stream, m)
                     case "control" if self._on_control is not None:
                         self._hand_over(self._on_control, stream, m.control)
+                    case "notice":  # also before the ack
+                        self._notice(stream, m.notice)
         except grpc.aio.AioRpcError as e:
             return stream.status or _End(e.code(), e.details() or "")
 
@@ -971,6 +978,24 @@ class HubConnection:
         except Exception:
             return
         stream.status = _End(code, details or "the hub closed the stream")
+
+    def _notice(self, stream: _Stream, frame: hub_pb2.Notice) -> None:
+        """A ``Notice``, on the read loop: logged at WARN once per (kind, type, payload version, response version,
+        event) on this stream (a new stream logs it again), counted, and handed to ``on_notice``, which only queues it.
+        The hub is the ack's id, the address before the ack."""
+        hub_id = self.address if stream.ack is None else hub_id_of(stream.ack.hub_id, self.address)
+        notice = notice_of(frame, hub_id)
+        key = notice_key(notice)
+        if key not in stream.notices_logged:
+            stream.notices_logged.add(key)
+            log.warning("%s", log_line(notice))
+        if self._telemetry is not None:
+            self._telemetry.notice_received(notice.kind.value, notice.type)
+        if self._on_notice is not None:
+            try:
+                self._on_notice(notice)
+            except Exception:
+                log.exception("Hub stream to %s: a notice could not be queued; dropped", self.address)
 
     def _hand_over(self, to: Callable[[_Stream, Any], None], stream: _Stream, frame: Any) -> None:
         """A frame for the dispatcher; a failure there is logged, never the end of the read loop."""

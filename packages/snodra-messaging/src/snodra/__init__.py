@@ -90,6 +90,7 @@ from snodra._gather import Gathered, GatherStream, Part
 from snodra._identity import Caller, Guard, authenticated, caller_matches, message_matches, role
 from snodra._ingress import INGRESS_MARKER_PREFIX, IngressResult
 from snodra._messages import message_type
+from snodra._notice import Notice, NoticeKind
 from snodra._reset import ResetContext
 from snodra._retry import RetryPolicy
 from snodra._saga import (
@@ -257,6 +258,8 @@ __all__ = [
     "NoTelemetry",
     "NotOwner",
     "NotRunHere",
+    "Notice",
+    "NoticeKind",
     "OutboxEntry",
     "OutboxStore",
     "OutcomeUnknown",

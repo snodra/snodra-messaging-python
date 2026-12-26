@@ -7,7 +7,7 @@
 # service, run with the workspace's Python), fetches the runner (snodra-conformance
 # $runner_version) into bin/ unless SNODRA_CONFORMANCE_BIN names one (the download is checked
 # against the sha256 pinned in scripts/conformance-runner.sha256), starts
-# snodra/snodra-server:${SNODRA_SERVER_VERSION} (default 0.8.0) on 127.0.0.1:7000 (and
+# snodra/snodra-server:${SNODRA_SERVER_VERSION} (default 0.10.0) on 127.0.0.1:7000 (and
 # 127.0.0.1:7100 with --hubs 2), runs the runner with the remaining arguments (for example
 # --only L1-REGISTER-FIRST) and removes the hubs on exit.
 #
@@ -23,7 +23,7 @@
 set -euo pipefail
 
 runner_version=v0.6.0
-server_image="snodra/snodra-server:${SNODRA_SERVER_VERSION:-0.8.0}"
+server_image="snodra/snodra-server:${SNODRA_SERVER_VERSION:-0.10.0}"
 base_port="${SNODRA_HUB_PORT:-7000}"
 port_error="SNODRA_HUB_PORT must be a port number from 1 to 65435, got '$base_port'"
 if ! [[ "$base_port" =~ ^0*[0-9]{1,5}$ ]]; then

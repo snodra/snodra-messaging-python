@@ -964,6 +964,7 @@ async def test_a_telemetry_without_the_event_hooks_is_warned_about_once(
         f"the telemetry OldShapeTelemetry has no {hook}: it is not called"
         for hook in sorted(
             (
+                "notice_received",
                 "event_consumed",
                 "event_handled",
                 "outbox_published",

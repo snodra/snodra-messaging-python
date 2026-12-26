@@ -39,12 +39,14 @@ from conformance_service.messages import (
     WatchInitial,
     WatchUpdate,
 )
+from conformance_service.notices import Notices
 from conformance_service.send import Sends
 
 
-def register_handlers(app: App, settings: Settings) -> Sends:
+def register_handlers(app: App, settings: Settings, notices: Notices | None = None) -> Sends:
     """Registers every type of the contract the service handles so far; the asynchronous sends, to close at
-    shutdown."""
+    shutdown. notices holds what the app hands its ``on_notice`` callback (``Notices.keep``), for ``conformance.View``;
+    without it the view lists none."""
     instance = settings.instance_id
     sends = Sends(app)
 
@@ -137,6 +139,7 @@ def register_handlers(app: App, settings: Settings) -> Sends:
             last_rejection=None if rejection is None else f"{rejection.code}: {rejection.message}",
             subscriptions_served=app.subscriptions_served,
             retry=settings.retry is not None,
+            notices=[] if notices is None else notices.view(),
         )
 
     @app.command_handler

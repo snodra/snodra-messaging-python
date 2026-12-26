@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 import grpc
@@ -26,7 +27,17 @@ from helpers import (
     eventually,
     new_app,
 )
-from snodra import App, ErrorCode, HubError, MemoryEventStore, MemoryStore, current_message, message_type
+from snodra import (
+    App,
+    ErrorCode,
+    HubError,
+    MemoryEventStore,
+    MemoryStore,
+    Notice,
+    NoticeKind,
+    current_message,
+    message_type,
+)
 from snodra._hubpb import hub_pb2
 from snodra._versions import PAYLOAD_HEADER, RESPONSE_HEADER
 from snodra.testing import ControlRequest, InProcessHub
@@ -550,3 +561,22 @@ async def test_a_sender_that_leaves_ends_its_stream_and_the_handler_stops() -> N
                 assert await anext(items_.__aiter__()) == Placed("a", 0)
             async with asyncio.timeout(5):
                 await stopped.wait()  # the hub cancelled the handler with its sender
+
+
+async def test_notify_sends_a_notice_to_an_instance() -> None:
+    heard: list[Notice] = []
+    async with InProcessHub() as hub:
+        app = new_app([], hub_address=(hub.address,), service_name="orders", instance_id="i-1", on_notice=heard.append)
+        async with app:
+            await app.ready(5)
+            retire_at = datetime(2027, 1, 15, 8, 0, tzinfo=UTC)
+            hub.notify("i-1", Notice(NoticeKind.DEPRECATED, "orders.PlaceOrder", 1, 2, False, "use v2", retire_at, ""))
+            hub.notify("i-1", Notice(NoticeKind.UNKNOWN, "orders.Later", 1, 0, True, "new", None, "ignored"))
+            await eventually(lambda: len(heard) == 2)
+            (hub_id,) = app.hub_ids()
+            assert heard == [
+                Notice(NoticeKind.DEPRECATED, "orders.PlaceOrder", 1, 2, False, "use v2", retire_at, hub_id),
+                Notice(NoticeKind.UNKNOWN, "orders.Later", 1, 0, True, "new", None, hub_id),
+            ]
+            with pytest.raises(ConnectionError, match="not registered"):
+                hub.notify("i-2", heard[0])

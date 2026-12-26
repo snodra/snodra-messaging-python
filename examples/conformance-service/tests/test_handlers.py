@@ -12,6 +12,7 @@ import grpc
 import pytest
 from conformance_service.env import settings_from_env
 from conformance_service.handlers import register_handlers
+from conformance_service.notices import Notices
 from fakehub import FakeHub, FakeStream, ack, forward
 from helpers import SCALED, Jwks, assert_no_library_tasks
 from snodra import App, Settings
@@ -32,8 +33,9 @@ async def service(hub: FakeHub) -> AsyncIterator[App]:
     settings = Settings(
         service_name="conformance-python", instance_id="i-1", hub_address=(hub.address,), reconnect_backoff=(0.05, 0.2)
     )
-    app = App(settings, _timings=SCALED)
-    register_handlers(app, settings)
+    notices = Notices()
+    app = App(settings, _timings=SCALED, on_notice=notices.keep)
+    register_handlers(app, settings, notices)
     await app.start()
     try:
         yield app
@@ -186,6 +188,61 @@ async def test_view_reports_the_subscriptions_served(hub: FakeHub, service: App)
     assert view["subscriptionsServed"] == 2
 
 
+async def test_view_lists_notices(hub: FakeHub, service: App) -> None:
+    """View lists the hub notices received: oldest first, at most 16, kind in lower case."""
+    s = await _stream(hub)
+    view = _answer(await _ask(s, "conformance.View", {}, kind=hub_pb2.QUERY))
+    assert isinstance(view, dict)
+    assert view["notices"] == []
+    kinds = (hub_pb2.NOTICE_KIND_DEPRECATED, hub_pb2.NOTICE_KIND_INCOMPATIBLE, 9)
+    for n in range(1, 19):
+        notice = hub_pb2.Notice(
+            kind=kinds[n % 3],  # type: ignore[arg-type]
+            type=f"conformance.T{n}",
+            payload_version=n,
+            response_version=n % 2,
+            event=n % 2 == 0,
+            message=f"notice {n}",
+            retire_at_ms=n,
+        )
+        await s.send(hub_pb2.ServerMessage(notice=notice))
+    deadline = asyncio.get_running_loop().time() + 5.0
+    while True:
+        view = _answer(await _ask(s, "conformance.View", {}, kind=hub_pb2.QUERY))
+        assert isinstance(view, dict)
+        notices = view["notices"]
+        if len(notices) == 16 and notices[15]["type"] == "conformance.T18":
+            break
+        assert asyncio.get_running_loop().time() < deadline, view
+        await asyncio.sleep(0.02)
+    assert notices[:3] == [
+        {
+            "kind": "deprecated",
+            "type": "conformance.T3",
+            "payloadVersion": 3,
+            "responseVersion": 1,
+            "event": False,
+            "message": "notice 3",
+        },
+        {
+            "kind": "incompatible",
+            "type": "conformance.T4",
+            "payloadVersion": 4,
+            "responseVersion": 0,
+            "event": True,
+            "message": "notice 4",
+        },
+        {
+            "kind": "unknown",
+            "type": "conformance.T5",
+            "payloadVersion": 5,
+            "responseVersion": 1,
+            "event": False,
+            "message": "notice 5",
+        },
+    ]
+
+
 async def test_stream_answers_count_items_one_part_at_a_time(hub: FakeHub, service: App) -> None:
     s = await _stream(hub)
     request = hub_pb2.Request(
@@ -286,6 +343,7 @@ async def test_view_answers_the_instances_view(hub: FakeHub, service: App) -> No
         "lastRejection": None,
         "subscriptionsServed": 0,
         "retry": False,
+        "notices": [],
     }
     await s.close(grpc.StatusCode.ALREADY_EXISTS, "type conformance.Echo is owned by another-service")
     s = await _stream(hub, "hub-7")

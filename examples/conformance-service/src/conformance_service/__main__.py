@@ -12,6 +12,7 @@ from snodra import App
 
 from conformance_service.env import settings_from_env
 from conformance_service.handlers import register_handlers
+from conformance_service.notices import Notices
 
 SHUTDOWN_BUDGET = 4.0
 """Seconds the shutdown may take: inside the runner's 5 s after SIGTERM."""
@@ -19,8 +20,9 @@ SHUTDOWN_BUDGET = 4.0
 
 async def main() -> None:
     settings = settings_from_env(os.environ)
-    app = App(settings)
-    sends = register_handlers(app, settings)
+    notices = Notices()
+    app = App(settings, on_notice=notices.keep)
+    sends = register_handlers(app, settings, notices)
     loop = asyncio.get_running_loop()
     stop = asyncio.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):

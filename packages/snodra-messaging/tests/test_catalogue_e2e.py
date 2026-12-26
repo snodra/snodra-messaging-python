@@ -5,7 +5,7 @@ Two services of one type at ``(1,1)`` and ``(2,2)`` route exactly, ``Catalog.Lis
 schema at the same version is refused with the hub's own text, an event consumer's contract is declared and listed, and
 a request for a version nobody serves is ``NO_HANDLER`` naming the live ones.
 
-Docker is required (the hub is ``snodra/snodra-server:<SNODRA_SERVER_VERSION>``, 0.8.0 by default); a machine without
+Docker is required (the hub is ``snodra/snodra-server:<SNODRA_SERVER_VERSION>``, 0.10.0 by default); a machine without
 it skips these tests, and CI (``CI`` set) fails them instead, so the job cannot pass without running them.
 """
 
@@ -27,7 +27,7 @@ from snodra import App, ErrorCode, HubError, MemoryEventStore, MemoryStore, curr
 from snodra._hubpb import hub_pb2, hub_pb2_grpc
 from snodra._schema import canonical, schema_of
 
-HUB_IMAGE = f"snodra/snodra-server:{os.environ.get('SNODRA_SERVER_VERSION') or '0.8.0'}"
+HUB_IMAGE = f"snodra/snodra-server:{os.environ.get('SNODRA_SERVER_VERSION') or '0.10.0'}"
 GRPC_PORT = 7000
 HTTP_PORT = 7001
 SERVICE = "cat-orders"

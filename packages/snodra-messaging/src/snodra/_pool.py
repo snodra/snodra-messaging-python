@@ -27,6 +27,7 @@ from snodra._timings import Timings
 from snodra._tls import Certificates
 
 if TYPE_CHECKING:
+    from snodra._notice import Notice
     from snodra._telemetry import Telemetry
 
 log = logging.getLogger(__name__)
@@ -70,8 +71,10 @@ class Pool:
         on_cert_presented: Callable[[str], None] | None = None,
         on_control: Callable[[hub_pb2.ControlRequest, Callable[[hub_pb2.ClientMessage], bool]], None] | None = None,
         processors: Callable[[], Sequence[hub_pb2.ProcessorStatus]] | None = None,
+        on_notice: Callable[[Notice], None] | None = None,
     ) -> None:
         self._timings = timings
+        self._on_notice = on_notice
         self._dispatcher = dispatcher
         self._credentials = credentials
         self._certificates = certificates
@@ -210,6 +213,7 @@ class Pool:
             on_cert_presented=self._on_cert_presented,
             on_control=None if self._on_control is None else self._control_frame,
             on_credentials_sent=self._credentials_sent,
+            on_notice=self._on_notice,
         )
 
     def _control_frame(self, stream: _Stream, request: hub_pb2.ControlRequest) -> None:
