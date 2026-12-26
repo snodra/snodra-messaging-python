@@ -300,24 +300,29 @@ async def test_shutdown_delivers_the_queued_notices_within_the_bound() -> None:
 async def test_shutdown_drops_the_notices_left_past_the_bound(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.DEBUG, logger="snodra._notice")
     started: list[str] = []
+    entered = threading.Event()
+    release = threading.Event()
 
-    def slow(n: Notice) -> None:
+    def stuck(n: Notice) -> None:
         started.append(n.type)
-        time.sleep(0.1)  # a callback that blocks holds up only the notices behind it (it runs in a thread)
+        entered.set()
+        release.wait(10)  # the first callback blocks until the test releases it, after close returned
 
-    lane = _notice.NoticeLane(slow)
+    lane = _notice.NoticeLane(stuck)
     for i in range(10):
         lane.received(queued(f"t.N{i}"))
-    t0 = time.monotonic()
-    await lane.close(0.25)
-    assert time.monotonic() - t0 < 0.6
-    at_return = len(started)
-    assert 1 <= at_return <= 9
-    await asyncio.sleep(0.3)
-    assert len(started) == at_return  # no callback starts after close returned
+    assert await asyncio.to_thread(entered.wait, 5)
+    try:
+        await lane.close(0.05)  # the bound runs out with the first callback still running
+        assert started == ["t.N0"]
+    finally:
+        release.set()
+    # The running callback was not interrupted; no other starts after close returned.
+    await eventually(lambda: not [t for t in threading.enumerate() if t.name == "snodra:notices"], within=5.0)
+    assert started == ["t.N0"]
     (line,) = [r for r in caplog.records if "dropped" in r.getMessage()]
     assert line.levelno == logging.DEBUG
-    assert f"{10 - at_return} hub notice(s)" in line.getMessage()
+    assert "9 hub notice(s) dropped (1 callback running" in line.getMessage()
 
 
 async def test_app_shutdown_stops_the_notice_lane(hub: FakeHub) -> None:
