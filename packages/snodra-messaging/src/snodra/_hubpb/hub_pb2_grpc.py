@@ -174,6 +174,11 @@ class CatalogStub:
                 request_serializer=snodra_dot___hubpb_dot_hub__pb2.GetCatalogRequest.SerializeToString,
                 response_deserializer=snodra_dot___hubpb_dot_hub__pb2.CatalogEntry.FromString,
                 _registered_method=True)
+        self.GetEvent = channel.unary_unary(
+                '/snodra.hub.v1.Catalog/GetEvent',
+                request_serializer=snodra_dot___hubpb_dot_hub__pb2.GetEventCatalogRequest.SerializeToString,
+                response_deserializer=snodra_dot___hubpb_dot_hub__pb2.EventCatalogEntry.FromString,
+                _registered_method=True)
         self.Watch = channel.unary_stream(
                 '/snodra.hub.v1.Catalog/Watch',
                 request_serializer=snodra_dot___hubpb_dot_hub__pb2.WatchCatalogRequest.SerializeToString,
@@ -194,7 +199,7 @@ class CatalogServicer:
     """
 
     def List(self, request, context):
-        """Every live contract, commands and queries.
+        """Every live contract, commands and queries; with include_events, the live event contracts too.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -202,6 +207,13 @@ class CatalogServicer:
 
     def Get(self, request, context):
         """One live contract, matched by type and versions; NOT_FOUND when no instance serves it.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def GetEvent(self, request, context):
+        """One live event contract, matched by type and version; NOT_FOUND when no consumer is live.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -229,6 +241,11 @@ def add_CatalogServicer_to_server(servicer, server):
                     servicer.Get,
                     request_deserializer=snodra_dot___hubpb_dot_hub__pb2.GetCatalogRequest.FromString,
                     response_serializer=snodra_dot___hubpb_dot_hub__pb2.CatalogEntry.SerializeToString,
+            ),
+            'GetEvent': grpc.unary_unary_rpc_method_handler(
+                    servicer.GetEvent,
+                    request_deserializer=snodra_dot___hubpb_dot_hub__pb2.GetEventCatalogRequest.FromString,
+                    response_serializer=snodra_dot___hubpb_dot_hub__pb2.EventCatalogEntry.SerializeToString,
             ),
             'Watch': grpc.unary_stream_rpc_method_handler(
                     servicer.Watch,
@@ -299,6 +316,33 @@ class Catalog:
             '/snodra.hub.v1.Catalog/Get',
             snodra_dot___hubpb_dot_hub__pb2.GetCatalogRequest.SerializeToString,
             snodra_dot___hubpb_dot_hub__pb2.CatalogEntry.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def GetEvent(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/snodra.hub.v1.Catalog/GetEvent',
+            snodra_dot___hubpb_dot_hub__pb2.GetEventCatalogRequest.SerializeToString,
+            snodra_dot___hubpb_dot_hub__pb2.EventCatalogEntry.FromString,
             options,
             channel_credentials,
             insecure,

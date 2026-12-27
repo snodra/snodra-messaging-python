@@ -773,7 +773,7 @@ class InstanceTopology(_message.Message):
     def __init__(self, instance_id: _Optional[str] = ..., connected_since_ms: _Optional[int] = ..., last_heartbeat_age_ms: _Optional[int] = ..., stale: _Optional[bool] = ..., in_flight_as_handler: _Optional[int] = ..., in_flight_as_sender: _Optional[int] = ..., command_types: _Optional[_Iterable[str]] = ..., query_types: _Optional[_Iterable[str]] = ..., client_version: _Optional[str] = ..., permits_available: _Optional[int] = ..., queued: _Optional[int] = ..., load_factor: _Optional[int] = ..., tags: _Optional[_Mapping[str, str]] = ..., connected_hub_ids: _Optional[_Iterable[str]] = ..., status_age_ms: _Optional[int] = ..., shared_query_types: _Optional[_Iterable[str]] = ..., processors: _Optional[_Iterable[_Union[ProcessorStatus, _Mapping]]] = ...) -> None: ...
 
 class TypeOwnership(_message.Message):
-    __slots__ = ("type", "kind", "live_instances", "orphaned", "orphaned_for_ms", "shared", "owner_services")
+    __slots__ = ("type", "kind", "live_instances", "orphaned", "orphaned_for_ms", "shared", "owner_services", "contracts")
     TYPE_FIELD_NUMBER: _ClassVar[int]
     KIND_FIELD_NUMBER: _ClassVar[int]
     LIVE_INSTANCES_FIELD_NUMBER: _ClassVar[int]
@@ -781,6 +781,7 @@ class TypeOwnership(_message.Message):
     ORPHANED_FOR_MS_FIELD_NUMBER: _ClassVar[int]
     SHARED_FIELD_NUMBER: _ClassVar[int]
     OWNER_SERVICES_FIELD_NUMBER: _ClassVar[int]
+    CONTRACTS_FIELD_NUMBER: _ClassVar[int]
     type: str
     kind: RequestKind
     live_instances: int
@@ -788,7 +789,18 @@ class TypeOwnership(_message.Message):
     orphaned_for_ms: int
     shared: bool
     owner_services: _containers.RepeatedScalarFieldContainer[str]
-    def __init__(self, type: _Optional[str] = ..., kind: _Optional[_Union[RequestKind, str]] = ..., live_instances: _Optional[int] = ..., orphaned: _Optional[bool] = ..., orphaned_for_ms: _Optional[int] = ..., shared: _Optional[bool] = ..., owner_services: _Optional[_Iterable[str]] = ...) -> None: ...
+    contracts: _containers.RepeatedCompositeFieldContainer[ContractVersions]
+    def __init__(self, type: _Optional[str] = ..., kind: _Optional[_Union[RequestKind, str]] = ..., live_instances: _Optional[int] = ..., orphaned: _Optional[bool] = ..., orphaned_for_ms: _Optional[int] = ..., shared: _Optional[bool] = ..., owner_services: _Optional[_Iterable[str]] = ..., contracts: _Optional[_Iterable[_Union[ContractVersions, _Mapping]]] = ...) -> None: ...
+
+class ContractVersions(_message.Message):
+    __slots__ = ("payload_version", "response_version", "live_instances")
+    PAYLOAD_VERSION_FIELD_NUMBER: _ClassVar[int]
+    RESPONSE_VERSION_FIELD_NUMBER: _ClassVar[int]
+    LIVE_INSTANCES_FIELD_NUMBER: _ClassVar[int]
+    payload_version: int
+    response_version: int
+    live_instances: int
+    def __init__(self, payload_version: _Optional[int] = ..., response_version: _Optional[int] = ..., live_instances: _Optional[int] = ...) -> None: ...
 
 class TopologyTotals(_message.Message):
     __slots__ = ("services", "instances", "command_types", "query_types", "in_flight", "queued")
@@ -807,7 +819,7 @@ class TopologyTotals(_message.Message):
     def __init__(self, services: _Optional[int] = ..., instances: _Optional[int] = ..., command_types: _Optional[int] = ..., query_types: _Optional[int] = ..., in_flight: _Optional[int] = ..., queued: _Optional[int] = ...) -> None: ...
 
 class CatalogEntry(_message.Message):
-    __slots__ = ("type", "kind", "payload_version", "response_version", "payload_schema", "response_schema", "services", "instances", "requests_routed", "last_routed_at_ms", "lifecycle", "deprecation_message", "retire_at_ms", "last_check")
+    __slots__ = ("type", "kind", "payload_version", "response_version", "payload_schema", "response_schema", "services", "instances", "requests_routed", "last_routed_at_ms", "lifecycle", "deprecation_message", "retire_at_ms", "last_check", "shared", "subscription", "schema_override", "payload_hash", "response_hash")
     TYPE_FIELD_NUMBER: _ClassVar[int]
     KIND_FIELD_NUMBER: _ClassVar[int]
     PAYLOAD_VERSION_FIELD_NUMBER: _ClassVar[int]
@@ -822,6 +834,11 @@ class CatalogEntry(_message.Message):
     DEPRECATION_MESSAGE_FIELD_NUMBER: _ClassVar[int]
     RETIRE_AT_MS_FIELD_NUMBER: _ClassVar[int]
     LAST_CHECK_FIELD_NUMBER: _ClassVar[int]
+    SHARED_FIELD_NUMBER: _ClassVar[int]
+    SUBSCRIPTION_FIELD_NUMBER: _ClassVar[int]
+    SCHEMA_OVERRIDE_FIELD_NUMBER: _ClassVar[int]
+    PAYLOAD_HASH_FIELD_NUMBER: _ClassVar[int]
+    RESPONSE_HASH_FIELD_NUMBER: _ClassVar[int]
     type: str
     kind: ContractKind
     payload_version: int
@@ -836,17 +853,26 @@ class CatalogEntry(_message.Message):
     deprecation_message: str
     retire_at_ms: int
     last_check: CompatibilityCheck
-    def __init__(self, type: _Optional[str] = ..., kind: _Optional[_Union[ContractKind, str]] = ..., payload_version: _Optional[int] = ..., response_version: _Optional[int] = ..., payload_schema: _Optional[bytes] = ..., response_schema: _Optional[bytes] = ..., services: _Optional[_Iterable[str]] = ..., instances: _Optional[_Iterable[str]] = ..., requests_routed: _Optional[int] = ..., last_routed_at_ms: _Optional[int] = ..., lifecycle: _Optional[_Union[ContractLifecycle, str]] = ..., deprecation_message: _Optional[str] = ..., retire_at_ms: _Optional[int] = ..., last_check: _Optional[_Union[CompatibilityCheck, _Mapping]] = ...) -> None: ...
+    shared: bool
+    subscription: bool
+    schema_override: bool
+    payload_hash: str
+    response_hash: str
+    def __init__(self, type: _Optional[str] = ..., kind: _Optional[_Union[ContractKind, str]] = ..., payload_version: _Optional[int] = ..., response_version: _Optional[int] = ..., payload_schema: _Optional[bytes] = ..., response_schema: _Optional[bytes] = ..., services: _Optional[_Iterable[str]] = ..., instances: _Optional[_Iterable[str]] = ..., requests_routed: _Optional[int] = ..., last_routed_at_ms: _Optional[int] = ..., lifecycle: _Optional[_Union[ContractLifecycle, str]] = ..., deprecation_message: _Optional[str] = ..., retire_at_ms: _Optional[int] = ..., last_check: _Optional[_Union[CompatibilityCheck, _Mapping]] = ..., shared: _Optional[bool] = ..., subscription: _Optional[bool] = ..., schema_override: _Optional[bool] = ..., payload_hash: _Optional[str] = ..., response_hash: _Optional[str] = ...) -> None: ...
 
 class ListCatalogRequest(_message.Message):
-    __slots__ = ()
-    def __init__(self) -> None: ...
+    __slots__ = ("include_events",)
+    INCLUDE_EVENTS_FIELD_NUMBER: _ClassVar[int]
+    include_events: bool
+    def __init__(self, include_events: _Optional[bool] = ...) -> None: ...
 
 class ListCatalogResponse(_message.Message):
-    __slots__ = ("entries",)
+    __slots__ = ("entries", "events")
     ENTRIES_FIELD_NUMBER: _ClassVar[int]
+    EVENTS_FIELD_NUMBER: _ClassVar[int]
     entries: _containers.RepeatedCompositeFieldContainer[CatalogEntry]
-    def __init__(self, entries: _Optional[_Iterable[_Union[CatalogEntry, _Mapping]]] = ...) -> None: ...
+    events: _containers.RepeatedCompositeFieldContainer[EventCatalogEntry]
+    def __init__(self, entries: _Optional[_Iterable[_Union[CatalogEntry, _Mapping]]] = ..., events: _Optional[_Iterable[_Union[EventCatalogEntry, _Mapping]]] = ...) -> None: ...
 
 class GetCatalogRequest(_message.Message):
     __slots__ = ("type", "payload_version", "response_version")
@@ -857,6 +883,14 @@ class GetCatalogRequest(_message.Message):
     payload_version: int
     response_version: int
     def __init__(self, type: _Optional[str] = ..., payload_version: _Optional[int] = ..., response_version: _Optional[int] = ...) -> None: ...
+
+class GetEventCatalogRequest(_message.Message):
+    __slots__ = ("type", "payload_version")
+    TYPE_FIELD_NUMBER: _ClassVar[int]
+    PAYLOAD_VERSION_FIELD_NUMBER: _ClassVar[int]
+    type: str
+    payload_version: int
+    def __init__(self, type: _Optional[str] = ..., payload_version: _Optional[int] = ...) -> None: ...
 
 class WatchCatalogRequest(_message.Message):
     __slots__ = ()
@@ -873,7 +907,7 @@ class CatalogChange(_message.Message):
     def __init__(self, op: _Optional[_Union[CatalogChangeOp, str]] = ..., entry: _Optional[_Union[CatalogEntry, _Mapping]] = ..., event: _Optional[_Union[EventCatalogEntry, _Mapping]] = ...) -> None: ...
 
 class EventCatalogEntry(_message.Message):
-    __slots__ = ("type", "payload_version", "payload_schema", "services", "instances", "lifecycle", "deprecation_message", "retire_at_ms", "last_check")
+    __slots__ = ("type", "payload_version", "payload_schema", "services", "instances", "lifecycle", "deprecation_message", "retire_at_ms", "last_check", "schema_override", "payload_hash")
     TYPE_FIELD_NUMBER: _ClassVar[int]
     PAYLOAD_VERSION_FIELD_NUMBER: _ClassVar[int]
     PAYLOAD_SCHEMA_FIELD_NUMBER: _ClassVar[int]
@@ -883,6 +917,8 @@ class EventCatalogEntry(_message.Message):
     DEPRECATION_MESSAGE_FIELD_NUMBER: _ClassVar[int]
     RETIRE_AT_MS_FIELD_NUMBER: _ClassVar[int]
     LAST_CHECK_FIELD_NUMBER: _ClassVar[int]
+    SCHEMA_OVERRIDE_FIELD_NUMBER: _ClassVar[int]
+    PAYLOAD_HASH_FIELD_NUMBER: _ClassVar[int]
     type: str
     payload_version: int
     payload_schema: bytes
@@ -892,7 +928,9 @@ class EventCatalogEntry(_message.Message):
     deprecation_message: str
     retire_at_ms: int
     last_check: CompatibilityCheck
-    def __init__(self, type: _Optional[str] = ..., payload_version: _Optional[int] = ..., payload_schema: _Optional[bytes] = ..., services: _Optional[_Iterable[str]] = ..., instances: _Optional[_Iterable[str]] = ..., lifecycle: _Optional[_Union[ContractLifecycle, str]] = ..., deprecation_message: _Optional[str] = ..., retire_at_ms: _Optional[int] = ..., last_check: _Optional[_Union[CompatibilityCheck, _Mapping]] = ...) -> None: ...
+    schema_override: bool
+    payload_hash: str
+    def __init__(self, type: _Optional[str] = ..., payload_version: _Optional[int] = ..., payload_schema: _Optional[bytes] = ..., services: _Optional[_Iterable[str]] = ..., instances: _Optional[_Iterable[str]] = ..., lifecycle: _Optional[_Union[ContractLifecycle, str]] = ..., deprecation_message: _Optional[str] = ..., retire_at_ms: _Optional[int] = ..., last_check: _Optional[_Union[CompatibilityCheck, _Mapping]] = ..., schema_override: _Optional[bool] = ..., payload_hash: _Optional[str] = ...) -> None: ...
 
 class CompatibilityCheck(_message.Message):
     __slots__ = ("verdict", "reasons", "checked_at_ms")
