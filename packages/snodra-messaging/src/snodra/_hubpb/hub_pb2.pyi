@@ -75,6 +75,15 @@ class ContractLifecycle(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     CONTRACT_LIFECYCLE_DEPRECATED: _ClassVar[ContractLifecycle]
     CONTRACT_LIFECYCLE_RETIRED: _ClassVar[ContractLifecycle]
 
+class CompatibilityVerdict(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    COMPATIBILITY_VERDICT_UNCHECKED: _ClassVar[CompatibilityVerdict]
+    COMPATIBILITY_VERDICT_COMPATIBLE: _ClassVar[CompatibilityVerdict]
+    COMPATIBILITY_VERDICT_INCOMPATIBLE: _ClassVar[CompatibilityVerdict]
+    COMPATIBILITY_VERDICT_CANNOT_PROVE: _ClassVar[CompatibilityVerdict]
+    COMPATIBILITY_VERDICT_CONTENT_CHANGED: _ClassVar[CompatibilityVerdict]
+    COMPATIBILITY_VERDICT_NEW: _ClassVar[CompatibilityVerdict]
+
 class NoticeKind(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
     NOTICE_KIND_UNSPECIFIED: _ClassVar[NoticeKind]
@@ -124,6 +133,12 @@ CATALOG_CHANGE_OP_SYNCED: CatalogChangeOp
 CONTRACT_LIFECYCLE_ACTIVE: ContractLifecycle
 CONTRACT_LIFECYCLE_DEPRECATED: ContractLifecycle
 CONTRACT_LIFECYCLE_RETIRED: ContractLifecycle
+COMPATIBILITY_VERDICT_UNCHECKED: CompatibilityVerdict
+COMPATIBILITY_VERDICT_COMPATIBLE: CompatibilityVerdict
+COMPATIBILITY_VERDICT_INCOMPATIBLE: CompatibilityVerdict
+COMPATIBILITY_VERDICT_CANNOT_PROVE: CompatibilityVerdict
+COMPATIBILITY_VERDICT_CONTENT_CHANGED: CompatibilityVerdict
+COMPATIBILITY_VERDICT_NEW: CompatibilityVerdict
 NOTICE_KIND_UNSPECIFIED: NoticeKind
 NOTICE_KIND_DEPRECATED: NoticeKind
 NOTICE_KIND_INCOMPATIBLE: NoticeKind
@@ -792,7 +807,7 @@ class TopologyTotals(_message.Message):
     def __init__(self, services: _Optional[int] = ..., instances: _Optional[int] = ..., command_types: _Optional[int] = ..., query_types: _Optional[int] = ..., in_flight: _Optional[int] = ..., queued: _Optional[int] = ...) -> None: ...
 
 class CatalogEntry(_message.Message):
-    __slots__ = ("type", "kind", "payload_version", "response_version", "payload_schema", "response_schema", "services", "instances", "requests_routed", "last_routed_at_ms", "lifecycle", "deprecation_message", "retire_at_ms")
+    __slots__ = ("type", "kind", "payload_version", "response_version", "payload_schema", "response_schema", "services", "instances", "requests_routed", "last_routed_at_ms", "lifecycle", "deprecation_message", "retire_at_ms", "last_check")
     TYPE_FIELD_NUMBER: _ClassVar[int]
     KIND_FIELD_NUMBER: _ClassVar[int]
     PAYLOAD_VERSION_FIELD_NUMBER: _ClassVar[int]
@@ -806,6 +821,7 @@ class CatalogEntry(_message.Message):
     LIFECYCLE_FIELD_NUMBER: _ClassVar[int]
     DEPRECATION_MESSAGE_FIELD_NUMBER: _ClassVar[int]
     RETIRE_AT_MS_FIELD_NUMBER: _ClassVar[int]
+    LAST_CHECK_FIELD_NUMBER: _ClassVar[int]
     type: str
     kind: ContractKind
     payload_version: int
@@ -819,7 +835,8 @@ class CatalogEntry(_message.Message):
     lifecycle: ContractLifecycle
     deprecation_message: str
     retire_at_ms: int
-    def __init__(self, type: _Optional[str] = ..., kind: _Optional[_Union[ContractKind, str]] = ..., payload_version: _Optional[int] = ..., response_version: _Optional[int] = ..., payload_schema: _Optional[bytes] = ..., response_schema: _Optional[bytes] = ..., services: _Optional[_Iterable[str]] = ..., instances: _Optional[_Iterable[str]] = ..., requests_routed: _Optional[int] = ..., last_routed_at_ms: _Optional[int] = ..., lifecycle: _Optional[_Union[ContractLifecycle, str]] = ..., deprecation_message: _Optional[str] = ..., retire_at_ms: _Optional[int] = ...) -> None: ...
+    last_check: CompatibilityCheck
+    def __init__(self, type: _Optional[str] = ..., kind: _Optional[_Union[ContractKind, str]] = ..., payload_version: _Optional[int] = ..., response_version: _Optional[int] = ..., payload_schema: _Optional[bytes] = ..., response_schema: _Optional[bytes] = ..., services: _Optional[_Iterable[str]] = ..., instances: _Optional[_Iterable[str]] = ..., requests_routed: _Optional[int] = ..., last_routed_at_ms: _Optional[int] = ..., lifecycle: _Optional[_Union[ContractLifecycle, str]] = ..., deprecation_message: _Optional[str] = ..., retire_at_ms: _Optional[int] = ..., last_check: _Optional[_Union[CompatibilityCheck, _Mapping]] = ...) -> None: ...
 
 class ListCatalogRequest(_message.Message):
     __slots__ = ()
@@ -856,7 +873,7 @@ class CatalogChange(_message.Message):
     def __init__(self, op: _Optional[_Union[CatalogChangeOp, str]] = ..., entry: _Optional[_Union[CatalogEntry, _Mapping]] = ..., event: _Optional[_Union[EventCatalogEntry, _Mapping]] = ...) -> None: ...
 
 class EventCatalogEntry(_message.Message):
-    __slots__ = ("type", "payload_version", "payload_schema", "services", "instances", "lifecycle", "deprecation_message", "retire_at_ms")
+    __slots__ = ("type", "payload_version", "payload_schema", "services", "instances", "lifecycle", "deprecation_message", "retire_at_ms", "last_check")
     TYPE_FIELD_NUMBER: _ClassVar[int]
     PAYLOAD_VERSION_FIELD_NUMBER: _ClassVar[int]
     PAYLOAD_SCHEMA_FIELD_NUMBER: _ClassVar[int]
@@ -865,6 +882,7 @@ class EventCatalogEntry(_message.Message):
     LIFECYCLE_FIELD_NUMBER: _ClassVar[int]
     DEPRECATION_MESSAGE_FIELD_NUMBER: _ClassVar[int]
     RETIRE_AT_MS_FIELD_NUMBER: _ClassVar[int]
+    LAST_CHECK_FIELD_NUMBER: _ClassVar[int]
     type: str
     payload_version: int
     payload_schema: bytes
@@ -873,7 +891,18 @@ class EventCatalogEntry(_message.Message):
     lifecycle: ContractLifecycle
     deprecation_message: str
     retire_at_ms: int
-    def __init__(self, type: _Optional[str] = ..., payload_version: _Optional[int] = ..., payload_schema: _Optional[bytes] = ..., services: _Optional[_Iterable[str]] = ..., instances: _Optional[_Iterable[str]] = ..., lifecycle: _Optional[_Union[ContractLifecycle, str]] = ..., deprecation_message: _Optional[str] = ..., retire_at_ms: _Optional[int] = ...) -> None: ...
+    last_check: CompatibilityCheck
+    def __init__(self, type: _Optional[str] = ..., payload_version: _Optional[int] = ..., payload_schema: _Optional[bytes] = ..., services: _Optional[_Iterable[str]] = ..., instances: _Optional[_Iterable[str]] = ..., lifecycle: _Optional[_Union[ContractLifecycle, str]] = ..., deprecation_message: _Optional[str] = ..., retire_at_ms: _Optional[int] = ..., last_check: _Optional[_Union[CompatibilityCheck, _Mapping]] = ...) -> None: ...
+
+class CompatibilityCheck(_message.Message):
+    __slots__ = ("verdict", "reasons", "checked_at_ms")
+    VERDICT_FIELD_NUMBER: _ClassVar[int]
+    REASONS_FIELD_NUMBER: _ClassVar[int]
+    CHECKED_AT_MS_FIELD_NUMBER: _ClassVar[int]
+    verdict: CompatibilityVerdict
+    reasons: _containers.RepeatedScalarFieldContainer[str]
+    checked_at_ms: int
+    def __init__(self, verdict: _Optional[_Union[CompatibilityVerdict, str]] = ..., reasons: _Optional[_Iterable[str]] = ..., checked_at_ms: _Optional[int] = ...) -> None: ...
 
 class Notice(_message.Message):
     __slots__ = ("kind", "type", "payload_version", "response_version", "event", "message", "retire_at_ms")
