@@ -63,9 +63,11 @@ def broker_flavour(environ: Mapping[str, str] | None = None) -> BrokerFlavour:
 
 
 def broker_required(environ: Mapping[str, str] | None = None) -> bool:
-    """Whether a broker that does not start fails the tests instead of skipping them:
-    ``SNODRA_KAFKA_TEST_REQUIRE_BROKER=true``, set by the compatibility job."""
+    """Whether a broker that does not start fails the tests instead of skipping them: a flavour named in
+    ``SNODRA_KAFKA_TEST_FLAVOUR``, as in the other libraries, or ``SNODRA_KAFKA_TEST_REQUIRE_BROKER=true``."""
     environ = os.environ if environ is None else environ
+    if environ.get(FLAVOUR_VARIABLE, "").strip():
+        return True
     return environ.get(REQUIRE_VARIABLE, "").strip().lower() == "true"
 
 
@@ -170,7 +172,8 @@ def _broker(*, auto_create: bool) -> Iterator[str]:
             container.stop()
         return
     if broker_required():
-        pytest.fail(f"the {broker_flavour().name} broker did not start ({REQUIRE_VARIABLE} is set): {last}")
+        named = f"{FLAVOUR_VARIABLE} or {REQUIRE_VARIABLE} is set"
+        pytest.fail(f"the {broker_flavour().name} broker did not start ({named}): {last}")
     pytest.skip(f"the Kafka tests need Docker: {last}")
 
 

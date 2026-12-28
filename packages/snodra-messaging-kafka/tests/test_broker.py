@@ -32,10 +32,13 @@ def test_an_unknown_flavour_fails_naming_the_known_ones() -> None:
         broker_flavour({"SNODRA_KAFKA_TEST_FLAVOUR": "kafka"})
 
 
-def test_a_broker_is_required_only_when_the_variable_says_true() -> None:
+def test_a_broker_is_required_only_when_a_flavour_is_named_or_the_variable_says_true() -> None:
     assert not broker_required({})
+    assert not broker_required({"SNODRA_KAFKA_TEST_FLAVOUR": "  "})
     assert not broker_required({"SNODRA_KAFKA_TEST_REQUIRE_BROKER": "false"})
     assert broker_required({"SNODRA_KAFKA_TEST_REQUIRE_BROKER": " TRUE "})
+    assert broker_required({"SNODRA_KAFKA_TEST_FLAVOUR": "redpanda"})
+    assert broker_required({"SNODRA_KAFKA_TEST_FLAVOUR": "apache", "SNODRA_KAFKA_TEST_REQUIRE_BROKER": "false"})
 
 
 class _NoBroker:
@@ -46,10 +49,14 @@ class _NoBroker:
         pass
 
 
-@pytest.mark.parametrize(("required", "outcome"), [("", pytest.skip.Exception), ("true", pytest.fail.Exception)])
+@pytest.mark.parametrize(
+    ("flavour", "required", "outcome"),
+    [("", "", pytest.skip.Exception), ("", "true", pytest.fail.Exception), ("redpanda", "", pytest.fail.Exception)],
+)
 def test_a_broker_that_does_not_start_skips_unless_one_is_required(
-    monkeypatch: pytest.MonkeyPatch, required: str, outcome: type[BaseException]
+    monkeypatch: pytest.MonkeyPatch, flavour: str, required: str, outcome: type[BaseException]
 ) -> None:
+    monkeypatch.setenv("SNODRA_KAFKA_TEST_FLAVOUR", flavour)
     monkeypatch.setenv("SNODRA_KAFKA_TEST_REQUIRE_BROKER", required)
     monkeypatch.setattr(conftest, "_start_broker", lambda *_, **__: _NoBroker())
     with pytest.raises(outcome, match="the image was not pulled"):
