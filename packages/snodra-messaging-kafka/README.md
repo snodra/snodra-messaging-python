@@ -106,8 +106,9 @@ kit against it. Docker is required:
 uv run pytest -q packages/snodra-messaging-kafka/tests
 ```
 
-`SNODRA_KAFKA_TEST_FLAVOUR=redpanda` runs them against Redpanda instead (`apache` by default), and
-`SNODRA_KAFKA_TEST_IMAGE` replaces the flavour's pinned image.
+`SNODRA_KAFKA_TEST_FLAVOUR=redpanda` runs them against Redpanda instead (`apache`, the default, is Apache Kafka), and
+`SNODRA_KAFKA_TEST_IMAGE` replaces the flavour's pinned image. The `kafka-compat` workflow runs them against both on
+every push to `main` and weekly; the results: <https://snodra.damoreira.com/docs/add-ons/kafka-compatible-brokers/>.
 
 ## Releases
 
