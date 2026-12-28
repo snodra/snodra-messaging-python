@@ -1,7 +1,8 @@
 """The Kafka event store on a real broker: the nine conformance checks and the wire rules pinned.
 
 Every test uses topics of its own (a fresh random suffix) and deletes them afterwards; the broker is
-one pinned Apache Kafka container for the run (see ``conftest.py``).
+one pinned container for the run, of the flavour ``SNODRA_KAFKA_TEST_FLAVOUR`` names (Apache Kafka by
+default; see ``conftest.py``).
 """
 
 from __future__ import annotations

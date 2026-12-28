@@ -11,7 +11,8 @@ from aiokafka import AIOKafkaConsumer, AIOKafkaProducer
 from aiokafka.admin import AIOKafkaAdminClient
 from aiokafka.structs import TopicPartition
 
-from .conftest import APACHE_CLUSTER_ID, FLAVOUR_IMAGES, KAFKA_IMAGE, REDPANDA_IMAGE, broker_flavour
+from . import conftest
+from .conftest import APACHE_CLUSTER_ID, KAFKA_IMAGE, REDPANDA_IMAGE, broker_flavour, broker_required
 
 pytestmark = pytest.mark.timeout(120)
 
@@ -29,7 +30,30 @@ def test_the_flavour_defaults_to_apache_and_its_pinned_image() -> None:
 def test_an_unknown_flavour_fails_naming_the_known_ones() -> None:
     with pytest.raises(ValueError, match=r"SNODRA_KAFKA_TEST_FLAVOUR='kafka' is not .*apache, redpanda"):
         broker_flavour({"SNODRA_KAFKA_TEST_FLAVOUR": "kafka"})
-    assert set(FLAVOUR_IMAGES) == {"apache", "redpanda"}
+
+
+def test_a_broker_is_required_only_when_the_variable_says_true() -> None:
+    assert not broker_required({})
+    assert not broker_required({"SNODRA_KAFKA_TEST_REQUIRE_BROKER": "false"})
+    assert broker_required({"SNODRA_KAFKA_TEST_REQUIRE_BROKER": " TRUE "})
+
+
+class _NoBroker:
+    def start(self) -> None:
+        raise RuntimeError("the image was not pulled")
+
+    def stop(self) -> None:
+        pass
+
+
+@pytest.mark.parametrize(("required", "outcome"), [("", pytest.skip.Exception), ("true", pytest.fail.Exception)])
+def test_a_broker_that_does_not_start_skips_unless_one_is_required(
+    monkeypatch: pytest.MonkeyPatch, required: str, outcome: type[BaseException]
+) -> None:
+    monkeypatch.setenv("SNODRA_KAFKA_TEST_REQUIRE_BROKER", required)
+    monkeypatch.setattr(conftest, "_start_broker", lambda *_, **__: _NoBroker())
+    with pytest.raises(outcome, match="the image was not pulled"):
+        next(conftest._broker(auto_create=False))
 
 
 async def test_the_flavours_broker_runs_and_a_record_makes_the_round_trip(

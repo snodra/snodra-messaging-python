@@ -32,6 +32,7 @@ REDPANDA_IMAGE = "redpandadata/redpanda:v26.3.2@sha256:ba4172f2ca0b196344b96a41e
 
 FLAVOUR_VARIABLE = "SNODRA_KAFKA_TEST_FLAVOUR"
 IMAGE_VARIABLE = "SNODRA_KAFKA_TEST_IMAGE"
+REQUIRE_VARIABLE = "SNODRA_KAFKA_TEST_REQUIRE_BROKER"
 
 FLAVOUR_IMAGES = {"apache": KAFKA_IMAGE, "redpanda": REDPANDA_IMAGE}
 """Each broker flavour the tests run against and its pinned image."""
@@ -59,6 +60,13 @@ def broker_flavour(environ: Mapping[str, str] | None = None) -> BrokerFlavour:
         raise ValueError(f"{FLAVOUR_VARIABLE}={name!r} is not a Kafka test flavour; use one of: {known}")
     image = environ.get(IMAGE_VARIABLE, "").strip() or FLAVOUR_IMAGES[name]
     return BrokerFlavour(name=name, image=image)
+
+
+def broker_required(environ: Mapping[str, str] | None = None) -> bool:
+    """Whether a broker that does not start fails the tests instead of skipping them:
+    ``SNODRA_KAFKA_TEST_REQUIRE_BROKER=true``, set by the compatibility job."""
+    environ = os.environ if environ is None else environ
+    return environ.get(REQUIRE_VARIABLE, "").strip().lower() == "true"
 
 
 def _free_port() -> int:
@@ -161,6 +169,8 @@ def _broker(*, auto_create: bool) -> Iterator[str]:
         finally:
             container.stop()
         return
+    if broker_required():
+        pytest.fail(f"the {broker_flavour().name} broker did not start ({REQUIRE_VARIABLE} is set): {last}")
     pytest.skip(f"the Kafka tests need Docker: {last}")
 
 

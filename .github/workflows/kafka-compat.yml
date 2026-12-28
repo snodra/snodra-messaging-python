@@ -31,6 +31,8 @@ jobs:
         flavour: [apache, redpanda]
     env:
       SNODRA_KAFKA_TEST_FLAVOUR: ${{ matrix.flavour }}
+      # A broker that does not start fails the leg instead of skipping its tests.
+      SNODRA_KAFKA_TEST_REQUIRE_BROKER: "true"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -62,11 +64,18 @@ jobs:
               for case in cases
               if case.find("failure") is not None or case.find("error") is not None
           ]
-          skipped = [case for case in cases if case.find("skipped") is not None]
+          # A skipped test counts as failed: every test runs here, the broker is required.
+          skipped = [
+              f"{case.get('classname')}.{case.get('name')} (skipped)"
+              for case in cases
+              if case.find("skipped") is not None
+          ]
           passed = len(cases) - len(failed) - len(skipped)
           head = f"kafka-compat {flavour} {image}"
-          if failed:
-              print(f"{head}: failed: {', '.join(failed)}")
+          if failed or skipped:
+              print(f"{head}: failed: {', '.join(failed + skipped)}")
+          elif passed == 0:
+              print(f"{head}: failed: no test passed")
           else:
               print(f"{head}: {passed}/{len(cases)} passed")
           EOF
@@ -76,3 +85,4 @@ jobs:
           fi
           echo "$line"
           echo "$line" >> "$GITHUB_STEP_SUMMARY"
+          case "$line" in *": failed: "*) exit 1 ;; esac
