@@ -1,0 +1,78 @@
+name: kafka-compat
+
+# The Kafka add-on's tests (its event-store conformance kit among them) against each Kafka-compatible
+# broker. Not a required check: nothing in ci.yml or release.yml needs it.
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# The event is in the group, so a push to main never cancels the weekly run.
+concurrency:
+  group: kafka-compat-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  kafka-compat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        flavour: [apache, redpanda]
+    env:
+      SNODRA_KAFKA_TEST_FLAVOUR: ${{ matrix.flavour }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - run: uv sync --frozen --all-packages --python 3.13
+
+      - name: The Kafka add-on's tests
+        run: |
+          uv run --frozen pytest -q packages/snodra-messaging-kafka/tests --junitxml="$RUNNER_TEMP/kafka.xml"
+
+      - name: Result line
+        if: always()
+        run: |
+          image=$(uv run --frozen python -c '
+          import sys
+          sys.path.insert(0, "packages/snodra-messaging-kafka")
+          from tests.conftest import broker_flavour
+          print(broker_flavour().image)')
+          if [ -f "$RUNNER_TEMP/kafka.xml" ]; then
+            line=$(uv run --frozen python - "$RUNNER_TEMP/kafka.xml" "$SNODRA_KAFKA_TEST_FLAVOUR" "$image" <<'EOF'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          path, flavour, image = sys.argv[1:]
+          cases = list(ET.parse(path).getroot().iter("testcase"))
+          failed = [
+              f"{case.get('classname')}.{case.get('name')}"
+              for case in cases
+              if case.find("failure") is not None or case.find("error") is not None
+          ]
+          skipped = [case for case in cases if case.find("skipped") is not None]
+          passed = len(cases) - len(failed) - len(skipped)
+          head = f"kafka-compat {flavour} {image}"
+          if failed:
+              print(f"{head}: failed: {', '.join(failed)}")
+          else:
+              print(f"{head}: {passed}/{len(cases)} passed")
+          EOF
+            )
+          else
+            line="kafka-compat $SNODRA_KAFKA_TEST_FLAVOUR $image: failed: the tests did not run"
+          fi
+          echo "$line"
+          echo "$line" >> "$GITHUB_STEP_SUMMARY"
