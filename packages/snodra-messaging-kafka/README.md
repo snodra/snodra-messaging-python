@@ -106,6 +106,9 @@ kit against it. Docker is required:
 uv run pytest -q packages/snodra-messaging-kafka/tests
 ```
 
+`SNODRA_KAFKA_TEST_FLAVOUR=redpanda` runs them against Redpanda instead (`apache` by default), and
+`SNODRA_KAFKA_TEST_IMAGE` replaces the flavour's pinned image.
+
 ## Releases
 
 Released with every package of the repository, under one version: [Releases](https://github.com/snodra/snodra-messaging-python#releases).

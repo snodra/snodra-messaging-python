@@ -1,14 +1,17 @@
-"""One Apache Kafka broker for the add-on's tests, and the helpers that create topics and read them.
+"""One Kafka broker for the add-on's tests, and the helpers that create topics and read them.
 
-The image is pinned by digest, its host port is chosen before it starts (the advertised listener
-names it), and every topic name carries a fresh random suffix and is deleted when its test ends.
+The broker is Apache Kafka unless ``SNODRA_KAFKA_TEST_FLAVOUR`` names another (``redpanda``);
+``SNODRA_KAFKA_TEST_IMAGE`` replaces the flavour's image. The image is pinned by digest, its host
+port is chosen before it starts (the advertised listener names it), and every topic name carries a
+fresh random suffix and is deleted when its test ends.
 Docker is required; a machine without it skips these tests.
 """
 
 from __future__ import annotations
 
+import os
 import socket
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any
@@ -24,7 +27,38 @@ from testcontainers.core.wait_strategies import LogMessageWaitStrategy
 KAFKA_IMAGE = "apache/kafka@sha256:76af3d0116abbb33b4cd964af410d4921c33d1f663e7a95d5453a9c35a84869b"
 """Apache Kafka 4.4.0, the version the wire rules were verified against, pinned by digest."""
 
+REDPANDA_IMAGE = "redpandadata/redpanda:v26.3.2@sha256:ba4172f2ca0b196344b96a41e0ce557ddd3fab46523b0724df313ab87886ecdd"
+"""Redpanda 26.3.2, the Kafka-compatible broker the compatibility job also runs the tests against."""
+
+FLAVOUR_VARIABLE = "SNODRA_KAFKA_TEST_FLAVOUR"
+IMAGE_VARIABLE = "SNODRA_KAFKA_TEST_IMAGE"
+
+FLAVOUR_IMAGES = {"apache": KAFKA_IMAGE, "redpanda": REDPANDA_IMAGE}
+"""Each broker flavour the tests run against and its pinned image."""
+
 KAFKA_PORT = 9092
+
+APACHE_CLUSTER_ID = "5L6g3nShT-eMCtK--X86sw"
+
+
+@dataclass(frozen=True, slots=True)
+class BrokerFlavour:
+    """The broker the tests start: ``SNODRA_KAFKA_TEST_FLAVOUR`` (``apache`` by default) and its image,
+    ``SNODRA_KAFKA_TEST_IMAGE`` or the flavour's pinned one."""
+
+    name: str
+    image: str
+
+
+def broker_flavour(environ: Mapping[str, str] | None = None) -> BrokerFlavour:
+    """The flavour the environment names; an unknown one fails fast, naming the ones there are."""
+    environ = os.environ if environ is None else environ
+    name = environ.get(FLAVOUR_VARIABLE, "").strip() or "apache"
+    if name not in FLAVOUR_IMAGES:
+        known = ", ".join(sorted(FLAVOUR_IMAGES))
+        raise ValueError(f"{FLAVOUR_VARIABLE}={name!r} is not a Kafka test flavour; use one of: {known}")
+    image = environ.get(IMAGE_VARIABLE, "").strip() or FLAVOUR_IMAGES[name]
+    return BrokerFlavour(name=name, image=image)
 
 
 def _free_port() -> int:
@@ -35,12 +69,50 @@ def _free_port() -> int:
 
 
 def _start_broker(bootstrap: str, port: int, *, auto_create: bool = False) -> DockerContainer:
+    """The flavour's single-node broker, its Kafka listener advertised as ``bootstrap``."""
+    flavour = broker_flavour()
+    if flavour.name == "redpanda":
+        return _start_redpanda(flavour.image, bootstrap, port, auto_create=auto_create)
+    return _start_apache(flavour.image, bootstrap, port, auto_create=auto_create)
+
+
+def _start_redpanda(image: str, bootstrap: str, port: int, *, auto_create: bool) -> DockerContainer:
     return (
-        DockerContainer(KAFKA_IMAGE)
+        DockerContainer(image)
+        .with_exposed_ports(KAFKA_PORT)
+        .with_bind_ports(KAFKA_PORT, port)
+        .with_command(
+            [
+                "redpanda",
+                "start",
+                "--mode",
+                "dev-container",
+                "--smp",
+                "1",
+                "--memory",
+                "1G",
+                "--overprovisioned",
+                "--kafka-addr",
+                f"PLAINTEXT://0.0.0.0:{KAFKA_PORT}",
+                "--advertise-kafka-addr",
+                f"PLAINTEXT://{bootstrap}",
+                "--set",
+                f"redpanda.auto_create_topics_enabled={'true' if auto_create else 'false'}",
+                "--set",
+                "redpanda.group_initial_rebalance_delay=0",
+            ]
+        )
+        .waiting_for(LogMessageWaitStrategy("Successfully started Redpanda!").with_startup_timeout(120))
+    )
+
+
+def _start_apache(image: str, bootstrap: str, port: int, *, auto_create: bool) -> DockerContainer:
+    return (
+        DockerContainer(image)
         .with_exposed_ports(KAFKA_PORT)
         .with_bind_ports(KAFKA_PORT, port)
         .with_envs(
-            CLUSTER_ID="5L6g3nShT-eMCtK--X86sw",
+            CLUSTER_ID=APACHE_CLUSTER_ID,
             KAFKA_NODE_ID="1",
             KAFKA_PROCESS_ROLES="broker,controller",
             KAFKA_LISTENERS="PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093",

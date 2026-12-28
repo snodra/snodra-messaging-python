@@ -6,13 +6,16 @@ one pinned Apache Kafka container for the run (see ``conftest.py``).
 
 from __future__ import annotations
 
+import asyncio
 import time
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 
 import pytest
+from aiokafka import AIOKafkaConsumer
 from aiokafka.admin import AIOKafkaAdminClient
+from aiokafka.errors import CommitFailedError, IllegalGenerationError, UnknownMemberIdError
 from aiokafka.structs import TopicPartition
 from snodra import (
     Capability,
@@ -31,7 +34,7 @@ from snodra import (
     dead_letter_source,
 )
 from snodra.testing import run_event_store_conformance
-from snodra_kafka import KafkaEventStore, KafkaSubscription, partition_for
+from snodra_kafka import KafkaConfig, KafkaEventStore, KafkaSubscription, partition_for
 
 from .conftest import (
     committed_offset,
@@ -343,6 +346,46 @@ async def test_the_reset_side_plans_and_applies_positions_and_refuses_while_read
     finally:
         await replayed.close()
     assert ids(again) == [outgoing.id for outgoing in sent]
+
+
+async def test_the_broker_itself_refuses_an_outside_commit_while_the_group_has_a_member(
+    kafka_bootstrap: str, admin: AIOKafkaAdminClient, create_topic: CreateTopic, make_store: MakeStore
+) -> None:
+    # apply() refuses from its own DescribeGroups check before any commit, so the reset checks never reach the
+    # broker. Its commit is the second line of defence (a member that joins between the check and the commit):
+    # the same assign-only commit apply() makes, sent while a member reads, must be refused by the broker.
+    topic = await create_topic(1, prefix="outside-commit")
+    store = make_store()
+    for index in range(2):
+        await store.publish(event(topic, f"outside-{index}", "order-42"))
+    spec = SubscriptionSpec(name=unique_group("orders-service", "outside"), source=topic)
+    partition = TopicPartition(topic, 0)
+
+    subscription = await store.subscribe(spec)
+    try:
+        await read_all(subscription, until=lambda deliveries: len(deliveries) == 2)
+        await wait_for_async(
+            "the acknowledgements are committed",
+            lambda: _committed_is(admin, spec.name, partition, 2),
+        )
+        assert await group_members(admin, spec.name)
+        config = KafkaConfig(bootstrap_servers=kafka_bootstrap, admin_timeout=15.0)
+        outside = AIOKafkaConsumer(**config.consumer_settings("outside-reset"), group_id=spec.name)
+        await outside.start()
+        try:
+            outside.assign([partition])
+            with pytest.raises((CommitFailedError, UnknownMemberIdError, IllegalGenerationError)):
+                async with asyncio.timeout(15):
+                    await outside.commit({partition: 0})
+        finally:
+            await outside.stop()
+        assert await committed_offset(admin, spec.name, partition) == 2, "the refused commit moved nothing"
+    finally:
+        await subscription.close()
+
+
+async def _committed_is(admin: AIOKafkaAdminClient, group: str, partition: TopicPartition, offset: int) -> bool:
+    return await committed_offset(admin, group, partition) == offset
 
 
 async def test_a_publish_to_a_missing_topic_fails_and_creates_nothing(
